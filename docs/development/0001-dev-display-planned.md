@@ -1,0 +1,110 @@
+# Development display (drydock)
+
+Status: planned
+
+`drydock` is a simulated Pixelflut display for development: a PF server that
+pixelgischt can draw on, which produces heavy contention itself, without other
+clients. Captain and sailors need it before they can be built and tested
+against anything. Background in [concept.md](../concept.md) (Development display);
+Rust platform rules in [ADR 2](../adr/0002-rust-as-platform.md).
+
+The development display is a tool, not part of the engine. It may be inspected
+directly: [ADR 5](../adr/0005-no-back-channel-from-the-display.md) forbids
+reading back from the real display only.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | Crate `drydock` and canvas: in-memory canvas of configurable size | open |
+| 2 | PF server: TCP, `PX` (write and read), `SIZE`, `HELP`, many connections | open |
+| 3 | Native window showing the canvas live | open |
+| 4 | Screenshots as PNG, also without a window (headless) | open |
+| 5 | Simulated contention: noise with areas of different density | open |
+| 6 | Statistics: accepted pixels per second, in total and per connection | open |
+
+## 1. Crate and canvas
+
+Status: open
+
+Goal: the binary crate `crates/drydock` (a dry dock is where ships are built
+and tried out; [ADR 3](../adr/0003-names-pixelgischt-and-ship-terminology.md)).
+It holds the canvas in memory, with width and height set at start.
+
+## 2. PF server
+
+Status: open
+
+Goal: the plain-text PF protocol over TCP, as the real display speaks it:
+
+- `PX <x> <y> <rrggbb>` sets a pixel; `PX <x> <y> <rrggbbaa>` blends with
+  alpha, if the target display supports it.
+- `PX <x> <y>` answers with the current colour.
+- `SIZE` answers with `SIZE <w> <h>`.
+- `HELP` answers with a short description.
+- Many parallel connections; out-of-range coordinates and malformed lines are
+  ignored without closing the connection.
+
+The server must not be the bottleneck: it has to accept more pixels per second
+than the sailors on one machine can send, so that measurements show the
+sailors' limits, not the server's.
+
+## 3. Native window
+
+Status: open
+
+Goal: a native window for humans that shows the canvas live, at a usable frame
+rate, while it is being drawn on. Built with `minifb`.
+
+## 4. Screenshots
+
+Status: open
+
+Goal: agents see the canvas through screenshots, as PNG files they can open.
+
+- drydock runs with or without the window; agents usually have no display, so
+  headless mode is a first-class mode, not a fallback.
+- A screenshot shows exactly what the window would show.
+- Screenshots can be taken on demand and at a fixed interval.
+- Written with the `png` crate.
+- On demand through a control connection: a TCP port of its own, separate from
+  the PF port. A client sends a screenshot command and gets back the path of
+  the written file, so an agent can trigger it from a script.
+
+## 5. Simulated contention
+
+Status: open
+
+Goal: the fog. Internal noise writers draw on the canvas alongside the
+clients, without going through TCP.
+
+- Density is configurable per area, so that the canvas has heavily and lightly
+  contested areas, as a real PF display does.
+- At least random pixels; other patterns (moving shapes, images) as needed.
+- Reproducible with a seed.
+
+## 6. Statistics
+
+Status: open
+
+Goal: numbers for tuning sailors. Accepted pixels per second, in total and per
+connection, shown alongside the canvas or logged periodically.
+
+## Decided
+
+- Name `drydock`, binary crate in `crates/drydock`.
+- **Native window** with `minifb`: a simple window for a `u32` pixel buffer,
+  few dependencies, X11 and Wayland. A web page is out: too clunky and too
+  slow. If `minifb` ever falls short, `softbuffer` + `winit` or `pixels` +
+  `winit` can replace it behind the same boundary.
+- **Screenshots as PNG** with the `png` crate: agents can open PNG files
+  directly; `image` would be far more than needed.
+- Screenshots on demand through a **control connection** on its own port, not
+  through PF commands.
+
+## Open questions
+
+- Which PF extensions the target display supports (alpha, `OFFSET`, binary
+  protocol). The development display supports what the target does, no more.
+- Whether the development display also measures how much of a client's output
+  survives the noise, for tuning pixel order and points of interest.
