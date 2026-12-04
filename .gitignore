@@ -1,1 +1,30 @@
-/target
+# Cargo build output
+/target/
+
+# rustfmt backup files
+**/*.rs.bk
+
+# Coverage (cargo-llvm-cov, grcov, tarpaulin)
+*.profraw
+*.profdata
+lcov.info
+/coverage/
+tarpaulin-report.*
+
+# Profiling (perf, cargo-flamegraph)
+perf.data
+perf.data.old
+flamegraph.svg
+
+# Mutation testing (cargo-mutants)
+/mutants.out*/
+
+# IDEs and editors
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store

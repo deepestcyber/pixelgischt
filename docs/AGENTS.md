@@ -17,14 +17,28 @@ Version, edition and lints are set once in the root `Cargo.toml` (`[workspace.pa
 `[workspace.lints]`); every crate inherits them with `version.workspace = true`,
 `edition.workspace = true` and `[lints] workspace = true`.
 
-Names follow ship terminology (captain, sailor, crew). Keep new component names in that theme.
+Names follow ship terminology (captain, sailor, crew). Keep new component names in that theme
+([ADR 3](adr/0003-names-pixelgischt-and-ship-terminology.md)).
+
+## Docs
+
+- [concept.md](concept.md) describes what pixelgischt is and how it works, as currently known.
+- [adr/](adr/) holds the architecture decisions with their reasoning. Read the ADRs that touch an
+  area before changing it. A new or changed structural decision gets its own ADR, following
+  [ADR 1](adr/0001-record-architecture-decisions.md); write it as `Proposed` and let the user
+  accept it.
+- [development/](development/) holds the plans. Before starting work, check for `active` plans and
+  work within them. Update a plan as part of the work, following
+  [development/README.md](development/README.md).
 
 ## Language
 
 English is the project language: code, identifiers, comments, commit messages, specs and docs.
-British and American spelling are both fine.
+British and American spelling are both fine ([ADR 4](adr/0004-english-as-project-language.md)).
 
 ## Safety
+
+See [ADR 2](adr/0002-rust-as-platform.md) for the platform rules in this and the next sections.
 
 Write safe Rust only. Every line of code in this workspace stays free of `unsafe` blocks, functions,
 traits and impls. When a task seems to need `unsafe`, stop and ask instead.

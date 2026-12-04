@@ -1,5 +1,8 @@
 # pixelgischt concept
 
+Status: draft. Decisions settled here move into [ADRs](adr/) as they become firm; this document
+then links to them.
+
 ## Pixelflut
 
 Pixelflut (PF, see <https://c3pixelflut.de>) is a plain-text TCP protocol for drawing on a shared
@@ -30,7 +33,8 @@ Neither the game nor the engine knows how well its sprites can be seen on the di
 
 This is a design decision. PF can read pixels back (`PX <x> <y>` without a colour returns the
 current colour), but PG never reads from the display and never measures the fog. The blindness
-is part of the game: game design and engine work with it, not around it.
+is part of the game: game design and engine work with it, not around it
+([ADR 5](adr/0005-no-back-channel-from-the-display.md)).
 
 ## Throughput
 
@@ -73,6 +77,7 @@ display and the distribution of work from the captain to the sailors (sailors re
 over LAN anyway).
 
 Player input is light control traffic and may come over WLAN (see below).
+See [ADR 6](adr/0006-wired-lan-for-bulk-traffic.md).
 
 ## Games
 
