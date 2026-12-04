@@ -1,5 +1,7 @@
 //! Command line options.
 
+use std::net::SocketAddr;
+
 use clap::Parser;
 
 /// A simulated, heavily contested Pixelflut display for development.
@@ -13,6 +15,11 @@ pub struct Config {
     /// Canvas height in pixels.
     #[arg(long, default_value_t = 1080)]
     pub height: u32,
+
+    /// Address the Pixelflut server listens on. Use 0.0.0.0:1337 to reach it
+    /// from other machines.
+    #[arg(long, default_value = "127.0.0.1:1337")]
+    pub listen: SocketAddr,
 }
 
 #[cfg(test)]
@@ -36,25 +43,36 @@ mod tests {
             parse(&[]).unwrap(),
             Config {
                 width: 1920,
-                height: 1080
+                height: 1080,
+                listen: "127.0.0.1:1337".parse().unwrap(),
             }
         );
     }
 
     #[test]
     fn width_and_height_are_taken() {
-        assert_eq!(
-            parse(&["--height", "480", "--width", "640"]).unwrap(),
-            Config {
-                width: 640,
-                height: 480
-            }
-        );
+        let config = parse(&["--height", "480", "--width", "640"]).unwrap();
+        assert_eq!((config.width, config.height), (640, 480));
     }
 
     #[test]
     fn one_option_keeps_the_other_default() {
         assert_eq!(parse(&["--width", "100"]).unwrap().height, 1080);
+    }
+
+    #[test]
+    fn listen_address_is_taken() {
+        let config = parse(&["--listen", "0.0.0.0:1234"]).unwrap();
+        assert_eq!(config.listen, "0.0.0.0:1234".parse().unwrap());
+        let config = parse(&["--listen", "[::1]:1337"]).unwrap();
+        assert_eq!(config.listen, "[::1]:1337".parse().unwrap());
+    }
+
+    #[test]
+    fn bad_listen_address_is_an_error() {
+        for bad in ["localhost", "1.2.3.4", "1.2.3.4:99999", ""] {
+            assert!(parse(&["--listen", bad]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
