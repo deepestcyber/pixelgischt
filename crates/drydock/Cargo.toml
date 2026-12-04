@@ -1,0 +1,12 @@
+[package]
+name = "drydock"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

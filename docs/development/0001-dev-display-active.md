@@ -16,7 +16,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Crate `drydock` and canvas: in-memory canvas of configurable size | open |
+| 1 | Crate `drydock` and canvas: in-memory canvas of configurable size | done |
 | 2 | PF server: TCP, `PX` (write and read), `SIZE`, `HELP`, many connections | open |
 | 3 | Native window showing the canvas live | open |
 | 4 | Screenshots as PNG, also without a window (headless) | open |
@@ -25,11 +25,28 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Crate and canvas
 
-Status: open
+Status: done
 
 Goal: the binary crate `crates/drydock` (a dry dock is where ships are built
 and tried out; [ADR 3](../adr/0003-names-pixelgischt-and-ship-terminology.md)).
 It holds the canvas in memory, with width and height set at start.
+
+Built: `crates/drydock` is a library (`canvas`, `config`) plus the binary,
+so that later parts and tests use the same modules.
+
+- `Canvas` stores one `AtomicU32` per pixel as `0x00RRGGBB`, the pixel format
+  `minifb` expects. All methods take `&self`, so client connections and noise
+  writers can share one canvas through an `Arc` without a lock. Each pixel is
+  written on its own, with no ordering between pixels, as on a real display.
+- `set` and `get` ignore coordinates outside the canvas (`set` returns
+  `false`), as a PF server ignores them.
+- `snapshot_into` copies the canvas into a reused buffer, for the window and
+  for screenshots.
+- Width and height must each be 1 to 8192 (`MAX_SIDE`), which bounds memory to
+  256 MiB.
+- Options `--width` and `--height`, default 1920 x 1080, parsed with `clap`
+  ([ADR 7](../adr/0007-error-handling.md)). Bad arguments end with exit code
+  2 and the usage; a refused size ends with exit code 1 and the reason.
 
 ## 2. PF server
 

@@ -12,6 +12,7 @@ Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crat
 - `pixelgischt`: shared library
 - `captain`: binary, the central process
 - `sailor`: binary, writes sprites to the display
+- `drydock`: simulated, contested PF display for development (library plus binary)
 
 Version, edition and lints are set once in the root `Cargo.toml` (`[workspace.package]`,
 `[workspace.lints]`); every crate inherits them with `version.workspace = true`,
@@ -44,10 +45,19 @@ Write safe Rust only. Every line of code in this workspace stays free of `unsafe
 traits and impls. When a task seems to need `unsafe`, stop and ask instead.
 The root `Cargo.toml` enforces this with `unsafe_code = "forbid"`; that lint stays as it is.
 
+## Errors
+
+Follow [ADR 7](adr/0007-error-handling.md): `thiserror` enums in libraries, `anyhow` only for
+start-up and shutdown in binaries, runtime errors of a connection handled where they happen,
+`expect` with a reason instead of `unwrap` outside tests.
+
 ## Dependencies
 
 Ask before adding, removing or upgrading an external crate. Name the crate, what it is needed for, and the
 alternative without it.
+
+Versions of external crates are set once in `[workspace.dependencies]` of the root `Cargo.toml`;
+crates use them with `<name>.workspace = true`.
 
 ## Testing
 
