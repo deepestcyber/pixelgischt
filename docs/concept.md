@@ -1,0 +1,100 @@
+# pixelgischt concept
+
+## Pixelflut
+
+Pixelflut (PF, see <https://c3pixelflut.de>) is a plain-text TCP protocol for drawing on a shared
+canvas: a client sends one command per pixel (`PX <x> <y> <rrggbb>`) and can ask for the canvas
+size (`SIZE`).
+
+Pixelflut is a competitive environment and a game in itself: every client tries to get its own
+pixels onto the shared canvas as efficiently as possible, while all the others try exactly the
+same. Many participants have optimised their clients heavily.
+
+## A game on top of the game
+
+pixelgischt (PG) builds a new playing field on top of that playing field. The canvas can never be
+drawn on undisturbed, and that is what makes new concepts for simple games possible.
+
+PF displays usually have areas that are contested to different degrees. This creates a **fog**
+over the playing field, of different density in different areas. A game running in PG has to
+prioritise where it writes its sprites: the more sprites, the less visible each single one is.
+
+**Lack of information is the central feature.** Examples:
+
+- Exploration games where nobody can ever see the whole field.
+- PvP games where players exploit that some areas cannot be seen.
+
+### No back channel
+
+Neither the game nor the engine knows how well its sprites can be seen on the display.
+
+This is a design decision. PF can read pixels back (`PX <x> <y>` without a colour returns the
+current colour), but PG never reads from the display and never measures the fog. The blindness
+is part of the game: game design and engine work with it, not around it.
+
+## Throughput
+
+PG competes with heavily optimised PF clients, so it needs very high throughput.
+
+- Sprites are **pre-rendered** wherever possible: the bytes to send over TCP lie ready in memory
+  and are written out as fast as the network allows.
+- Changes on the playing field are rendered when they happen. Output via PF is only the streaming
+  of what is already rendered to the display.
+
+## Pixel order and points of interest
+
+Pixels of a sprite are sent in random order, which makes them more visible on a contested canvas.
+
+Idea: **points of interest** (POI) on the field (players, projectiles, ...). Pixels around a POI
+are sent with a normal distribution, or a cheaper approximation or a precomputed one. Visibility
+is strongest at the point and falls off with distance. Beyond a certain distance the probability
+is a hard zero, since sprites are bounded anyway.
+
+## Distributed architecture
+
+PG is a distributed system:
+
+- The **captain** is the central process. The display is configured there, sailors register
+  there, the game is chosen and started there, and players deliver their input there. The game
+  runs on the captain: it creates and moves the sprites.
+- **Sailors** take sprites from the captain and write them to the display. There can be any
+  number of them: anyone can add a computer by starting a sailor process that logs in to the
+  captain. The more people support the project, the more powerful the system gets.
+- The **crew** is all sailors registered with a captain.
+
+How to distribute sprites across the crew sensibly is an open question. What latencies look like
+with this technique will probably only show in the field.
+
+### Wired LAN only
+
+All bulk traffic runs over wired LAN only, never over wireless: wireless bandwidth is limited,
+and PG traffic would ruin the network for everyone else. This covers the pixel output to the
+display and the distribution of work from the captain to the sailors (sailors reach the display
+over LAN anyway).
+
+Player input is light control traffic and may come over WLAN (see below).
+
+## Games
+
+How games are written is open. Games should not have to be written in Rust, to keep the entry
+barrier low; Python, JavaScript and Lua are candidates. Still to define: how a game written in
+such a language connects to the engine.
+
+## Players and controllers
+
+The system runs on LAN servers, so controllers have to be made available to the players at the
+location of the display.
+
+- Players play on their smartphones, which connect to the captain over WLAN.
+- It runs in the browser, so nobody has to install an app. Access is probably through a QR code
+  posted next to the display.
+- From there players choose the display and the game. For multiplayer games, players have to find
+  each other.
+
+Late in development, once the concept works: inactive players get kicked after some time, and
+waiting players get their turn, so nobody can block a game.
+
+## Development display
+
+Development needs a simulated PF display that is heavily contested. The simulator produces the
+contention itself; no other clients need to draw on it.

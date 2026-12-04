@@ -1,0 +1,50 @@
+# pixelgischt
+
+pixelgischt is a distributed game engine for games that run on a contested Pixelflut display,
+where the fog caused by other clients is the central game mechanic.
+
+Read [concept.md](concept.md) before designing or changing any part of the system. It defines the
+project's vocabulary: fog, captain, sailor, crew, pre-rendered sprites, points of interest, development
+display, wired LAN only.
+
+Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crates/`:
+
+- `pixelgischt`: shared library
+- `captain`: binary, the central process
+- `sailor`: binary, writes sprites to the display
+
+Version, edition and lints are set once in the root `Cargo.toml` (`[workspace.package]`,
+`[workspace.lints]`); every crate inherits them with `version.workspace = true`,
+`edition.workspace = true` and `[lints] workspace = true`.
+
+Names follow ship terminology (captain, sailor, crew). Keep new component names in that theme.
+
+## Language
+
+English is the project language: code, identifiers, comments, commit messages, specs and docs.
+British and American spelling are both fine.
+
+## Safety
+
+Write safe Rust only. Every line of code in this workspace stays free of `unsafe` blocks, functions,
+traits and impls. When a task seems to need `unsafe`, stop and ask instead.
+The root `Cargo.toml` enforces this with `unsafe_code = "forbid"`; that lint stays as it is.
+
+## Dependencies
+
+Ask before adding, removing or upgrading an external crate. Name the crate, what it is needed for, and the
+alternative without it.
+
+## Testing
+
+Every change to behaviour ships with tests that cover it: the normal path, edge cases and error
+paths. A bug fix starts with a test that fails on the bug.
+
+Before every commit, run these checks and commit only when all pass:
+
+- `cargo fmt --check` (run `cargo fmt` to fix)
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test`
+
+Fix clippy findings in the code. An `#[allow(clippy::...)]` needs a comment saying why, and only
+where the lint is wrong for that spot.
