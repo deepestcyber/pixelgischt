@@ -20,6 +20,10 @@ pub struct Config {
     /// from other machines.
     #[arg(long, default_value = "127.0.0.1:1337")]
     pub listen: SocketAddr,
+
+    /// Run without a window, e.g. where there is no display.
+    #[arg(long)]
+    pub headless: bool,
 }
 
 #[cfg(test)]
@@ -45,6 +49,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 listen: "127.0.0.1:1337".parse().unwrap(),
+                headless: false,
             }
         );
     }
@@ -73,6 +78,12 @@ mod tests {
         for bad in ["localhost", "1.2.3.4", "1.2.3.4:99999", ""] {
             assert!(parse(&["--listen", bad]).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn headless_is_a_flag() {
+        assert!(parse(&["--headless"]).unwrap().headless);
+        assert!(parse(&["--headless", "yes"]).is_err());
     }
 
     #[test]

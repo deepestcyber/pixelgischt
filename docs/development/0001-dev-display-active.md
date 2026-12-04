@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Crate `drydock` and canvas: in-memory canvas of configurable size | done |
 | 2 | PF server: TCP, `PX` (write and read), `SIZE`, `HELP`, many connections | done |
-| 3 | Native window showing the canvas live | open |
+| 3 | Native window showing the canvas live | done |
 | 4 | Screenshots as PNG, also without a window (headless) | open |
 | 5 | Simulated contention: noise with areas of different density | open |
 | 6 | Statistics: accepted pixels per second, in total and per connection | open |
@@ -95,10 +95,24 @@ bottleneck for sailors on the LAN. Part of the time is the client's.
 
 ## 3. Native window
 
-Status: open
+Status: done
 
 Goal: a native window for humans that shows the canvas live, at a usable frame
 rate, while it is being drawn on. Built with `minifb`.
+
+Built: module `window`. The window runs on the main thread, the PF server on a
+thread of its own.
+
+- Redraws at 60 fps from a snapshot of the canvas into a reused buffer.
+- Resizable; starts scaled to fit the screen and keeps the aspect ratio.
+- Closing the window or pressing Escape ends drydock.
+- `minifb` is built with the X11 backend only. Its Wayland backend gets no
+  window decorations under GNOME (no title bar, no border); X11 runs there
+  through XWayland. Pure Wayland without XWayland is not supported.
+- `--headless` runs without a window, so drydock still starts where there is
+  no display. The rest of headless operation comes with part 4.
+- The window itself has no automated tests; checked by hand with a gradient
+  drawn over PF.
 
 ## 4. Screenshots
 
