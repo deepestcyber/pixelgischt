@@ -1,6 +1,8 @@
 //! Command line options.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::Parser;
 
@@ -21,9 +23,49 @@ pub struct Config {
     #[arg(long, default_value = "127.0.0.1:1337")]
     pub listen: SocketAddr,
 
+    /// Address the control connection listens on (screenshots on demand).
+    #[arg(long, default_value = "127.0.0.1:1338")]
+    pub control: SocketAddr,
+
     /// Run without a window, e.g. where there is no display.
     #[arg(long)]
     pub headless: bool,
+
+    /// Directory for screenshots [default: drydock in the system's temporary
+    /// directory].
+    #[arg(long, value_name = "DIR")]
+    pub screenshot_dir: Option<PathBuf>,
+
+    /// Also write a screenshot every SECONDS (fractions allowed), always to
+    /// latest.png in the screenshot directory.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_interval)]
+    pub screenshot_interval: Option<Duration>,
+}
+
+impl Config {
+    pub fn screenshot_dir(&self) -> PathBuf {
+        self.screenshot_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("drydock"))
+    }
+}
+
+/// Shortest accepted screenshot interval.
+pub const MIN_INTERVAL: Duration = Duration::from_millis(10);
+
+fn parse_interval(value: &str) -> Result<Duration, String> {
+    let seconds: f64 = value
+        .parse()
+        .map_err(|_| format!("'{value}' is not a number of seconds"))?;
+    let interval = Duration::try_from_secs_f64(seconds)
+        .map_err(|_| format!("'{value}' is not a valid number of seconds"))?;
+    if interval < MIN_INTERVAL {
+        return Err(format!(
+            "must be at least {} seconds",
+            MIN_INTERVAL.as_secs_f64()
+        ));
+    }
+    Ok(interval)
 }
 
 #[cfg(test)]
@@ -49,7 +91,10 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 listen: "127.0.0.1:1337".parse().unwrap(),
+                control: "127.0.0.1:1338".parse().unwrap(),
                 headless: false,
+                screenshot_dir: None,
+                screenshot_interval: None,
             }
         );
     }
@@ -84,6 +129,42 @@ mod tests {
     fn headless_is_a_flag() {
         assert!(parse(&["--headless"]).unwrap().headless);
         assert!(parse(&["--headless", "yes"]).is_err());
+    }
+
+    #[test]
+    fn control_address_is_taken() {
+        let config = parse(&["--control", "0.0.0.0:2000"]).unwrap();
+        assert_eq!(config.control, "0.0.0.0:2000".parse().unwrap());
+    }
+
+    #[test]
+    fn screenshot_dir_defaults_to_temp() {
+        let config = parse(&[]).unwrap();
+        assert_eq!(
+            config.screenshot_dir(),
+            std::env::temp_dir().join("drydock")
+        );
+        let config = parse(&["--screenshot-dir", "shots"]).unwrap();
+        assert_eq!(config.screenshot_dir(), PathBuf::from("shots"));
+    }
+
+    #[test]
+    fn screenshot_interval_takes_seconds() {
+        let interval = |v| {
+            parse(&["--screenshot-interval", v])
+                .unwrap()
+                .screenshot_interval
+        };
+        assert_eq!(interval("2"), Some(Duration::from_secs(2)));
+        assert_eq!(interval("0.25"), Some(Duration::from_millis(250)));
+        assert_eq!(interval("0.01"), Some(MIN_INTERVAL));
+    }
+
+    #[test]
+    fn bad_screenshot_intervals_are_errors() {
+        for bad in ["0", "0.005", "-1", "abc", "", "inf", "NaN", "1e300"] {
+            assert!(parse(&["--screenshot-interval", bad]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

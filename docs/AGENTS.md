@@ -32,6 +32,13 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   work within them. Update a plan as part of the work, following
   [development/README.md](development/README.md).
 
+## Seeing the display
+
+To see what is drawn, run drydock headless and ask it for screenshots:
+`cargo run --release -p drydock -- --headless`, draw over Pixelflut on port 1337, send
+`SCREENSHOT` to the control port 1338 and open the PNG whose path comes back. Details in plan
+[0001](development/0001-dev-display-active.md), part 4.
+
 ## Language
 
 English is the project language: code, identifiers, comments, commit messages, specs and docs.

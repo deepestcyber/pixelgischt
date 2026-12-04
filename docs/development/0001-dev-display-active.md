@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Crate `drydock` and canvas: in-memory canvas of configurable size | done |
 | 2 | PF server: TCP, `PX` (write and read), `SIZE`, `HELP`, many connections | done |
 | 3 | Native window showing the canvas live | done |
-| 4 | Screenshots as PNG, also without a window (headless) | open |
+| 4 | Screenshots as PNG, also without a window (headless) | done |
 | 5 | Simulated contention: noise with areas of different density | open |
 | 6 | Statistics: accepted pixels per second, in total and per connection | open |
 
@@ -116,7 +116,7 @@ thread of its own.
 
 ## 4. Screenshots
 
-Status: open
+Status: done
 
 Goal: agents see the canvas through screenshots, as PNG files they can open.
 
@@ -128,6 +128,28 @@ Goal: agents see the canvas through screenshots, as PNG files they can open.
 - On demand through a control connection: a TCP port of its own, separate from
   the PF port. A client sends a screenshot command and gets back the path of
   the written file, so an agent can trigger it from a script.
+
+Built: modules `screenshot`, `control` and `net` (the accept loop, now shared
+with the PF server). No new external crates.
+
+- Control protocol, one line per command: `SCREENSHOT` is answered with
+  `OK <absolute path>`, `HELP` with a short text, anything else with
+  `ERR <reason>`. A failed screenshot answers `ERR` and keeps the connection.
+- Options: `--control` (default `127.0.0.1:1338`), `--screenshot-dir`
+  (default `drydock` in the system's temporary directory),
+  `--screenshot-interval <seconds>` (fractions allowed, at least 0.01).
+- On demand, every screenshot gets a new file,
+  `screenshot-<unix millis>-<sequence>.png`. The interval always overwrites
+  `latest.png`, so it cannot fill the disk.
+- Files are written under a temporary name and renamed into place: a reader
+  sees a complete PNG or none.
+- PNG is 8-bit RGB at canvas resolution, unscaled.
+- The control port is open with and without the window. In headless mode
+  drydock runs until it is killed.
+- The start line prints the bound addresses, so `--listen 127.0.0.1:0` and
+  `--control 127.0.0.1:0` (free ports) work; the headless tests use that.
+- Tested end to end: the tests start the binary headless, draw over PF and
+  check the pixels in the screenshots, on demand and by interval.
 
 ## 5. Simulated contention
 

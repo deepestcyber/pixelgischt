@@ -4,64 +4,27 @@
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use crate::canvas::Canvas;
+use crate::net;
 use crate::protocol::{self, LineSplitter, Request};
 
 /// Size of the read buffer per connection.
 const READ_BUFFER: usize = 64 * 1024;
 
-/// Pause after a failed `accept`, e.g. when out of file descriptors, so the
-/// accept loop does not spin.
-const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
-
 /// Accepts connections forever, serving each on its own thread.
 ///
 /// Errors of a single connection end only that connection.
 pub fn serve(listener: TcpListener, canvas: Arc<Canvas>) {
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => spawn_connection(stream, Arc::clone(&canvas)),
-            Err(e) => {
-                eprintln!("drydock: accepting a connection failed: {e}");
-                thread::sleep(ACCEPT_BACKOFF);
-            }
-        }
-    }
-}
-
-fn spawn_connection(stream: TcpStream, canvas: Arc<Canvas>) {
-    let spawned = thread::Builder::new()
-        .name("pf-connection".into())
-        .spawn(move || {
-            let peer = stream
-                .peer_addr()
-                .map_or_else(|_| "unknown peer".to_string(), |a| a.to_string());
-            if let Err(e) = serve_stream(stream, &canvas)
-                && !is_disconnect(&e)
-            {
-                eprintln!("drydock: connection {peer}: {e}");
-            }
-        });
-    if let Err(e) = spawned {
-        eprintln!("drydock: starting a connection thread failed: {e}");
-    }
+    net::accept_loop(listener, "pixelflut", move |stream| {
+        serve_stream(stream, &canvas)
+    });
 }
 
 fn serve_stream(stream: TcpStream, canvas: &Canvas) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let writer = stream.try_clone()?;
     handle(stream, writer, canvas)
-}
-
-/// A client going away mid-stream is normal, not worth a log line.
-fn is_disconnect(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
-    )
 }
 
 /// Serves one connection until the client closes it: reads request lines,
