@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | done |
 | 3 | Output loop: one connection or several, streaming, reconnecting | done |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | done |
-| 5 | Moving sprites: re-rendering without stalling the output | open |
+| 5 | Moving sprites: re-rendering without stalling the output | done |
 | 6 | Measurements against drydock: throughput and visibility in fog | open |
 
 ## 1. Sprites
@@ -184,15 +184,60 @@ sprite without POI. With peak 8 the round grew from 64 000 to 161 658 lines.
 
 ## 5. Moving sprites
 
-Status: open
+Status: done
 
 Goal: a sprite that moves gets re-rendered while output goes on: the old
-broadside is fired until the new one is ready, then swapped in.
+broadside is fired until the new one is ready, then swapped in. In the
+finished product the captain says where a sprite goes; the sailor only
+places and re-renders it. Until the captain exists, a test movement drives
+this.
 
 - A test option moves a sprite at a fixed velocity, bouncing at the edges,
   to exercise this.
 - Measure how long a re-render takes, for sprite sizes that games are likely
   to use.
+
+Built: sailor modules `fleet` (the swappable broadsides), `battery` (the
+sprites, their positions and broadsides) and `mover` (the test movement);
+the output loop follows the fleet.
+
+- What stays: `Battery::place(i, x, y)` re-renders sprite i at a position,
+  `publish` hands the broadsides to the fleet. The captain's commands will
+  call these. `mover` and `--velocity` are scaffolding for testing until
+  then.
+
+- The fleet holds one broadside per sprite behind a mutex, with a
+  generation counter beside it. A connection checks the counter before every
+  write (one atomic load per 64 KiB) and only on a change takes the lock and
+  the new broadsides. Output never waits for a render.
+- On a swap a connection goes on in the same broadside at the same share of
+  its bytes, at the next line start. The order is random anyway, so no pixel
+  is favoured.
+- The battery keeps the broadside fired before the current one per sprite and
+  renders into it again once no connection holds it, so moving allocates
+  nothing in the steady state. A broadside still held is left alone and a new
+  one is made.
+- Only sprites that moved by at least a pixel are re-rendered.
+- New options: `--velocity VX,VY` in pixels per second (every sprite moves at
+  it, bouncing at the display's edges; a sprite bigger than the display moves
+  so that it covers it) and `--frame-rate N` (default 60, 1 to 1000). The
+  mover reports re-render times every 5 s.
+- A connection with nothing to draw (every broadside empty, say a sprite
+  beyond every POI's radius) looks for new broadsides every 10 ms.
+- Points of interest stay where they are while sprites move; the captain
+  will move them later.
+- Old positions are not erased: what a sprite leaves behind stays until fog
+  or something else covers it. Clearing is up to the game, for example with
+  a background sprite.
+- The plan's idea of keeping a sprite's shuffled order across moves and only
+  re-formatting was not needed: re-renders are short enough (below).
+
+Re-render times, release build, one thread: 15 us for 32x32, 0.27 ms for
+128x128, 4.7 ms for 512x512, 28 ms for 1080x1080; with one POI
+at peak 8, 0.45 ms for 128x128 and 8.1 ms for 512x512. In drydock with fog,
+a 320x200 sprite at 60 frames per second took 1.6 ms per re-render (2.0 ms
+with a POI); at 240 frames per second the same. Output stayed at 23 Mpx/s
+on one connection, as without moving.
 
 ## 6. Measurements
 

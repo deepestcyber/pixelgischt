@@ -4,12 +4,15 @@ use std::thread;
 
 use anyhow::Context;
 use clap::Parser;
-use pixelgischt::Broadside;
+use pixelgischt::{Broadside, Sprite};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 
+use sailor::battery::Battery;
 use sailor::config::Config;
-use sailor::output::{self, MAX_BACKOFF, MIN_BACKOFF};
+use sailor::fleet::Fleet;
+use sailor::mover::{self, Mover};
+use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF};
 use sailor::{display, load};
 
 fn main() -> anyhow::Result<()> {
@@ -25,27 +28,18 @@ fn main() -> anyhow::Result<()> {
     let (first, size) = connect_and_query(&config.display);
     let seed = config.seed.unwrap_or_else(rand::random);
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
-    let broadsides: Vec<Broadside> = sprites
-        .iter()
-        .map(|(sprite, x, y)| {
-            let mut broadside = Broadside::new();
-            if config.pois.is_empty() {
-                broadside.render(sprite, *x, *y, size, &mut rng);
-            } else {
-                broadside.render_weighted(
-                    sprite,
-                    *x,
-                    *y,
-                    size,
-                    &config.pois,
-                    config.poi_peak,
-                    &mut rng,
-                );
-            }
-            broadside
-        })
-        .collect();
-    let pixels: usize = broadsides.iter().map(Broadside::pixel_count).sum();
+    // Without points of interest, every pixel once.
+    let (pois, peak) = if config.pois.is_empty() {
+        (Vec::new(), 1)
+    } else {
+        (config.pois.clone(), config.poi_peak)
+    };
+    let render = move |broadside: &mut Broadside, sprite: &Sprite, x: i32, y: i32| {
+        broadside.render_weighted(sprite, x, y, size, &pois, peak, &mut rng);
+    };
+    let battery = Battery::new(sprites, render);
+    let broadsides = battery.broadsides();
+    let pixels: usize = broadsides.iter().map(|b| b.pixel_count()).sum();
     println!(
         "sailor: display {} is {}x{}; {} sprite(s), {pixels} lines per round, \
          {} point(s) of interest, {} connection(s), seed {seed}",
@@ -57,30 +51,40 @@ fn main() -> anyhow::Result<()> {
         config.connections
     );
 
-    let broadsides = Arc::new(broadsides);
+    let fleet = Arc::new(Fleet::new(broadsides));
     let stop = Arc::new(AtomicBool::new(false));
     let count = config.connections as usize;
     let mut first = Some(first);
-    let mut handles = Vec::with_capacity(count);
+    let mut handles = Vec::with_capacity(count + 1);
     for index in 0..count {
-        let start = output::start_position(&broadsides, index, count);
-        let (display, broadsides, stop) = (
+        let aim = Aim::new(&fleet, index, count);
+        let (display, fleet, stop) = (
             config.display.clone(),
-            Arc::clone(&broadsides),
+            Arc::clone(&fleet),
             Arc::clone(&stop),
         );
         let open = first.take();
         let handle = thread::Builder::new()
             .name(format!("connection-{index}"))
-            .spawn(move || output::run_connection(&display, index, &broadsides, start, open, &stop))
+            .spawn(move || output::run_connection(&display, index, &fleet, aim, open, &stop))
             .context("starting a connection thread")?;
+        handles.push(handle);
+    }
+    if let Some(velocity) = config.velocity {
+        let mover = Mover::new(battery, velocity, size);
+        let (fleet, stop) = (Arc::clone(&fleet), Arc::clone(&stop));
+        let frame_rate = config.frame_rate;
+        let handle = thread::Builder::new()
+            .name("mover".into())
+            .spawn(move || mover::run(mover, &fleet, frame_rate, &stop))
+            .context("starting the mover thread")?;
         handles.push(handle);
     }
     // Connections end only when stopped, which nothing does yet.
     for handle in handles {
         handle
             .join()
-            .map_err(|_| anyhow::anyhow!("a connection thread panicked"))?;
+            .map_err(|_| anyhow::anyhow!("a thread panicked"))?;
     }
     Ok(())
 }

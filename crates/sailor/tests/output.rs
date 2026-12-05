@@ -17,7 +17,9 @@ use drydock::stats::Stats;
 use pixelgischt::{Broadside, Color, Sprite};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
-use sailor::{display, output};
+use sailor::display;
+use sailor::fleet::Fleet;
+use sailor::output::{self, Aim};
 
 const SIZE: (u32, u32) = (64, 48);
 
@@ -38,25 +40,28 @@ fn drydock(listener: TcpListener, max_per_host: Option<usize>) -> Arc<Canvas> {
 }
 
 struct Sailor {
+    fleet: Arc<Fleet>,
     stop: Arc<AtomicBool>,
     handles: Vec<JoinHandle<()>>,
 }
 
 impl Sailor {
-    fn start(addr: SocketAddr, broadsides: Vec<Broadside>, connections: usize) -> Sailor {
-        let broadsides = Arc::new(broadsides);
+    fn start(addr: SocketAddr, broadsides: Vec<Arc<Broadside>>, connections: usize) -> Sailor {
+        let fleet = Arc::new(Fleet::new(broadsides));
         let stop = Arc::new(AtomicBool::new(false));
         let handles = (0..connections)
             .map(|i| {
-                let start = output::start_position(&broadsides, i, connections);
-                let (broadsides, stop) = (Arc::clone(&broadsides), Arc::clone(&stop));
+                let aim = Aim::new(&fleet, i, connections);
+                let (fleet, stop) = (Arc::clone(&fleet), Arc::clone(&stop));
                 let display = addr.to_string();
-                thread::spawn(move || {
-                    output::run_connection(&display, i, &broadsides, start, None, &stop)
-                })
+                thread::spawn(move || output::run_connection(&display, i, &fleet, aim, None, &stop))
             })
             .collect();
-        Sailor { stop, handles }
+        Sailor {
+            fleet,
+            stop,
+            handles,
+        }
     }
 }
 
@@ -69,7 +74,7 @@ impl Drop for Sailor {
     }
 }
 
-fn render(sprite: &Sprite, x: i32, y: i32) -> Broadside {
+fn render(sprite: &Sprite, x: i32, y: i32) -> Arc<Broadside> {
     let mut broadside = Broadside::new();
     broadside.render(
         sprite,
@@ -78,7 +83,7 @@ fn render(sprite: &Sprite, x: i32, y: i32) -> Broadside {
         SIZE,
         &mut Xoshiro256PlusPlus::seed_from_u64(1),
     );
-    broadside
+    Arc::new(broadside)
 }
 
 /// Waits until every pixel of `sprite` at `x`, `y` shows on the canvas.
@@ -157,4 +162,16 @@ fn reconnects_after_the_display_drops_the_connection() {
     let ship = sprite(10, 10);
     let _sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 1);
     wait_for(&canvas, &ship, 0, 0);
+}
+
+#[test]
+fn a_moved_sprite_shows_at_its_new_place() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let canvas = drydock(listener, None);
+    let ship = sprite(10, 10);
+    let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 2);
+    wait_for(&canvas, &ship, 0, 0);
+    sailor.fleet.store(vec![render(&ship, 30, 20)]);
+    wait_for(&canvas, &ship, 30, 20);
 }

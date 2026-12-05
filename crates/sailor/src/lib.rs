@@ -2,7 +2,10 @@
 //!
 //! See `docs/development/0002-sailor-active.md`.
 
+pub mod battery;
 pub mod config;
 pub mod display;
+pub mod fleet;
 pub mod load;
+pub mod mover;
 pub mod output;

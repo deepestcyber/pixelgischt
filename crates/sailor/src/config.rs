@@ -41,6 +41,21 @@ pub struct Config {
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=64))]
     pub poi_peak: u32,
 
+    /// For testing: move every sprite at VX,VY pixels per second, bouncing at
+    /// the display's edges, re-rendering as it goes.
+    // Hyphen values: velocities may be negative, as in `--velocity -40,10`.
+    #[arg(
+        long,
+        value_name = "VX,VY",
+        value_parser = parse_velocity,
+        allow_hyphen_values = true
+    )]
+    pub velocity: Option<(f64, f64)>,
+
+    /// How often moving sprites are moved and re-rendered, per second.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub frame_rate: u32,
+
     /// Seed for the order of pixels in the broadsides [default: random,
     /// printed at start].
     #[arg(long)]
@@ -102,6 +117,18 @@ fn parse_poi(value: &str) -> Result<Poi, String> {
         float(radius, "RADIUS")?,
     )
     .map_err(|e| e.to_string())
+}
+
+fn parse_velocity(value: &str) -> Result<(f64, f64), String> {
+    let (x, y) = value.split_once(',').ok_or("expected VX,VY")?;
+    let number = |s: &str| {
+        s.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| "VX and VY must be numbers".to_string())
+    };
+    Ok((number(x)?, number(y)?))
 }
 
 #[cfg(test)]
@@ -233,5 +260,25 @@ mod tests {
         assert_eq!(with("16").unwrap().poi_peak, 16);
         assert!(with("0").is_err());
         assert!(with("65").is_err());
+    }
+
+    #[test]
+    fn velocity_and_frame_rate() {
+        let with = |extra: &[&str]| {
+            let mut args = vec!["--sprite", "a.png@0,0", "--display", "d:1"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let config = with(&[]).unwrap();
+        assert_eq!(config.velocity, None);
+        assert_eq!(config.frame_rate, 60);
+        let config = with(&["--velocity", "-40, 2.5", "--frame-rate", "30"]).unwrap();
+        assert_eq!(config.velocity, Some((-40.0, 2.5)));
+        assert_eq!(config.frame_rate, 30);
+        for bad in ["1", "1,2,3", "x,1", "1,inf", "NaN,0"] {
+            assert!(parse_velocity(bad).is_err(), "{bad}");
+        }
+        assert!(with(&["--frame-rate", "0"]).is_err());
+        assert!(with(&["--frame-rate", "1001"]).is_err());
     }
 }
