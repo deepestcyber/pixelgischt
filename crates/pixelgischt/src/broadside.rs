@@ -1,10 +1,11 @@
 //! Broadsides: the Pixelflut bytes of a placed sprite, rendered in advance
 //! and in random order, so output is only writing bytes.
 
-use rand::Rng;
 use rand::seq::SliceRandom;
+use rand::{Rng, RngExt};
 
 use crate::color::Color;
+use crate::poi::{self, Poi};
 use crate::sprite::Sprite;
 
 /// Two lowercase hex digits for every byte value.
@@ -59,7 +60,8 @@ impl Digits {
 #[derive(Clone, Debug, Default)]
 pub struct Broadside {
     bytes: Vec<u8>,
-    /// Drawn pixels inside the display, in sprite coordinates.
+    /// Drawn pixels inside the display, in sprite coordinates, each as often
+    /// as it appears.
     pixels: Vec<(u32, u32, Color)>,
     /// Per sprite column and row: its display coordinate as digits, or `None`
     /// when it lies outside the display.
@@ -74,13 +76,32 @@ impl Broadside {
 
     /// Renders `sprite` with its top-left corner at `x`, `y` on a display of
     /// `width` x `height`, replacing what the broadside held. Pixels outside
-    /// the display are left out.
+    /// the display are left out; every other drawn pixel appears once.
     pub fn render(
         &mut self,
         sprite: &Sprite,
         x: i32,
         y: i32,
+        display: (u32, u32),
+        rng: &mut impl Rng,
+    ) {
+        self.render_weighted(sprite, x, y, display, &[], 1, rng);
+    }
+
+    /// Like [`render`](Broadside::render), but weighted by points of
+    /// interest: a pixel of weight `w` appears `w * peak` times on average
+    /// (rounded at random, so fractions still count), and a pixel outside
+    /// every point's radius not at all. Without points of interest, every
+    /// pixel appears `peak` times.
+    #[allow(clippy::too_many_arguments)] // all of them make up one rendering
+    pub fn render_weighted(
+        &mut self,
+        sprite: &Sprite,
+        x: i32,
+        y: i32,
         (width, height): (u32, u32),
+        pois: &[Poi],
+        peak: u32,
         rng: &mut impl Rng,
     ) {
         // The digits of every coordinate are computed once per column and
@@ -89,11 +110,31 @@ impl Broadside {
         fill_digits(&mut self.rows, y, sprite.height(), height);
         let (columns, rows) = (&self.columns, &self.rows);
         self.pixels.clear();
-        self.pixels.extend(
-            sprite.drawn().filter(|&(sx, sy, _)| {
-                columns[sx as usize].is_some() && rows[sy as usize].is_some()
-            }),
-        );
+        let visible = sprite
+            .drawn()
+            .filter(|&(sx, sy, _)| columns[sx as usize].is_some() && rows[sy as usize].is_some());
+        if pois.is_empty() {
+            for pixel in visible {
+                for _ in 0..peak {
+                    self.pixels.push(pixel);
+                }
+            }
+        } else {
+            let peak = f64::from(peak);
+            for pixel @ (sx, sy, _) in visible {
+                let w = poi::weight(
+                    pois,
+                    i64::from(x) + i64::from(sx),
+                    i64::from(y) + i64::from(sy),
+                );
+                // Random rounding: 2.3 copies are 2 or 3, on average 2.3.
+                let copies = (w * peak + rng.random::<f64>()).floor();
+                // At most `peak`, a u32.
+                for _ in 0..copies as u32 {
+                    self.pixels.push(pixel);
+                }
+            }
+        }
         self.pixels.shuffle(rng);
 
         let longest = |digits: &[Option<Digits>]| {
@@ -128,7 +169,8 @@ impl Broadside {
         &self.bytes
     }
 
-    /// How many pixels, and so lines, the broadside holds.
+    /// How many lines the broadside holds: pixels, counting each as often as
+    /// it appears.
     pub fn pixel_count(&self) -> usize {
         self.pixels.len()
     }
@@ -314,5 +356,80 @@ mod tests {
         assert!(lines(&broadside).iter().all(|l| l.ends_with(" 00ff00")));
         assert!(lines(&broadside).iter().all(|l| l.starts_with("PX 5")));
         assert_eq!(broadside.bytes.capacity(), capacity);
+    }
+
+    fn copies(broadside: &Broadside) -> std::collections::HashMap<String, usize> {
+        let mut counts = std::collections::HashMap::new();
+        for line in lines(broadside) {
+            *counts.entry(line).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    fn render_weighted(sprite: &Sprite, pois: &[Poi], peak: u32, seed: u64) -> Broadside {
+        let mut broadside = Broadside::new();
+        broadside.render_weighted(sprite, 0, 0, (100, 100), pois, peak, &mut rng(seed));
+        broadside
+    }
+
+    #[test]
+    fn without_points_every_pixel_appears_peak_times() {
+        let broadside = render_weighted(&solid(5, 5, 0xffffff), &[], 3, 1);
+        let counts = copies(&broadside);
+        assert_eq!(counts.len(), 25);
+        assert!(counts.values().all(|&n| n == 3));
+    }
+
+    #[test]
+    fn the_pixel_at_a_point_appears_peak_times() {
+        let poi = Poi::new(4, 4, 2.0, 10.0).unwrap();
+        for seed in 0..20 {
+            let broadside = render_weighted(&solid(9, 9, 0xffffff), &[poi], 8, seed);
+            assert_eq!(copies(&broadside)["PX 4 4 ffffff"], 8);
+        }
+    }
+
+    #[test]
+    fn pixels_beyond_every_radius_never_appear() {
+        let poi = Poi::new(0, 0, 100.0, 3.0).unwrap();
+        let broadside = render_weighted(&solid(10, 10, 0xffffff), &[poi], 8, 1);
+        for line in copies(&broadside).keys() {
+            let mut n = line.split(' ').skip(1).map(|v| v.parse::<i64>().unwrap());
+            let (x, y) = (n.next().unwrap(), n.next().unwrap());
+            assert!(x * x + y * y <= 9, "{line}");
+        }
+    }
+
+    #[test]
+    fn copies_follow_the_weight_on_average() {
+        // A wide sprite, a point at its left edge: near pixels must come far
+        // more often than far ones, close to weight * peak.
+        let poi = Poi::new(0, 0, 10.0, 1000.0).unwrap();
+        let sprite = solid(40, 1, 0xffffff);
+        let mut near = 0;
+        let mut far = 0;
+        let rounds = 200;
+        for seed in 0..rounds {
+            let counts = copies(&render_weighted(&sprite, &[poi], 8, seed));
+            near += counts.get("PX 5 0 ffffff").copied().unwrap_or(0);
+            far += counts.get("PX 25 0 ffffff").copied().unwrap_or(0);
+        }
+        let mean = |n: usize| n as f64 / rounds as f64;
+        let expected = |x: i64| poi.weight(x, 0) * 8.0;
+        assert!(
+            (mean(near) - expected(5)).abs() < 0.3,
+            "near {}",
+            mean(near)
+        );
+        assert!((mean(far) - expected(25)).abs() < 0.1, "far {}", mean(far));
+    }
+
+    #[test]
+    fn weighted_rendering_depends_only_on_the_seed() {
+        let poi = Poi::new(5, 5, 3.0, 8.0).unwrap();
+        let sprite = solid(12, 12, 0x123456);
+        let a = render_weighted(&sprite, &[poi], 8, 3);
+        let b = render_weighted(&sprite, &[poi], 8, 3);
+        assert_eq!(a.bytes(), b.bytes());
     }
 }

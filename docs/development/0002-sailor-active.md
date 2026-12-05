@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Sprites in the shared library, loaded from PNG files | done |
 | 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | done |
 | 3 | Output loop: one connection or several, streaming, reconnecting | done |
-| 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | open |
+| 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | done |
 | 5 | Moving sprites: re-rendering without stalling the output | open |
 | 6 | Measurements against drydock: throughput and visibility in fog | open |
 
@@ -141,7 +141,7 @@ that works; the three others retry every 5 s.
 
 ## 4. Points of interest
 
-Status: open
+Status: done
 
 Goal: pixels near a point of interest are sent more often than pixels far
 from it, so a sprite is most visible there and fades with distance
@@ -153,6 +153,28 @@ from it, so a sprite is most visible there and fades with distance
   weight appears twice as often), so output stays plain streaming.
 - `--poi X,Y,SIGMA,RADIUS`; repeatable. Without a POI, every pixel has the
   same weight.
+
+Built: `Poi` in the shared library (module `poi`), `Broadside::render_weighted`,
+sailor options `--poi` and `--poi-peak`.
+
+- Weight is `exp(-d²/(2σ²))`, zero beyond the radius. It is computed once per
+  pixel at render time, so no cheaper approximation is needed.
+- With several POIs a pixel takes the highest weight, not the sum: two
+  overlapping POIs do not make the overlap brighter than either centre.
+- A pixel appears `weight × peak` times per round, rounded at random (2.3
+  becomes 2 or 3, 3 in 30 % of renders), so the average is exact and small
+  weights still show up now and then. A pixel right at a POI appears `peak`
+  times.
+- With POIs given, pixels beyond every radius are never sent. Without POIs,
+  `render` sends every visible pixel once, as before.
+- New options: `--poi X,Y,SIGMA,RADIUS` (repeatable; X and Y may be negative,
+  SIGMA and RADIUS must be positive) and `--poi-peak N` (default 8, 1 to 64).
+- `render_weighted` takes eight arguments, all of which make up one
+  rendering; clippy's `too_many_arguments` is allowed there with that reason.
+
+Seen in drydock with heavy fog: a 320x200 sprite with one POI (sigma 60,
+radius 160) shows as a sharp centre fading into the fog, next to the same
+sprite without POI. With peak 8 the round grew from 64 000 to 161 658 lines.
 
 ## 5. Moving sprites
 

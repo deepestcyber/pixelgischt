@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::Parser;
+use pixelgischt::Poi;
 
 /// Writes sprites to a Pixelflut display.
-#[derive(Debug, PartialEq, Eq, Parser)]
+#[derive(Debug, PartialEq, Parser)]
 #[command(version)]
 pub struct Config {
     /// Place a sprite from a PNG file at X,Y on the display (top-left corner;
@@ -22,6 +23,23 @@ pub struct Config {
     /// host; the sailor goes on with those that work.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
     pub connections: u32,
+
+    /// Point of interest at X,Y on the display: pixels near it are sent more
+    /// often, falling off as a normal distribution of spread SIGMA; beyond
+    /// RADIUS not at all. Repeatable. Without one, every pixel counts the
+    /// same.
+    // Hyphen values: X may be negative, as in `--poi -5,0,2,10`.
+    #[arg(
+        long = "poi",
+        value_name = "X,Y,SIGMA,RADIUS",
+        value_parser = parse_poi,
+        allow_hyphen_values = true
+    )]
+    pub pois: Vec<Poi>,
+
+    /// How often a pixel right at a point of interest appears per round.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=64))]
+    pub poi_peak: u32,
 
     /// Seed for the order of pixels in the broadsides [default: random,
     /// printed at start].
@@ -62,6 +80,28 @@ impl FromStr for Placement {
             y: number(y)?,
         })
     }
+}
+
+fn parse_poi(value: &str) -> Result<Poi, String> {
+    let fields: Vec<&str> = value.split(',').map(str::trim).collect();
+    let [x, y, sigma, radius] = fields.as_slice() else {
+        return Err("expected X,Y,SIGMA,RADIUS".into());
+    };
+    let int = |s: &str| {
+        s.parse::<i32>()
+            .map_err(|_| "X and Y must be whole numbers".to_string())
+    };
+    let float = |s: &str, name: &str| {
+        s.parse::<f64>()
+            .map_err(|_| format!("{name} must be a number"))
+    };
+    Poi::new(
+        int(x)?,
+        int(y)?,
+        float(sigma, "SIGMA")?,
+        float(radius, "RADIUS")?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -146,6 +186,51 @@ mod tests {
             ])
         };
         assert_eq!(with("8").unwrap().connections, 8);
+        assert!(with("0").is_err());
+        assert!(with("65").is_err());
+    }
+
+    #[test]
+    fn pois_are_repeatable() {
+        let config = parse(&[
+            "--sprite",
+            "a.png@0,0",
+            "--display",
+            "d:1",
+            "--poi",
+            "10,20,5,30",
+            "--poi",
+            "-5, 0, 2.5, 10",
+        ])
+        .unwrap();
+        assert_eq!(
+            config.pois,
+            [
+                Poi::new(10, 20, 5.0, 30.0).unwrap(),
+                Poi::new(-5, 0, 2.5, 10.0).unwrap()
+            ]
+        );
+        assert_eq!(config.poi_peak, 8);
+    }
+
+    #[test]
+    fn bad_pois() {
+        for bad in [
+            "1,2,3",
+            "1,2,3,4,5",
+            "a,2,3,4",
+            "1,2,0,4",
+            "1,2,3,-1",
+            "1,2,x,4",
+        ] {
+            assert!(parse_poi(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn poi_peak_is_bounded() {
+        let with = |n: &str| parse(&["--sprite", "a.png@0,0", "--display", "d:1", "--poi-peak", n]);
+        assert_eq!(with("16").unwrap().poi_peak, 16);
         assert!(with("0").is_err());
         assert!(with("65").is_err());
     }

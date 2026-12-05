@@ -29,18 +29,31 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .map(|(sprite, x, y)| {
             let mut broadside = Broadside::new();
-            broadside.render(sprite, *x, *y, size, &mut rng);
+            if config.pois.is_empty() {
+                broadside.render(sprite, *x, *y, size, &mut rng);
+            } else {
+                broadside.render_weighted(
+                    sprite,
+                    *x,
+                    *y,
+                    size,
+                    &config.pois,
+                    config.poi_peak,
+                    &mut rng,
+                );
+            }
             broadside
         })
         .collect();
     let pixels: usize = broadsides.iter().map(Broadside::pixel_count).sum();
     println!(
-        "sailor: display {} is {}x{}; {} sprite(s), {pixels} pixels on the display, \
-         {} connection(s), seed {seed}",
+        "sailor: display {} is {}x{}; {} sprite(s), {pixels} lines per round, \
+         {} point(s) of interest, {} connection(s), seed {seed}",
         config.display,
         size.0,
         size.1,
         broadsides.len(),
+        config.pois.len(),
         config.connections
     );
 
