@@ -1,6 +1,6 @@
 # Sailor
 
-Status: active
+Status: completed
 
 The sailor writes sprites to a Pixelflut display, as fast as the network
 allows. This plan builds it standalone, fed from PNG files instead of a

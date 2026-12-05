@@ -1,6 +1,6 @@
 //! The sailor: writes sprites to a Pixelflut display.
 //!
-//! See `docs/development/0002-sailor-active.md`.
+//! See `docs/development/0002-sailor-completed.md`.
 
 pub mod battery;
 pub mod config;

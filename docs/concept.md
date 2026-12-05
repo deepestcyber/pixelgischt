@@ -67,7 +67,7 @@ where there is little or no fog they stay. So what a sprite leaves behind has to
 A pixel once sent stays until something else draws over it, so a wake is sent once. Each
 connection to the display sends it after everything it sent before, so it lands after the last
 old pixel. Should a wake hit another sprite, that one is drawn again in its next round anyway.
-See plan [0002](development/0002-sailor-active.md), part 6.
+See plan [0002](development/0002-sailor-completed.md), part 6.
 
 ## Distributed architecture
 
