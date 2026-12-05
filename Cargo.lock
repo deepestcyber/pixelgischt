@@ -557,8 +557,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "drydock",
  "pixelgischt",
  "png",
+ "rand",
  "thiserror",
 ]
 

@@ -8,7 +8,11 @@ anyhow.workspace = true
 clap.workspace = true
 pixelgischt.workspace = true
 png.workspace = true
+rand.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+drydock = { path = "../drydock" }
 
 [lints]
 workspace = true

@@ -13,6 +13,20 @@ pub struct Config {
     /// may be negative or reach beyond the display). Repeatable.
     #[arg(long = "sprite", value_name = "FILE@X,Y", required = true)]
     pub sprites: Vec<Placement>,
+
+    /// The Pixelflut display, as HOST:PORT.
+    #[arg(long, value_name = "HOST:PORT")]
+    pub display: String,
+
+    /// Connections to open to the display. A display may allow only one per
+    /// host; the sailor goes on with those that work.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
+    pub connections: u32,
+
+    /// Seed for the order of pixels in the broadsides [default: random,
+    /// printed at start].
+    #[arg(long)]
+    pub seed: Option<u64>,
 }
 
 /// A sprite file and where to put it, as `FILE@X,Y`.
@@ -94,11 +108,45 @@ mod tests {
 
     #[test]
     fn sprites_are_repeatable_and_required() {
-        let config = parse(&["--sprite", "a.png@0,0", "--sprite", "b.png@1,2"]).unwrap();
+        let config = parse(&[
+            "--display",
+            "d:1",
+            "--sprite",
+            "a.png@0,0",
+            "--sprite",
+            "b.png@1,2",
+        ])
+        .unwrap();
         assert_eq!(
             config.sprites,
             [placement("a.png", 0, 0), placement("b.png", 1, 2)]
         );
-        assert!(parse(&[]).is_err());
+        assert!(parse(&["--display", "d:1"]).is_err());
+    }
+
+    #[test]
+    fn display_is_required_and_connections_default_to_one() {
+        assert!(parse(&["--sprite", "a.png@0,0"]).is_err());
+        let config = parse(&["--sprite", "a.png@0,0", "--display", "wall.example:1234"]).unwrap();
+        assert_eq!(config.display, "wall.example:1234");
+        assert_eq!(config.connections, 1);
+        assert_eq!(config.seed, None);
+    }
+
+    #[test]
+    fn connections_are_bounded() {
+        let with = |n: &str| {
+            parse(&[
+                "--sprite",
+                "a.png@0,0",
+                "--display",
+                "d:1",
+                "--connections",
+                n,
+            ])
+        };
+        assert_eq!(with("8").unwrap().connections, 8);
+        assert!(with("0").is_err());
+        assert!(with("65").is_err());
     }
 }

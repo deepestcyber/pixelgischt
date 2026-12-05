@@ -1,9 +1,10 @@
 //! The Pixelflut TCP server: one thread per client connection, all drawing on
 //! one shared canvas.
 
+use std::collections::HashMap;
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 
 use crate::canvas::Canvas;
 use crate::net;
@@ -15,11 +16,89 @@ const READ_BUFFER: usize = 64 * 1024;
 
 /// Accepts connections forever, serving each on its own thread.
 ///
+/// With `max_per_host`, a connection beyond that many open ones from the same
+/// IP address is closed right away, as some real displays do.
 /// Errors of a single connection end only that connection.
-pub fn serve(listener: TcpListener, canvas: Arc<Canvas>, stats: Arc<Stats>) {
+pub fn serve(
+    listener: TcpListener,
+    canvas: Arc<Canvas>,
+    stats: Arc<Stats>,
+    max_per_host: Option<usize>,
+) {
+    let limit = Arc::new(HostLimit::new(max_per_host));
     net::accept_loop(listener, "pixelflut", move |stream| {
+        let Some(_slot) = HostLimit::admit(&limit, &stream) else {
+            stats.refuse();
+            // Dropping the stream closes it.
+            return Ok(());
+        };
         serve_stream(stream, &canvas, &stats)
     });
+}
+
+/// Open connections per IP address, against an optional maximum.
+#[derive(Debug)]
+pub struct HostLimit {
+    max: Option<usize>,
+    open: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// A connection's place in its host's count; dropping it frees the place.
+#[derive(Debug)]
+pub struct HostSlot {
+    limit: Arc<HostLimit>,
+    ip: IpAddr,
+}
+
+impl HostLimit {
+    pub fn new(max: Option<usize>) -> HostLimit {
+        HostLimit {
+            max,
+            open: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A slot for the stream's host, or `None` if the host has the maximum
+    /// open already. Without a known peer address, the stream is admitted.
+    pub fn admit(limit: &Arc<HostLimit>, stream: &TcpStream) -> Option<HostSlot> {
+        match stream.peer_addr() {
+            Ok(peer) => HostLimit::admit_ip(limit, peer.ip()),
+            Err(_) => Some(HostSlot {
+                limit: Arc::clone(limit),
+                ip: IpAddr::from([0, 0, 0, 0]),
+            }),
+        }
+    }
+
+    pub fn admit_ip(limit: &Arc<HostLimit>, ip: IpAddr) -> Option<HostSlot> {
+        let mut open = limit.open();
+        let count = open.entry(ip).or_insert(0);
+        if limit.max.is_some_and(|max| *count >= max) {
+            return None;
+        }
+        *count += 1;
+        Some(HostSlot {
+            limit: Arc::clone(limit),
+            ip,
+        })
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, usize>> {
+        // Plain counters stay usable after a panic elsewhere.
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for HostSlot {
+    fn drop(&mut self) {
+        let mut open = self.limit.open();
+        if let Some(count) = open.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                open.remove(&self.ip);
+            }
+        }
+    }
 }
 
 fn serve_stream(stream: TcpStream, canvas: &Canvas, stats: &Arc<Stats>) -> io::Result<()> {
@@ -209,5 +288,28 @@ mod tests {
                 overlong: 1
             }
         );
+    }
+
+    #[test]
+    fn host_limit_admits_up_to_the_maximum_per_ip() {
+        let limit = Arc::new(HostLimit::new(Some(2)));
+        let a = IpAddr::from([10, 0, 0, 1]);
+        let b = IpAddr::from([10, 0, 0, 2]);
+        let first = HostLimit::admit_ip(&limit, a).unwrap();
+        let _second = HostLimit::admit_ip(&limit, a).unwrap();
+        assert!(HostLimit::admit_ip(&limit, a).is_none());
+        // Another host has its own count.
+        assert!(HostLimit::admit_ip(&limit, b).is_some());
+        // A closed connection frees its place.
+        drop(first);
+        assert!(HostLimit::admit_ip(&limit, a).is_some());
+    }
+
+    #[test]
+    fn no_host_limit_admits_everything() {
+        let limit = Arc::new(HostLimit::new(None));
+        let ip = IpAddr::from([10, 0, 0, 1]);
+        let slots: Vec<_> = (0..100).map(|_| HostLimit::admit_ip(&limit, ip)).collect();
+        assert!(slots.iter().all(Option::is_some));
     }
 }

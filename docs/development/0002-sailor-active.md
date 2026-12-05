@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Sprites in the shared library, loaded from PNG files | done |
 | 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | done |
-| 3 | Output loop: one connection or several, streaming, reconnecting | open |
+| 3 | Output loop: one connection or several, streaming, reconnecting | done |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | open |
 | 5 | Moving sprites: re-rendering without stalling the output | open |
 | 6 | Measurements against drydock: throughput and visibility in fog | open |
@@ -92,7 +92,7 @@ Built: `pixelgischt::Broadside` in the shared library, which now uses `rand`.
 
 ## 3. Output loop
 
-Status: open
+Status: done
 
 Goal: stream the broadsides to the display, round after round, as fast as
 the network allows.
@@ -109,6 +109,35 @@ the network allows.
   Nothing ends the sailor except being stopped
   ([ADR 7](../adr/0007-error-handling.md)).
 - The sailor asks the display for `SIZE` and never sends a read (`PX x y`).
+
+Built: sailor modules `display` (connecting, `SIZE`) and `output` (the
+loop); drydock's `--max-connections-per-host`.
+
+- The first connection asks for `SIZE` (retrying until the display answers),
+  then streams too. Broadsides are rendered once the size is known.
+- Every connection fires all broadsides, round after round, each starting at
+  a different line (connection i of n at i/n of the bytes). A refused
+  connection costs throughput but loses no pixel; with several connections
+  each pixel is simply sent more often.
+- Writes go out in 64 KiB pieces. After a failed write, the cut line is lost
+  with the connection; the reconnected stream goes on at the next line.
+- Reconnecting waits 0.1 s, doubling up to 5 s; the wait starts over after a
+  connection that lasted at least a second. Having written is no proof: a
+  refused connection still takes the first writes into its socket buffer.
+- New options: `--display HOST:PORT` (required, names are resolved),
+  `--connections N` (default 1, at most 64), `--seed` for the order in the
+  broadsides (default random, printed at start).
+- drydock: `--max-connections-per-host N` closes connections beyond N open
+  ones per IP address right away; `STATS` counts them as
+  `connections_refused`.
+- The sailor's integration tests run drydock's server in process: one
+  connection, several sprites and connections, refused connections, and a
+  display that drops the first connection.
+
+Measured on loopback, release builds, two 320x200 sprites (128 000 pixels):
+19.5 Mpx/s on one connection, 59 Mpx/s on four. With drydock limited to one
+connection per host and the sailor asking for four, 23 Mpx/s from the one
+that works; the three others retry every 5 s.
 
 ## 4. Points of interest
 

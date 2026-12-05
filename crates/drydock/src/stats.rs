@@ -123,6 +123,8 @@ pub struct Report {
     pub counts: Counts,
     pub pixels_per_second: f64,
     pub connections_total: u64,
+    /// Connections closed right away by the limit per host.
+    pub connections_refused: u64,
     pub connections: Vec<ConnectionReport>,
     pub fog: Vec<FogReport>,
 }
@@ -133,11 +135,13 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "total pixels_per_second={:.0} {} connections_open={} connections_total={}",
+            "total pixels_per_second={:.0} {} connections_open={} connections_total={} \
+             connections_refused={}",
             self.pixels_per_second,
             self.counts,
             self.connections.len(),
-            self.connections_total
+            self.connections_total,
+            self.connections_refused
         )?;
         for c in &self.connections {
             writeln!(
@@ -188,6 +192,7 @@ struct State {
 pub struct Stats {
     state: Mutex<State>,
     fog: Vec<AtomicU64>,
+    refused: AtomicU64,
 }
 
 impl Stats {
@@ -195,6 +200,7 @@ impl Stats {
         Arc::new(Stats {
             state: Mutex::new(State::default()),
             fog: (0..fog_areas).map(|_| AtomicU64::new(0)).collect(),
+            refused: AtomicU64::new(0),
         })
     }
 
@@ -205,6 +211,11 @@ impl Stats {
     /// If `area` is not below the number of areas given to [`Stats::new`].
     pub fn fog_counter(&self, area: usize) -> &AtomicU64 {
         &self.fog[area]
+    }
+
+    /// Counts a connection closed right away by the limit per host.
+    pub fn refuse(&self) {
+        self.refused.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Registers a new connection.
@@ -272,6 +283,7 @@ impl Stats {
             counts,
             pixels_per_second: rate(counts.pixels, state.previous_total),
             connections_total: state.next_id,
+            connections_refused: self.refused.load(Ordering::Relaxed),
             connections,
             fog,
         };
@@ -428,7 +440,7 @@ mod tests {
         assert_eq!(
             text,
             "total pixels_per_second=7 pixels=7 outside=1 reads=2 invalid=3 overlong=4 \
-             connections_open=1 connections_total=1\n\
+             connections_open=1 connections_total=1 connections_refused=0\n\
              connection id=0 peer=127.0.0.1:5000 pixels_per_second=7 pixels=7 outside=1 \
              reads=2 invalid=3 overlong=4\n\
              fog area=0 pixels_per_second=9 pixels=9\n"

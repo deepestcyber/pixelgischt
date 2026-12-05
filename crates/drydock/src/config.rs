@@ -25,6 +25,11 @@ pub struct Config {
     #[arg(long, default_value = "127.0.0.1:1337")]
     pub listen: SocketAddr,
 
+    /// Close a Pixelflut connection right away when its host has this many
+    /// open already, as some real displays do [default: no limit].
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_connections_per_host: Option<u32>,
+
     /// Address the control connection listens on (screenshots on demand).
     #[arg(long, default_value = "127.0.0.1:1338")]
     pub control: SocketAddr,
@@ -110,6 +115,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 listen: "127.0.0.1:1337".parse().unwrap(),
+                max_connections_per_host: None,
                 control: "127.0.0.1:1338".parse().unwrap(),
                 headless: false,
                 screenshot_dir: None,
@@ -151,6 +157,13 @@ mod tests {
     fn headless_is_a_flag() {
         assert!(parse(&["--headless"]).unwrap().headless);
         assert!(parse(&["--headless", "yes"]).is_err());
+    }
+
+    #[test]
+    fn max_connections_per_host_is_at_least_one() {
+        let config = parse(&["--max-connections-per-host", "1"]).unwrap();
+        assert_eq!(config.max_connections_per_host, Some(1));
+        assert!(parse(&["--max-connections-per-host", "0"]).is_err());
     }
 
     #[test]

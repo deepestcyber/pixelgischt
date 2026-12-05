@@ -15,11 +15,19 @@ use drydock::server;
 use drydock::stats::Stats;
 
 fn start(width: u32, height: u32) -> (SocketAddr, Arc<Canvas>) {
+    start_limited(width, height, None)
+}
+
+fn start_limited(
+    width: u32,
+    height: u32,
+    max_per_host: Option<usize>,
+) -> (SocketAddr, Arc<Canvas>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let canvas = Arc::new(Canvas::new(width, height).unwrap());
     let shared = Arc::clone(&canvas);
-    thread::spawn(move || server::serve(listener, shared, Stats::new(0)));
+    thread::spawn(move || server::serve(listener, shared, Stats::new(0), max_per_host));
     (addr, canvas)
 }
 
@@ -120,4 +128,33 @@ fn a_closed_connection_leaves_the_server_running() {
     let mut second = Client::connect(addr);
     second.send(b"PX 1 1\n");
     assert_eq!(second.line(), "PX 1 1 ffffff\n");
+}
+
+#[test]
+fn connections_beyond_the_host_limit_are_closed() {
+    let (addr, _) = start_limited(8, 8, Some(1));
+    let mut first = Client::connect(addr);
+    first.send(b"SIZE\n");
+    assert_eq!(first.line(), "SIZE 8 8\n");
+    let mut second = Client::connect(addr);
+    // The server closes it without reading: either end of stream or reset.
+    let mut line = String::new();
+    let closed = matches!(second.reader.read_line(&mut line), Ok(0) | Err(_));
+    assert!(closed, "second connection answered: {line:?}");
+    // The first one is still served, and once it is gone, a new one is too.
+    first.send(b"SIZE\n");
+    assert_eq!(first.line(), "SIZE 8 8\n");
+    drop(first);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut third = Client::connect(addr);
+        let _ = third.writer.write_all(b"SIZE\n");
+        let mut line = String::new();
+        if third.reader.read_line(&mut line).is_ok() && line == "SIZE 8 8\n" {
+            break;
+        }
+        // The server may not have seen the first connection close yet.
+        assert!(std::time::Instant::now() < deadline, "never admitted again");
+        thread::sleep(Duration::from_millis(20));
+    }
 }

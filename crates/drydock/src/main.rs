@@ -88,9 +88,10 @@ fn main() -> anyhow::Result<()> {
     }
 
     let (shared, counters) = (Arc::clone(&canvas), Arc::clone(&stats));
+    let max_per_host = config.max_connections_per_host.map(|n| n as usize);
     let pixelflut = thread::Builder::new()
         .name("pixelflut".into())
-        .spawn(move || server::serve(pixelflut, shared, counters))
+        .spawn(move || server::serve(pixelflut, shared, counters, max_per_host))
         .context("starting the Pixelflut server thread")?;
 
     let (shared, shots, counters) = (
