@@ -5,7 +5,7 @@ use rand::seq::SliceRandom;
 use rand::{Rng, RngExt};
 
 use crate::color::Color;
-use crate::poi::{self, Poi};
+use crate::poi::{Poi, Weights};
 use crate::sprite::Sprite;
 
 /// Two lowercase hex digits for every byte value.
@@ -67,6 +67,8 @@ pub struct Broadside {
     /// when it lies outside the display.
     columns: Vec<Option<Digits>>,
     rows: Vec<Option<Digits>>,
+    /// Points of interest's weights over the sprite.
+    weights: Weights,
 }
 
 impl Broadside {
@@ -120,13 +122,11 @@ impl Broadside {
                 }
             }
         } else {
+            self.weights
+                .fill(pois, x, y, sprite.width(), sprite.height());
             let peak = f64::from(peak);
             for pixel @ (sx, sy, _) in visible {
-                let w = poi::weight(
-                    pois,
-                    i64::from(x) + i64::from(sx),
-                    i64::from(y) + i64::from(sy),
-                );
+                let w = self.weights.get(sx, sy);
                 // Random rounding: 2.3 copies are 2 or 3, on average 2.3.
                 let copies = (w * peak + rng.random::<f64>()).floor();
                 // At most `peak`, a u32.

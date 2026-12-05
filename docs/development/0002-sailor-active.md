@@ -157,8 +157,14 @@ from it, so a sprite is most visible there and fades with distance
 Built: `Poi` in the shared library (module `poi`), `Broadside::render_weighted`,
 sailor options `--poi` and `--poi-peak`.
 
-- Weight is `exp(-d²/(2σ²))`, zero beyond the radius. It is computed once per
-  pixel at render time, so no cheaper approximation is needed.
+- Weight is `exp(-d²/(2σ²))`, zero beyond the radius. It splits into a
+  factor per column and one per row, so `poi::Weights` computes those once
+  per point, column and row, and a pixel's weight is one multiplication per
+  point. Exact, so no cheaper approximation is needed. Measured in a release
+  build at peak 8, before and after the split: 512x512 with one POI 10.0 ms
+  to 8.1 ms, with four 14.8 ms to 9.5 ms; 128x128 0.66 to 0.45 ms and 0.93
+  to 0.57 ms. Without the split, `exp` took 20 % (one POI) to 40 % (four) of
+  a render.
 - With several POIs a pixel takes the highest weight, not the sum: two
   overlapping POIs do not make the overlap brighter than either centre.
 - A pixel appears `weight × peak` times per round, rounded at random (2.3
