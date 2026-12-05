@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | Moving sprites: re-rendering without stalling the output | done |
 | 6 | Erasing: clearing what a moved or removed sprite leaves behind | done |
 | 7 | Measurements against drydock: throughput and visibility in fog | done |
-| 8 | Interleaved rounds: every broadside spread over the whole round | open |
+| 8 | Interleaved rounds: every broadside spread over the whole round | done |
 
 ## 1. Sprites
 
@@ -118,8 +118,9 @@ loop); drydock's `--max-connections-per-host`.
 - The first connection asks for `SIZE` (retrying until the display answers),
   then streams too. Broadsides are rendered once the size is known.
 - Every connection fires all broadsides, round after round, each starting at
-  a different line (connection i of n at i/n of the bytes). A refused
-  connection costs throughput but loses no pixel; with several connections
+  a different line (connection i of n at i/n of the bytes; since part 8 at
+  i/n of every broadside, interleaved). A refused connection costs
+  throughput but loses no pixel; with several connections
   each pixel is simply sent more often.
 - Writes go out in pieces of at most 64 KiB, each ending on a whole line
   (since part 6). After a failed write, a line cut by the failure is lost
@@ -373,11 +374,11 @@ overwrites per pixel and second:
 Screenshots of these runs are 3.5 to 5 MB each (fog does not compress) and
 are not kept in the repository.
 
-Follow-up: part 8, interleaved rounds.
+Follow-up: part 8, interleaved rounds, which fixed both.
 
 ## 8. Interleaved rounds
 
-Status: open
+Status: done
 
 Goal: every broadside is spread over the whole round, so that the copies a
 point of interest adds reach the fog at different times, also with several
@@ -393,6 +394,39 @@ sprites, and no sprite waits a whole round for its turn (part 7).
   and salvos go on as before.
 - Measured against part 7: POIs with 16 sprites as visible as with one, and
   the visibility of the sprites even in a screenshot.
+
+Built: the output loop gathers each write from pieces of the broadsides.
+
+- Per broadside a connection keeps where its next piece starts and how far
+  it is: rounds done plus the share of the current one. The next piece comes
+  from the broadside furthest behind, so all of them advance at the same
+  pace through the round and a small one takes its turns as often as a big
+  one does.
+- A piece is at most 1 KiB of whole lines; pieces are gathered into writes of
+  about 64 KiB, so system calls stay as few as before and every write still
+  ends on a whole line. The cost is one copy of every byte into the write
+  buffer.
+- Connection i of n starts every broadside at i/n of its round. On a swap
+  each broadside goes on at the share of its round it had reached; a new one
+  starts at the average of the others.
+- Pieces are cut while firing, not at render time: rendering stays per
+  sprite, and the piece size can change without re-rendering.
+
+Measured like part 7:
+
+- Piece size against a sink that only reads (one connection, four sprites):
+  256 B 143 Mpx/s, 1 KiB 174 Mpx/s, 4 KiB 175 Mpx/s; with 16 sprites 92,
+  104 and 114 Mpx/s. Far above any display, so 1 KiB, which spreads even a
+  20 KiB sprite over 20 pieces a round.
+- drydock got 5 to 10 % slower: 20 Mpx/s for four sprites (21.4 before),
+  18.6 Mpx/s for 16 (about 21 before). Writes spread over all sprites at
+  once hit its caches less, as with one big sprite in part 7.
+- 16 sprites with a POI (sigma 200, radius 450, peak 8) now behave like one
+  sprite: the centre showed 81 % at fog 10 (66 % before) and 63 % at fog 40
+  (36.5 % before), close to the model for copies at random times.
+- The sprites are evenly visible: in one screenshot the 16 sprites showed
+  78.6 to 81.0 % at fog 10 (65 to 100 % before) and 38.0 to 42.9 % at fog 40
+  (12.7 to 98.1 % before).
 
 ## Decided
 

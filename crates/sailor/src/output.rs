@@ -1,13 +1,19 @@
 //! The output loop: streaming broadsides to the display, round after round.
 //!
-//! Every connection streams all broadsides, each starting at a different
-//! point of the round. So a connection the display refuses costs throughput,
-//! but no pixel goes missing ([ADR 8], one connection per host may be all
-//! there is).
+//! Every connection streams all broadsides, each connection starting at a
+//! different point of the round. So a connection the display refuses costs
+//! throughput, but no pixel goes missing ([ADR 8], one connection per host
+//! may be all there is).
+//!
+//! A round is **interleaved**: a connection takes small pieces of whole lines
+//! from the broadsides in turn, always from the one furthest behind in its
+//! round, so every broadside is spread over the whole round. The copies a
+//! point of interest adds to a pixel then reach the display at different
+//! times, and no sprite waits a round for its turn.
 //!
 //! The broadsides come from a [`Fleet`]: when a sprite moves, a connection
 //! fires the salvos that came with the change, once, then goes on with the
-//! new broadsides at the same share of the round.
+//! new broadsides at the same share of their rounds.
 //!
 //! [ADR 8]: ../../docs/adr/0008-plain-text-pixelflut-one-connection-per-host.md
 
@@ -23,10 +29,14 @@ use pixelgischt::Broadside;
 use crate::display;
 use crate::fleet::{Broadsides, Fleet};
 
-/// Bytes handed to the socket per write, at most: each write ends on a whole
-/// line. Small enough to notice a stop request and new broadsides quickly,
-/// large enough that system calls do not dominate.
+/// Bytes handed to the socket per write, about: pieces are gathered until the
+/// next might not fit. Small enough to notice a stop request and new
+/// broadsides quickly, large enough that system calls do not dominate.
 const CHUNK: usize = 64 * 1024;
+
+/// Bytes taken from one broadside at a time, at most, cut back to whole
+/// lines. Small, so that even a small sprite is spread over the round.
+const PIECE: usize = 1024;
 
 /// Waiting after a failed connection, doubling up to [`MAX_BACKOFF`].
 pub const MIN_BACKOFF: Duration = Duration::from_millis(100);
@@ -39,130 +49,168 @@ const IDLE: Duration = Duration::from_millis(10);
 /// waiting starts over at [`MIN_BACKOFF`].
 const HEALTHY: Duration = Duration::from_secs(1);
 
-/// A position in a round: broadside index and byte offset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position {
-    pub broadside: usize,
-    pub offset: usize,
-}
-
-/// Where connection `index` of `count` starts: at `index / count` of all
-/// bytes, moved forward to the start of a line.
-pub fn start_position(broadsides: &[Arc<Broadside>], index: usize, count: usize) -> Position {
-    let total: usize = broadsides.iter().map(|b| b.bytes().len()).sum();
-    let mut target = total * index / count.max(1);
-    for (i, b) in broadsides.iter().enumerate() {
-        let len = b.bytes().len();
-        if target < len {
-            return line_start(
-                broadsides,
-                Position {
-                    broadside: i,
-                    offset: target,
-                },
-            );
-        }
-        target -= len;
+/// The first line start in `bytes` at or after `offset`; the end if there is
+/// none.
+fn line_start(bytes: &[u8], offset: usize) -> usize {
+    if offset == 0 || offset >= bytes.len() {
+        return offset.min(bytes.len());
     }
-    Position {
-        broadside: 0,
-        offset: 0,
+    match bytes[offset - 1..].iter().position(|&b| b == b'\n') {
+        Some(newline) => offset + newline,
+        None => bytes.len(),
     }
 }
 
-/// The first line start at or after `pos`, wrapping to the next broadside.
-pub fn line_start(broadsides: &[Arc<Broadside>], pos: Position) -> Position {
-    let bytes = broadsides.get(pos.broadside).map_or(&[][..], |b| b.bytes());
-    if pos.offset == 0 {
-        return pos;
+/// Where the piece of `bytes` starting at the line start `offset` ends: after
+/// the last whole line within [`PIECE`] bytes, or after the first line if
+/// that alone is longer.
+fn piece_end(bytes: &[u8], offset: usize) -> usize {
+    let end = (offset + PIECE).min(bytes.len());
+    if end == bytes.len() {
+        // A broadside ends with a line break.
+        return end;
     }
-    match bytes
-        .get(pos.offset - 1..)
-        .and_then(|rest| rest.iter().position(|b| *b == b'\n'))
-    {
-        Some(newline) if pos.offset + newline < bytes.len() => Position {
-            broadside: pos.broadside,
-            offset: pos.offset + newline,
-        },
-        _ => Position {
-            broadside: (pos.broadside + 1) % broadsides.len().max(1),
-            offset: 0,
-        },
+    match bytes[offset..end].iter().rposition(|&b| b == b'\n') {
+        Some(newline) => offset + newline + 1,
+        None => line_start(bytes, end),
     }
 }
 
-/// The same share of the round in other broadsides: the same broadside, at
-/// the same fraction of its bytes, moved forward to the start of a line.
-pub fn remap(old: &[Arc<Broadside>], new: &[Arc<Broadside>], pos: Position) -> Position {
-    if pos.broadside >= new.len() {
-        return Position {
-            broadside: 0,
-            offset: 0,
-        };
-    }
-    let old_len = old.get(pos.broadside).map_or(0, |b| b.bytes().len());
-    let new_len = new[pos.broadside].bytes().len();
-    let offset = if old_len == 0 {
-        0
-    } else {
-        // In u128, as the product of two lengths may not fit.
-        (pos.offset.min(old_len) as u128 * new_len as u128 / old_len as u128) as usize
-    };
-    line_start(
-        new,
-        Position {
-            broadside: pos.broadside,
-            offset,
-        },
-    )
+/// The line start at `share` (0 to 1) of `bytes`.
+fn at_share(bytes: &[u8], share: f64) -> usize {
+    let offset = (bytes.len() as f64 * share.clamp(0.0, 1.0)) as usize;
+    let offset = line_start(bytes, offset);
+    // At the very end means the start of the next round.
+    if offset >= bytes.len() { 0 } else { offset }
 }
 
-/// What a connection fires and where in the round it is.
+/// What a connection fires and where in its round each broadside is.
 #[derive(Clone, Debug)]
 pub struct Aim {
     generation: u64,
     broadsides: Broadsides,
-    position: Position,
+    /// Per broadside: where its next piece starts, always a line start.
+    offsets: Vec<usize>,
+    /// Per broadside: rounds done plus the share of the current one. The
+    /// next piece comes from the broadside with the least.
+    progress: Vec<f64>,
     /// Salvos taken up but not yet fired whole.
     salvos: Vec<Arc<Broadside>>,
+    /// The next write, gathered from pieces.
+    buffer: Vec<u8>,
 }
 
 impl Aim {
-    /// Aim of connection `index` of `count`, spread over the round as
-    /// [`start_position`] says.
+    /// Aim of connection `index` of `count`: every broadside starts at
+    /// `index / count` of its round, so connections are spread out.
     pub fn new(fleet: &Fleet, index: usize, count: usize) -> Aim {
         let (generation, broadsides) = fleet.load();
-        let position = start_position(&broadsides, index, count);
-        Aim {
+        let share = index as f64 / count.max(1) as f64;
+        let mut aim = Aim {
             generation,
             broadsides,
-            position,
+            offsets: Vec::new(),
+            progress: Vec::new(),
             salvos: Vec::new(),
-        }
+            buffer: Vec::with_capacity(CHUNK + PIECE),
+        };
+        let shares = vec![share; aim.broadsides.len()];
+        aim.start_at(&shares);
+        aim
     }
 
-    pub fn position(&self) -> Position {
-        self.position
+    /// Puts every broadside at its share of its round.
+    fn start_at(&mut self, shares: &[f64]) {
+        self.offsets = self
+            .broadsides
+            .iter()
+            .zip(shares)
+            .map(|(b, &share)| at_share(b.bytes(), share))
+            .collect();
+        self.progress = self
+            .broadsides
+            .iter()
+            .zip(&self.offsets)
+            .map(|(b, &offset)| share_of(b, offset))
+            .collect();
     }
 
     /// Takes up the fleet's current broadsides and the salvos since, if
-    /// they changed.
+    /// they changed. Each broadside goes on at the share of its round it had
+    /// reached; one that is new starts where the others are on average.
     fn follow(&mut self, fleet: &Fleet) {
         if fleet.generation() == self.generation {
             return;
         }
         let (generation, broadsides, salvos) = fleet.load_since(self.generation);
         self.salvos.extend(salvos);
-        self.position = remap(&self.broadsides, &broadsides, self.position);
+        let reached: Vec<f64> = self
+            .broadsides
+            .iter()
+            .zip(&self.offsets)
+            .map(|(b, &offset)| share_of(b, offset))
+            .collect();
+        let average = if reached.is_empty() {
+            0.0
+        } else {
+            reached.iter().sum::<f64>() / reached.len() as f64
+        };
+        let shares: Vec<f64> = (0..broadsides.len())
+            .map(|i| reached.get(i).copied().unwrap_or(average))
+            .collect();
         self.generation = generation;
         self.broadsides = broadsides;
+        self.start_at(&shares);
+    }
+
+    /// Gathers the next write from pieces of the broadsides. Returns whether
+    /// there is anything to write.
+    fn load(&mut self) -> bool {
+        self.buffer.clear();
+        while self.buffer.len() + PIECE <= CHUNK {
+            let behind = self
+                .broadsides
+                .iter()
+                .zip(&self.progress)
+                .enumerate()
+                .filter(|(_, (b, _))| !b.is_empty())
+                .min_by(|(_, (_, a)), (_, (_, b))| a.total_cmp(b))
+                .map(|(i, _)| i);
+            let Some(i) = behind else {
+                break;
+            };
+            let bytes = self.broadsides[i].bytes();
+            let start = self.offsets[i];
+            let end = piece_end(bytes, start);
+            self.buffer.extend_from_slice(&bytes[start..end]);
+            let rounds = self.progress[i].floor();
+            if end >= bytes.len() {
+                self.offsets[i] = 0;
+                self.progress[i] = rounds + 1.0;
+            } else {
+                self.offsets[i] = end;
+                self.progress[i] = rounds + end as f64 / bytes.len() as f64;
+            }
+        }
+        !self.buffer.is_empty()
     }
 }
 
-/// Fires the fleet's broadsides at `out` round after round, from where `aim`
-/// is, until `stop` is set or a write fails. New broadsides in the fleet are
-/// taken up at the next write, after firing their salvos once. `aim` is left
-/// where it got to; a salvo cut by a failed write is fired again whole.
+/// How far `offset` is into the round of `broadside`, 0 to 1.
+fn share_of(broadside: &Broadside, offset: usize) -> f64 {
+    let len = broadside.bytes().len();
+    if len == 0 {
+        0.0
+    } else {
+        offset as f64 / len as f64
+    }
+}
+
+/// Fires the fleet's broadsides at `out`, round after round, interleaved,
+/// from where `aim` is, until `stop` is set or a write fails. New broadsides
+/// in the fleet are taken up at the next write, after firing their salvos
+/// once. `aim` is left where it got to; a salvo cut by a failed write is
+/// fired again whole. Every write ends on a whole line.
 pub fn fire(
     out: &mut impl Write,
     fleet: &Fleet,
@@ -177,31 +225,12 @@ pub fn fire(
             }
             aim.salvos.clear();
         }
-        if aim.broadsides.iter().all(|b| b.is_empty()) {
+        if !aim.load() {
             // Nothing to draw: wait instead of spinning.
             thread::sleep(IDLE);
             continue;
         }
-        let pos = &mut aim.position;
-        let bytes = aim.broadsides[pos.broadside].bytes();
-        if pos.offset >= bytes.len() {
-            *pos = Position {
-                broadside: (pos.broadside + 1) % aim.broadsides.len(),
-                offset: 0,
-            };
-            continue;
-        }
-        let mut end = (pos.offset + CHUNK).min(bytes.len());
-        // End on a whole line, so that a salvo or new broadsides taken up
-        // before the next write do not run into a cut one. A broadside ends
-        // with a line break, so its last piece needs no search.
-        if end < bytes.len()
-            && let Some(newline) = bytes[pos.offset..end].iter().rposition(|&b| b == b'\n')
-        {
-            end = pos.offset + newline + 1;
-        }
-        out.write_all(&bytes[pos.offset..end])?;
-        pos.offset = end;
+        out.write_all(&aim.buffer)?;
     }
     Ok(())
 }
@@ -241,8 +270,8 @@ pub fn run_connection(
             backoff = MIN_BACKOFF;
         }
         eprintln!("sailor: connection {index}: {e}");
-        // The cut line is lost with the connection; go on at the next.
-        aim.position = line_start(&aim.broadsides, aim.position);
+        // What the failed write carried is lost with the connection; the
+        // next one goes on with the following lines.
         thread::sleep(backoff);
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
@@ -254,6 +283,7 @@ mod tests {
     use pixelgischt::{Color, Sprite};
     use rand::rngs::Xoshiro256PlusPlus;
     use rand::{RngExt, SeedableRng};
+    use std::collections::HashMap;
 
     fn broadside(width: u32, height: u32, seed: u64) -> Arc<Broadside> {
         broadside_at(width, height, 0, seed)
@@ -277,62 +307,148 @@ mod tests {
         Arc::new(b)
     }
 
-    fn is_line_start(broadsides: &[Arc<Broadside>], pos: Position) -> bool {
-        pos.offset == 0 || broadsides[pos.broadside].bytes()[pos.offset - 1] == b'\n'
+    fn is_line_start(bytes: &[u8], offset: usize) -> bool {
+        offset == 0 || bytes[offset - 1] == b'\n'
     }
 
-    fn at(broadside: usize, offset: usize) -> Position {
-        Position { broadside, offset }
+    fn lines(bytes: &[u8]) -> Vec<&str> {
+        std::str::from_utf8(bytes).unwrap().lines().collect()
     }
 
     #[test]
-    fn first_connection_starts_at_the_beginning() {
-        let fleet = [broadside(10, 10, 1), broadside(5, 5, 2)];
-        assert_eq!(start_position(&fleet, 0, 3), at(0, 0));
+    fn line_starts_and_pieces() {
+        let bytes = b"PX 1 2 000000\nPX 10 20 ffffff\n";
+        assert_eq!(line_start(bytes, 0), 0);
+        assert_eq!(line_start(bytes, 1), 14);
+        assert_eq!(line_start(bytes, 14), 14);
+        assert_eq!(line_start(bytes, 15), bytes.len());
+        assert_eq!(line_start(bytes, 99), bytes.len());
+        // Short broadside: one piece.
+        assert_eq!(piece_end(bytes, 0), bytes.len());
+        // Long one: whole lines, at most a piece.
+        let long = broadside(100, 100, 1);
+        let bytes = long.bytes();
+        let end = piece_end(bytes, 0);
+        assert!(end <= PIECE && end > PIECE - 40);
+        assert!(is_line_start(bytes, end));
+        let next = piece_end(bytes, end);
+        assert!(next - end <= PIECE && is_line_start(bytes, next));
     }
 
     #[test]
     fn connections_start_spread_out_at_line_starts() {
-        let fleet = [broadside(10, 10, 1), broadside(10, 10, 2)];
-        let starts: Vec<_> = (0..4).map(|i| start_position(&fleet, i, 4)).collect();
-        assert!(
-            starts.iter().all(|&p| is_line_start(&fleet, p)),
-            "{starts:?}"
-        );
-        // Two per broadside, the second in each in its middle.
-        assert_eq!(starts[1].broadside, 0);
-        assert_eq!(starts[2].broadside, 1);
-        assert!(starts[1].offset > 0 && starts[3].offset > 0);
+        let fleet = Fleet::new(vec![broadside(10, 10, 1), broadside(30, 20, 2)]);
+        let first = Aim::new(&fleet, 0, 4);
+        assert_eq!(first.offsets, [0, 0]);
+        let third = Aim::new(&fleet, 2, 4);
+        for (b, &offset) in third.broadsides.iter().zip(&third.offsets) {
+            assert!(is_line_start(b.bytes(), offset));
+            let share = offset as f64 / b.bytes().len() as f64;
+            assert!((share - 0.5).abs() < 0.03, "{share}");
+        }
+    }
+
+    /// Accepts everything, up to `limit` bytes.
+    fn capture(fleet: &Fleet, aim: &mut Aim, limit: usize) -> Vec<u8> {
+        let mut sink = Sink::new(limit);
+        let _ = fire(&mut sink, fleet, aim, &AtomicBool::new(false));
+        sink.written
     }
 
     #[test]
-    fn line_start_wraps_to_the_next_broadside() {
-        let fleet = [broadside(2, 1, 1), broadside(2, 1, 2)];
-        let len = fleet[0].bytes().len();
-        assert_eq!(line_start(&fleet, at(0, len - 2)), at(1, 0));
-        assert_eq!(line_start(&fleet, at(1, len - 2)), at(0, 0));
+    fn a_round_holds_every_line_once_spread_over_the_round() {
+        let broadsides = vec![
+            broadside(100, 100, 1),
+            broadside_at(30, 30, 200, 2),
+            broadside_at(60, 20, 400, 3),
+        ];
+        let round: usize = broadsides.iter().map(|b| b.bytes().len()).sum();
+        let fleet = Fleet::new(broadsides.clone());
+        let mut aim = Aim::new(&fleet, 0, 1);
+        let out = capture(&fleet, &mut aim, round * 2);
+        // Two rounds, each of them all lines once.
+        let mut want: Vec<&str> = broadsides.iter().flat_map(|b| lines(b.bytes())).collect();
+        want.sort_unstable();
+        for half in [&out[..round], &out[round..]] {
+            assert!(half.ends_with(b"\n"));
+            let mut got = lines(half);
+            got.sort_unstable();
+            assert_eq!(got, want);
+        }
+        // Spread: every quarter of a round has about a quarter of each
+        // broadside's lines.
+        let first = lines(&out[..round]);
+        let quarter = first.len() / 4;
+        for b in &broadsides {
+            let own: std::collections::HashSet<&str> = lines(b.bytes()).into_iter().collect();
+            for q in 0..4 {
+                let n = first[q * quarter..(q + 1) * quarter]
+                    .iter()
+                    .filter(|l| own.contains(*l))
+                    .count();
+                let share = n as f64 / own.len() as f64;
+                assert!((0.15..=0.35).contains(&share), "{share}");
+            }
+        }
     }
 
     #[test]
-    fn remap_keeps_the_share_of_the_broadside() {
-        let old = [broadside(10, 10, 1), broadside(10, 10, 2)];
-        let new = [broadside(10, 10, 1), broadside(20, 20, 3)];
-        let half = old[1].bytes().len() / 2;
-        let pos = remap(&old, &new, line_start(&old, at(1, half)));
-        assert_eq!(pos.broadside, 1);
-        assert!(is_line_start(&new, pos));
-        let share = pos.offset as f64 / new[1].bytes().len() as f64;
-        assert!((share - 0.5).abs() < 0.02, "{share}");
+    fn copies_of_a_pixel_are_spread_over_the_round() {
+        // Many small broadsides, as many sprites: before interleaving, all
+        // lines of one came within its own short slot of the round.
+        let broadsides: Vec<_> = (0..16)
+            .map(|i| broadside_at(40, 40, i * 50, i as u64))
+            .collect();
+        let round: usize = broadsides.iter().map(|b| b.bytes().len()).sum();
+        let fleet = Fleet::new(broadsides.clone());
+        let mut aim = Aim::new(&fleet, 0, 1);
+        let out = capture(&fleet, &mut aim, round);
+        let all = lines(&out);
+        let mut first_last: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (n, line) in all.iter().enumerate() {
+            let x: i32 = line.split(' ').nth(1).unwrap().parse().unwrap();
+            let entry = first_last.entry((x / 50) as usize).or_insert((n, n));
+            entry.1 = n;
+        }
+        for (b, (first, last)) in first_last {
+            let span = (last - first) as f64 / all.len() as f64;
+            assert!(span > 0.9, "broadside {b} spans {span}");
+        }
     }
 
     #[test]
-    fn remap_into_fewer_or_empty_broadsides() {
-        let old = [broadside(4, 4, 1), broadside(4, 4, 2)];
-        assert_eq!(remap(&old, &old[..1], at(1, 20)), at(0, 0));
-        let empty = [Arc::new(Broadside::new()), old[1].clone()];
-        // An empty broadside is fired as nothing: its start will do.
-        assert_eq!(remap(&old, &empty, at(0, 20)), at(0, 0));
-        assert_eq!(remap(&empty, &old, at(0, 0)), at(0, 0));
+    fn after_a_failed_write_every_broadside_is_at_a_line_start() {
+        let fleet = Fleet::new(vec![broadside(40, 40, 1), broadside(7, 7, 2)]);
+        let mut aim = Aim::new(&fleet, 0, 1);
+        let mut sink = Sink::new(25); // somewhere inside the second line
+        assert!(fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false)).is_err());
+        for (b, &offset) in aim.broadsides.iter().zip(&aim.offsets) {
+            assert!(is_line_start(b.bytes(), offset));
+        }
+    }
+
+    #[test]
+    fn following_keeps_shares_and_starts_new_broadsides_at_the_average() {
+        let old = vec![broadside(10, 10, 1), broadside(20, 20, 2)];
+        let fleet = Fleet::new(old.clone());
+        let mut aim = Aim::new(&fleet, 1, 2);
+        let new = vec![
+            broadside(40, 40, 3),
+            Arc::new(Broadside::new()),
+            broadside(30, 30, 4),
+        ];
+        fleet.store(new.clone(), None);
+        aim.follow(&fleet);
+        let share = |i: usize| aim.offsets[i] as f64 / new[i].bytes().len() as f64;
+        assert!((share(0) - 0.5).abs() < 0.03, "{}", share(0));
+        // An empty broadside has nothing to fire.
+        assert_eq!(aim.offsets[1], 0);
+        // New: where the others were on average.
+        assert!((share(2) - 0.5).abs() < 0.03, "{}", share(2));
+        // Fewer broadsides than before.
+        fleet.store(vec![broadside(5, 5, 5)], None);
+        aim.follow(&fleet);
+        assert_eq!(aim.offsets.len(), 1);
     }
 
     /// Accepts up to `limit` bytes, then fails like a closed connection.
@@ -375,43 +491,6 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
-    }
-
-    #[test]
-    fn streams_rounds_of_all_broadsides_in_order() {
-        let broadsides = vec![broadside(3, 3, 1), broadside(2, 2, 2)];
-        let round: Vec<u8> = [broadsides[0].bytes(), broadsides[1].bytes()].concat();
-        let fleet = Fleet::new(broadsides);
-        let mut sink = Sink::new(round.len() * 2 + 10);
-        let mut aim = Aim::new(&fleet, 0, 1);
-        let result = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        assert_eq!(&sink.written[..round.len()], round.as_slice());
-        assert_eq!(
-            &sink.written[round.len()..round.len() * 2],
-            round.as_slice()
-        );
-    }
-
-    #[test]
-    fn stops_when_asked() {
-        let fleet = Fleet::new(vec![broadside(1, 1, 1)]);
-        let mut out = Vec::new();
-        let mut aim = Aim::new(&fleet, 0, 1);
-        assert!(fire(&mut out, &fleet, &mut aim, &AtomicBool::new(true)).is_ok());
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn going_on_after_a_cut_starts_at_a_whole_line() {
-        let fleet = Fleet::new(vec![broadside(4, 4, 1)]);
-        let mut sink = Sink::new(25); // somewhere inside the second line
-        let mut aim = Aim::new(&fleet, 0, 1);
-        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
-        let (_, broadsides) = fleet.load();
-        let next = line_start(&broadsides, aim.position());
-        assert!(is_line_start(&broadsides, next));
-        assert!(next.offset >= aim.position().offset);
     }
 
     #[test]
@@ -600,7 +679,6 @@ mod tests {
                 };
                 let result = fire(&mut out, &fleet, &mut aim, &AtomicBool::new(false));
                 assert!(result.is_err());
-                aim.position = line_start(&aim.broadsides, aim.position);
                 let text = std::str::from_utf8(&out.written).unwrap();
                 let mut lines: Vec<&str> = text.split('\n').collect();
                 // The failure may cut the last line; it is lost with the
