@@ -26,6 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | Moving sprites: re-rendering without stalling the output | done |
 | 6 | Erasing: clearing what a moved or removed sprite leaves behind | done |
 | 7 | Measurements against drydock: throughput and visibility in fog | done |
+| 8 | Interleaved rounds: every broadside spread over the whole round | open |
 
 ## 1. Sprites
 
@@ -372,10 +373,26 @@ overwrites per pixel and second:
 Screenshots of these runs are 3.5 to 5 MB each (fog does not compress) and
 are not kept in the repository.
 
-Follow-up, not yet planned: fire the broadsides of a round interleaved, a
-piece of each in turn in proportion to its size, so that every broadside is
-spread over the whole round. That would make POIs work with several sprites
-and even out the visibility between sprites.
+Follow-up: part 8, interleaved rounds.
+
+## 8. Interleaved rounds
+
+Status: open
+
+Goal: every broadside is spread over the whole round, so that the copies a
+point of interest adds reach the fog at different times, also with several
+sprites, and no sprite waits a whole round for its turn (part 7).
+
+- A round fires the broadsides interleaved: a piece of each in turn, in
+  proportion to its size, so that all of them start and end the round
+  together.
+- Pieces stay whole lines, and a piece is big enough that system calls do not
+  dominate; how big, and whether the pieces are cut at render time or while
+  firing, to be measured.
+- Several connections still start at different points of the round; swaps
+  and salvos go on as before.
+- Measured against part 7: POIs with 16 sprites as visible as with one, and
+  the visibility of the sprites even in a screenshot.
 
 ## Decided
 
