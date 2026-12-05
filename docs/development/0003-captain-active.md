@@ -1,6 +1,6 @@
 # Captain
 
-Status: planned
+Status: active
 
 The captain is the central process: it knows the display, the sailors log in
 to it, and the game runs on it. This plan builds the captain, the protocol
