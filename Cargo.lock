@@ -459,6 +459,9 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pixelgischt"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "pkg-config"
@@ -550,6 +553,13 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "sailor"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "pixelgischt",
+ "png",
+ "thiserror",
+]
 
 [[package]]
 name = "sdl2"

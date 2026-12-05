@@ -9,7 +9,7 @@ display, wired LAN only.
 
 Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crates/`:
 
-- `pixelgischt`: shared library
+- `pixelgischt`: shared library (colours, sprites)
 - `captain`: binary, the central process
 - `sailor`: binary, writes sprites to the display
 - `drydock`: simulated, contested PF display for development (library plus binary)

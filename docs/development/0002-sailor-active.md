@@ -1,6 +1,6 @@
 # Sailor
 
-Status: planned
+Status: active
 
 The sailor writes sprites to a Pixelflut display, as fast as the network
 allows. This plan builds it standalone, fed from PNG files instead of a
@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Sprites in the shared library, loaded from PNG files | open |
+| 1 | Sprites in the shared library, loaded from PNG files | done |
 | 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | open |
 | 3 | Output loop: one connection or several, streaming, reconnecting | open |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | open |
@@ -28,7 +28,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Sprites
 
-Status: open
+Status: done
 
 Goal: the sprite type lives in the shared library `pixelgischt`, so the
 captain can use it later. The sailor loads sprites from PNG files, the test
@@ -39,6 +39,22 @@ source of this plan.
   not scale: only the captain knows how large a sprite has to be.
 - `--sprite FILE@X,Y` places a sprite on the display; repeatable.
 - Loading PNGs stays in the sailor; the library knows no file formats.
+
+Built: `pixelgischt` has its first modules, `color` (`Color`, `0x00RRGGBB`)
+and `sprite` (`Sprite`); `sailor` is now a library (`config`, `load`) plus the
+binary, like drydock.
+
+- A `Sprite` is width, height and one `Option<Color>` per pixel, `None` for
+  transparent. `Sprite::from_rgba` applies the 50 % threshold
+  (`ALPHA_THRESHOLD = 128`); `drawn()` lists the pixels to draw.
+- `load::load_png` reads every PNG colour type and bit depth (palette with
+  transparency, grey, grey with alpha, RGB, RGBA, 16 bit), normalised to
+  8-bit RGBA by the `png` crate.
+- `--sprite FILE@X,Y`, repeatable and required. X and Y may be negative; the
+  last `@` separates, so file names may contain `@`.
+- For now the sailor loads the sprites, prints their sizes and exits.
+- drydock keeps its own `Color`, identical to the library's. Whether drydock
+  should depend on `pixelgischt` is left until it needs more from it.
 
 ## 2. Broadside
 
@@ -125,8 +141,6 @@ this plan.
 - **Broadside** is the name of the pre-rendered bytes of a placed sprite.
 - **No LAN check** in the sailor: enforcing wired LAN
   ([ADR 6](../adr/0006-wired-lan-for-bulk-traffic.md)) is the display's job.
-
-## Open questions
-
-- Partly transparent PNG pixels: drop below a threshold, or blend with a
-  fixed background? PF has no alpha unless the target display supports it.
+- **Partly transparent pixels** are drawn from 50 % opacity up (alpha 128 and
+  more) and dropped below; no blending, as PF has no alpha
+  ([ADR 8](../adr/0008-plain-text-pixelflut-one-connection-per-host.md)).
