@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Sprites in the shared library, loaded from PNG files | done |
-| 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | open |
+| 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | done |
 | 3 | Output loop: one connection or several, streaming, reconnecting | open |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | open |
 | 5 | Moving sprites: re-rendering without stalling the output | open |
@@ -58,7 +58,7 @@ binary, like drydock.
 
 ## 2. Broadside
 
-Status: open
+Status: done
 
 Goal: for a sprite at a position, the bytes to send (`PX <x> <y> <rrggbb>\n`
 per drawn pixel) lie ready in memory, in random order: a **broadside**, fired
@@ -69,6 +69,21 @@ all at once. Output is then only writing those bytes
   write.
 - Pixels outside the display are left out.
 - Random order is fixed at render time; output repeats the buffer.
+
+Built: `pixelgischt::Broadside` in the shared library, which now uses `rand`.
+
+- `render(sprite, x, y, display size, rng)` collects the drawn pixels inside
+  the display, shuffles them and writes `PX <x> <y> <rrggbb>\n` lines into one
+  byte buffer: numbers and hex digits by hand, without `fmt`.
+- Re-rendering reuses the buffers, so a sprite of the same size or smaller
+  allocates nothing.
+- The order depends only on the random generator passed in, so a seed makes it
+  reproducible.
+- Measured in a release build: about 25-30 ns per pixel, so 25 us for 32x32,
+  0.5 ms for 128x128, 7 ms for 512x512; 1080x1080 takes 50 ms (43 ns per
+  pixel, as 21 MB no longer fit in cache).
+- The sailor binary does not use broadsides yet; that comes with the output
+  loop (part 3), which knows the display size.
 
 ## 3. Output loop
 
