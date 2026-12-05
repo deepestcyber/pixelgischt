@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | done |
 | 5 | Moving sprites: re-rendering without stalling the output | done |
 | 6 | Erasing: clearing what a moved or removed sprite leaves behind | done |
-| 7 | Measurements against drydock: throughput and visibility in fog | open |
+| 7 | Measurements against drydock: throughput and visibility in fog | done |
 
 ## 1. Sprites
 
@@ -303,7 +303,7 @@ which could also give wakes their colour.
 
 ## 7. Measurements
 
-Status: open
+Status: done
 
 Goal: numbers and screenshots that show what the sailor can do, recorded in
 this plan.
@@ -313,6 +313,69 @@ this plan.
 - Screenshots of sprites in fog of several densities, with and without
   points of interest.
 - Where the sailor is the bottleneck and where the network or drydock is.
+
+Measured on loopback (16 cores), release builds. Lines are 17 to 19 bytes
+(`PX xxxx yyy rrggbb` and the line break).
+
+Throughput, four 320x200 sprites (256 000 lines per round), no fog:
+
+| Connections | Total | Per connection |
+| --- | --- | --- |
+| 1 | 21.4 Mpx/s | 21.4 Mpx/s |
+| 2 | 36.4 Mpx/s | 18.2 Mpx/s |
+| 4 | 56.2 Mpx/s | 14.0 Mpx/s |
+| 8 | 79.8 Mpx/s | 10.0 Mpx/s |
+| 12 | 80.7 Mpx/s | 5.9 to 8.9 Mpx/s |
+
+- **drydock is the bottleneck**: each of its connection threads runs at
+  100 % CPU, the sailor's at 7 to 12 %. Beyond eight connections drydock's
+  total stops growing (shared canvas, all connections on the same pixels).
+- **The sailor alone**, against a sink that only reads and discards: one
+  connection, 2.9 GB/s, about 160 Mpx/s, the connection thread at 99 % CPU.
+- **On a real network** the link is the limit long before the sailor: 1 GbE
+  carries about 6.5 Mpx/s, 10 GbE about 65 Mpx/s, which takes less than half
+  a core of the sailor.
+- drydock got slower (15.5 instead of 21 Mpx/s) when the same pixels came as
+  one 1280x800 sprite instead of 16 sprites of 320x200: random writes spread
+  over a larger area hit its caches less. A real display may behave alike.
+
+Visibility in fog, 16 sprites of 320x200 as a 1280x800 grid (1 024 000 lines
+per round, about 20 rounds per second), one connection, the share of sprite
+pixels showing their own colour in a screenshot after 4 s. Fog density d is
+overwrites per pixel and second:
+
+| Fog d | Visible | Model |
+| --- | --- | --- |
+| 2/s | 95.7 % | 95.1 % |
+| 10/s | 79.9 % | 79.8 % |
+| 40/s | 28.9 to 39.9 % | 43.5 % |
+
+- The model: a pixel written once every round (period T) against fog
+  arriving at random shows `(1 - e^(-dT)) / (dT)` of the time. It fits up
+  to 10/s; at 40/s drydock's fog thread competes with its connection for
+  CPU, throughput swings between 12 and 21 Mpx/s and measurements scatter.
+- **Points of interest do not work across several sprites.** A round fires
+  the broadsides one after the other, so the `peak` copies of a pixel all
+  land within its own sprite's slot, 1/16 of the round here: to the fog they
+  are one write per round. The round only gets longer (1.83 million lines
+  with a POI of sigma 200, radius 450, peak 8), so with 16 sprites the
+  centre of the POI was *less* visible than without POI: 66 % against 79 %
+  at d 10, matching the model for one burst per round.
+- With the same pixels as **one** sprite, the copies spread over the whole
+  round and POIs work as meant: at d 40 the centre showed 68 %, the edge of
+  the radius 30 %, against 26 % without POI; this matches the model for
+  copies at random times, `r / (r + d)` with r copies per second.
+- With several sprites, how visible each is also depends on how long ago
+  its slot in the round came: in a screenshot one sprite is sharp and the
+  others fade in turn.
+
+Screenshots of these runs are 3.5 to 5 MB each (fog does not compress) and
+are not kept in the repository.
+
+Follow-up, not yet planned: fire the broadsides of a round interleaved, a
+piece of each in turn in proportion to its size, so that every broadside is
+spread over the whole round. That would make POIs work with several sprites
+and even out the visibility between sprites.
 
 ## Decided
 
