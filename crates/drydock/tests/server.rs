@@ -110,7 +110,12 @@ fn a_closed_connection_leaves_the_server_running() {
     let (addr, _) = start(8, 8);
     {
         let mut first = Client::connect(addr);
-        first.send(b"PX 1 1 ffffff\nPX 1");
+        // SIZE is answered only after the pixel before it is applied; without
+        // waiting, the second client could read before the first is served.
+        first.send(b"PX 1 1 ffffff\nSIZE\n");
+        assert_eq!(first.line(), "SIZE 8 8\n");
+        // An unfinished line when the connection closes.
+        first.send(b"PX 1");
     }
     let mut second = Client::connect(addr);
     second.send(b"PX 1 1\n");
