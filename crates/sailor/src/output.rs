@@ -252,8 +252,8 @@ pub fn run_connection(
 mod tests {
     use super::*;
     use pixelgischt::{Color, Sprite};
-    use rand::SeedableRng;
     use rand::rngs::Xoshiro256PlusPlus;
+    use rand::{RngExt, SeedableRng};
 
     fn broadside(width: u32, height: u32, seed: u64) -> Arc<Broadside> {
         broadside_at(width, height, 0, seed)
@@ -515,5 +515,118 @@ mod tests {
         let mut sink = Sink::new(salvo.bytes().len() + 5);
         let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
         assert!(sink.written.starts_with(salvo.bytes()));
+    }
+
+    /// Whether `line` is `PX <x> <y> <rrggbb>` in the form displays take.
+    fn is_valid_line(line: &str) -> bool {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let hex =
+            |s: &str| s.len() == 6 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        matches!(fields.as_slice(), ["PX", x, y, c] if decimal(x) && decimal(y) && hex(c))
+    }
+
+    /// A connection under stress: takes random amounts per write, as TCP may,
+    /// swaps new broadsides into the fleet after random numbers of bytes,
+    /// with or without a salvo, and fails after `limit` bytes.
+    struct Chaos<'a> {
+        written: Vec<u8>,
+        limit: usize,
+        fleet: &'a Fleet,
+        pool: &'a [Arc<Broadside>],
+        rng: Xoshiro256PlusPlus,
+        next_swap: usize,
+    }
+
+    impl Write for Chaos<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let room = self.limit - self.written.len();
+            if room == 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let n = self.rng.random_range(1..=buf.len().min(room));
+            self.written.extend_from_slice(&buf[..n]);
+            if self.written.len() >= self.next_swap {
+                // The first one draws something: with nothing to draw a
+                // connection waits, and this one would wait forever.
+                let count = self.rng.random_range(0..=2);
+                let first = self.pool[self.rng.random_range(0..self.pool.len() - 1)].clone();
+                let broadsides = std::iter::once(first)
+                    .chain(
+                        (0..count)
+                            .map(|_| self.pool[self.rng.random_range(0..self.pool.len())].clone()),
+                    )
+                    .collect();
+                let salvo = self
+                    .rng
+                    .random_bool(0.5)
+                    .then(|| self.pool[self.rng.random_range(0..self.pool.len())].clone());
+                self.fleet.store(broadsides, salvo);
+                self.next_swap = self.written.len() + self.rng.random_range(1..=50_000);
+            }
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_whole_valid_lines_reach_the_display_under_swaps_salvos_and_failures() {
+        // Sprites of several sizes and places, partly off the display, and
+        // an empty one, last.
+        let pool: Vec<Arc<Broadside>> = vec![
+            broadside_at(1, 1, 0, 1),
+            broadside_at(7, 3, 990, 2),
+            broadside_at(50, 40, 123, 3),
+            broadside_at(200, 150, -20, 4),
+            Arc::new(Broadside::new()),
+        ];
+        for seed in 0..10 {
+            let fleet = Fleet::new(vec![pool[2].clone(), pool[3].clone()]);
+            let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
+            let mut aim = Aim::new(&fleet, 0, 1);
+            // Several connections in a row, each failing at some point, going
+            // on as `run_connection` does.
+            for _ in 0..5 {
+                let mut out = Chaos {
+                    written: Vec::new(),
+                    limit: rng.random_range(1..=500_000),
+                    fleet: &fleet,
+                    pool: &pool,
+                    rng: Xoshiro256PlusPlus::seed_from_u64(rng.random()),
+                    next_swap: rng.random_range(1..=50_000),
+                };
+                let result = fire(&mut out, &fleet, &mut aim, &AtomicBool::new(false));
+                assert!(result.is_err());
+                aim.position = line_start(&aim.broadsides, aim.position);
+                let text = std::str::from_utf8(&out.written).unwrap();
+                let mut lines: Vec<&str> = text.split('\n').collect();
+                // The failure may cut the last line; it is lost with the
+                // connection. Everything before is whole and valid.
+                lines.pop();
+                for line in lines {
+                    assert!(is_valid_line(line), "seed {seed}: {line:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn valid_lines_are_recognised() {
+        assert!(is_valid_line("PX 0 12 00ff9a"));
+        for bad in [
+            "",
+            "PX 1 2",
+            "PX 1 2 00FF9A",
+            "PX 1 2 00ff9",
+            "PX -1 2 000000",
+            "PX 1 2 000000 x",
+            "PXPX 1 2 000000",
+            "PX 12PX 3 4 000000",
+        ] {
+            assert!(!is_valid_line(bad), "{bad:?}");
+        }
     }
 }

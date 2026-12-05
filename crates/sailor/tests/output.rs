@@ -33,11 +33,40 @@ fn sprite(width: u32, height: u32) -> Sprite {
     Sprite::new(width, height, pixels).unwrap()
 }
 
-fn drydock(listener: TcpListener, max_per_host: Option<usize>) -> Arc<Canvas> {
-    let canvas = Arc::new(Canvas::new(SIZE.0, SIZE.1).unwrap());
-    let shared = Arc::clone(&canvas);
-    thread::spawn(move || server::serve(listener, shared, Stats::new(0), max_per_host));
-    canvas
+fn drydock(listener: TcpListener, max_per_host: Option<usize>) -> (Arc<Canvas>, Arc<Stats>) {
+    drydock_sized(listener, SIZE, max_per_host)
+}
+
+fn drydock_sized(
+    listener: TcpListener,
+    size: (u32, u32),
+    max_per_host: Option<usize>,
+) -> (Arc<Canvas>, Arc<Stats>) {
+    let canvas = Arc::new(Canvas::new(size.0, size.1).unwrap());
+    let stats = Stats::new(0);
+    let (shared, counted) = (Arc::clone(&canvas), Arc::clone(&stats));
+    thread::spawn(move || server::serve(listener, shared, counted, max_per_host));
+    (canvas, stats)
+}
+
+/// Stops the sailor and checks that the display got only whole, valid lines:
+/// none invalid, none overlong.
+fn assert_clean(sailor: Sailor, stats: &Stats) {
+    drop(sailor);
+    // The display counts a connection's lines as it reads them; wait until
+    // it has seen every connection close.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        let report = stats.sample(Duration::ZERO);
+        if report.connections.is_empty() {
+            break report;
+        }
+        assert!(Instant::now() < deadline, "connections never closed");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(report.counts.pixels > 0);
+    assert_eq!(report.counts.invalid, 0, "invalid lines");
+    assert_eq!(report.counts.overlong, 0, "overlong lines");
 }
 
 struct Sailor {
@@ -109,7 +138,7 @@ fn wait_for(canvas: &Canvas, sprite: &Sprite, x: u32, y: u32) {
 fn asks_the_display_for_its_size() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drydock(listener, None);
+    let _ = drydock(listener, None);
     let mut stream = display::connect(&addr.to_string()).unwrap();
     assert_eq!(display::query_size(&mut stream).unwrap(), SIZE);
 }
@@ -118,21 +147,23 @@ fn asks_the_display_for_its_size() {
 fn one_connection_draws_every_pixel() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let canvas = drydock(listener, None);
+    let (canvas, stats) = drydock(listener, None);
     let ship = sprite(20, 10);
-    let _sailor = Sailor::start(addr, vec![render(&ship, 5, 7)], 1);
+    let sailor = Sailor::start(addr, vec![render(&ship, 5, 7)], 1);
     wait_for(&canvas, &ship, 5, 7);
+    assert_clean(sailor, &stats);
 }
 
 #[test]
 fn several_sprites_and_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let canvas = drydock(listener, None);
+    let (canvas, stats) = drydock(listener, None);
     let (a, b) = (sprite(16, 16), sprite(8, 30));
-    let _sailor = Sailor::start(addr, vec![render(&a, 0, 0), render(&b, 40, 10)], 4);
+    let sailor = Sailor::start(addr, vec![render(&a, 0, 0), render(&b, 40, 10)], 4);
     wait_for(&canvas, &a, 0, 0);
     wait_for(&canvas, &b, 40, 10);
+    assert_clean(sailor, &stats);
 }
 
 #[test]
@@ -140,10 +171,11 @@ fn refused_connections_lose_no_pixels() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     // One connection per host: of three, two are refused over and over.
-    let canvas = drydock(listener, Some(1));
+    let (canvas, stats) = drydock(listener, Some(1));
     let ship = sprite(30, 20);
-    let _sailor = Sailor::start(addr, vec![render(&ship, 10, 10)], 3);
+    let sailor = Sailor::start(addr, vec![render(&ship, 10, 10)], 3);
     wait_for(&canvas, &ship, 10, 10);
+    assert_clean(sailor, &stats);
 }
 
 #[test]
@@ -151,37 +183,40 @@ fn reconnects_after_the_display_drops_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let canvas = Arc::new(Canvas::new(SIZE.0, SIZE.1).unwrap());
-    let shared = Arc::clone(&canvas);
+    let stats = Stats::new(0);
+    let (shared, counted) = (Arc::clone(&canvas), Arc::clone(&stats));
     thread::spawn(move || {
         // The first connection is dropped mid-stream, without drawing.
         let (mut first, _) = listener.accept().unwrap();
         let mut buf = [0; 100];
         first.read_exact(&mut buf).unwrap();
         drop(first);
-        server::serve(listener, shared, Stats::new(0), None);
+        server::serve(listener, shared, counted, None);
     });
     let ship = sprite(10, 10);
-    let _sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 1);
+    let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 1);
     wait_for(&canvas, &ship, 0, 0);
+    assert_clean(sailor, &stats);
 }
 
 #[test]
 fn a_moved_sprite_shows_at_its_new_place() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let canvas = drydock(listener, None);
+    let (canvas, stats) = drydock(listener, None);
     let ship = sprite(10, 10);
     let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 2);
     wait_for(&canvas, &ship, 0, 0);
     sailor.fleet.store(vec![render(&ship, 30, 20)], None);
     wait_for(&canvas, &ship, 30, 20);
+    assert_clean(sailor, &stats);
 }
 
 #[test]
 fn a_moved_sprite_leaves_no_trail() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let canvas = drydock(listener, None);
+    let (canvas, stats) = drydock(listener, None);
     let ship = sprite(10, 10);
     let painter = Painter {
         display: SIZE,
@@ -211,4 +246,32 @@ fn a_moved_sprite_leaves_no_trail() {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    assert_clean(sailor, &stats);
+}
+
+#[test]
+fn many_moves_of_big_sprites_send_only_valid_lines() {
+    // Broadsides of several hundred KiB, so writes are cut into many pieces
+    // and swaps and salvos land between them.
+    const BIG: (u32, u32) = (400, 300);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (canvas, stats) = drydock_sized(listener, BIG, None);
+    let ship = sprite(150, 120);
+    let painter = Painter {
+        display: BIG,
+        pois: Vec::new(),
+        peak: 1,
+        rng: Xoshiro256PlusPlus::seed_from_u64(1),
+    };
+    let mut battery = Battery::new(vec![(ship.clone(), 0, 0)], painter, Color::BLACK);
+    assert!(battery.broadsides()[0].bytes().len() > 4 * 64 * 1024);
+    let sailor = Sailor::start(addr, battery.broadsides(), 3);
+    for step in 1..=20 {
+        battery.place(0, step * 10, step * 7);
+        battery.publish(&sailor.fleet);
+        thread::sleep(Duration::from_millis(2));
+    }
+    wait_for(&canvas, &ship, 200, 140);
+    assert_clean(sailor, &stats);
 }

@@ -285,6 +285,12 @@ belong to no sprite.
 - Found on the way: writes were cut at 64 KiB, mid-line. A swap or salvo
   right after ran into the cut line, losing the first new line, one pixel of
   trail per salvo. Every write now ends on a whole line.
+- Two tests guard that only whole, valid lines reach the display: a stress
+  test of the output loop (random partial writes, swaps with and without
+  salvos, empty broadsides, failures and reconnects, 10 seeds) checks every
+  line sent; the integration tests against drydock check its `invalid` and
+  `overlong` counts stay 0, one of them with broadsides of several hundred
+  KiB moved 20 times. Both fail with the old cut writes.
 
 Seen in drydock without fog: a 320x200 sprite moving at 300,170 px/s leaves a
 full trail without wakes and none with them, on one connection and on four.
