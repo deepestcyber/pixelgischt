@@ -13,6 +13,10 @@ Pixelflut is a competitive environment and a game in itself: every client tries 
 pixels onto the shared canvas as efficiently as possible, while all the others try exactly the
 same. Many participants have optimised their clients heavily.
 
+PG speaks only the plain-text protocol and must work with a display that
+allows a single connection per host
+([ADR 8](adr/0008-plain-text-pixelflut-one-connection-per-host.md)).
+
 ## A game on top of the game
 
 pixelgischt (PG) builds a new playing field on top of that playing field. The canvas can never be

@@ -1,0 +1,132 @@
+# Sailor
+
+Status: planned
+
+The sailor writes sprites to a Pixelflut display, as fast as the network
+allows. This plan builds it standalone, fed from PNG files instead of a
+captain, and measures it against drydock: throughput, and how visible sprites
+stay in the fog. The connection to the captain is the next plan.
+
+Background in [concept.md](../concept.md) (Throughput; Pixel order and points
+of interest; Distributed architecture); names in
+[ADR 3](../adr/0003-names-pixelgischt-and-ship-terminology.md); the sailor
+never reads from the display
+([ADR 5](../adr/0005-no-back-channel-from-the-display.md)) and runs on wired
+LAN ([ADR 6](../adr/0006-wired-lan-for-bulk-traffic.md)). The development
+display is drydock, [plan 0001](0001-dev-display-completed.md).
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | Sprites in the shared library, loaded from PNG files | open |
+| 2 | Broadside: the pre-rendered PF bytes of a placed sprite, in random order | open |
+| 3 | Output loop: one connection or several, streaming, reconnecting | open |
+| 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | open |
+| 5 | Moving sprites: re-rendering without stalling the output | open |
+| 6 | Measurements against drydock: throughput and visibility in fog | open |
+
+## 1. Sprites
+
+Status: open
+
+Goal: the sprite type lives in the shared library `pixelgischt`, so the
+captain can use it later. The sailor loads sprites from PNG files, the test
+source of this plan.
+
+- A sprite is a size and its pixels; transparent pixels are not drawn.
+- Sprites are drawn exactly as delivered, pixel for pixel. The sailor does
+  not scale: only the captain knows how large a sprite has to be.
+- `--sprite FILE@X,Y` places a sprite on the display; repeatable.
+- Loading PNGs stays in the sailor; the library knows no file formats.
+
+## 2. Broadside
+
+Status: open
+
+Goal: for a sprite at a position, the bytes to send (`PX <x> <y> <rrggbb>\n`
+per drawn pixel) lie ready in memory, in random order: a **broadside**, fired
+all at once. Output is then only writing those bytes
+([concept.md](../concept.md), Throughput).
+
+- Rendering allocates once per sprite and position, not per pixel or per
+  write.
+- Pixels outside the display are left out.
+- Random order is fixed at render time; output repeats the buffer.
+
+## 3. Output loop
+
+Status: open
+
+Goal: stream the broadsides to the display, round after round, as fast as
+the network allows.
+
+- A display may allow only one connection per host. One connection is the
+  normal case and has to reach full speed on its own; more connections are an
+  option where the display allows them.
+- `--display HOST:PORT`, `--connections N` (default 1).
+- With several connections, broadsides are split so that no connection idles.
+  Connections the display refuses or closes right away do not stop the
+  others; the sailor goes on with those that work.
+- drydock gets `--max-connections-per-host N`, so this can be tested.
+- A lost connection is reconnected with a backoff; the others keep writing.
+  Nothing ends the sailor except being stopped
+  ([ADR 7](../adr/0007-error-handling.md)).
+- The sailor asks the display for `SIZE` and never sends a read (`PX x y`).
+
+## 4. Points of interest
+
+Status: open
+
+Goal: pixels near a point of interest are sent more often than pixels far
+from it, so a sprite is most visible there and fades with distance
+([concept.md](../concept.md), Pixel order and points of interest).
+
+- Weight falls off with distance as a normal distribution or a cheaper
+  approximation; beyond a radius it is zero.
+- Weights are built into the broadside (a pixel with twice the
+  weight appears twice as often), so output stays plain streaming.
+- `--poi X,Y,SIGMA,RADIUS`; repeatable. Without a POI, every pixel has the
+  same weight.
+
+## 5. Moving sprites
+
+Status: open
+
+Goal: a sprite that moves gets re-rendered while output goes on: the old
+broadside is fired until the new one is ready, then swapped in.
+
+- A test option moves a sprite at a fixed velocity, bouncing at the edges,
+  to exercise this.
+- Measure how long a re-render takes, for sprite sizes that games are likely
+  to use.
+
+## 6. Measurements
+
+Status: open
+
+Goal: numbers and screenshots that show what the sailor can do, recorded in
+this plan.
+
+- Throughput per connection and in total, from drydock's `STATS`, for several
+  connection counts.
+- Screenshots of sprites in fog of several densities, with and without
+  points of interest.
+- Where the sailor is the bottleneck and where the network or drydock is.
+
+## Decided
+
+- **Plain-text PF only.** The sailor speaks the plain-text protocol. A binary
+  protocol cannot be expected: the game Pixelflut is that protocol
+  ([ADR 8](../adr/0008-plain-text-pixelflut-one-connection-per-host.md)).
+- **One connection per host** may be all a display allows; the sailor is
+  built for that case first (ADR 8).
+- **No scaling** in the sailor; sprites arrive at their final size.
+- **Broadside** is the name of the pre-rendered bytes of a placed sprite.
+- **No LAN check** in the sailor: enforcing wired LAN
+  ([ADR 6](../adr/0006-wired-lan-for-bulk-traffic.md)) is the display's job.
+
+## Open questions
+
+- Partly transparent PNG pixels: drop below a threshold, or blend with a
+  fixed background? PF has no alpha unless the target display supports it.
