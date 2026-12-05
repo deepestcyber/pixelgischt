@@ -2,6 +2,8 @@
 
 pub mod broadside;
 pub mod color;
+pub mod display;
+pub mod orders;
 pub mod poi;
 pub mod sprite;
 

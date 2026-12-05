@@ -3,8 +3,8 @@
 //! See `docs/development/0002-sailor-completed.md`.
 
 pub mod battery;
+pub mod captain;
 pub mod config;
-pub mod display;
 pub mod fleet;
 pub mod load;
 pub mod mover;

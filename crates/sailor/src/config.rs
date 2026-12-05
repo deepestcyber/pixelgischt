@@ -12,12 +12,27 @@ use pixelgischt::Poi;
 pub struct Config {
     /// Place a sprite from a PNG file at X,Y on the display (top-left corner;
     /// may be negative or reach beyond the display). Repeatable.
-    #[arg(long = "sprite", value_name = "FILE@X,Y", required = true)]
+    #[arg(
+        long = "sprite",
+        value_name = "FILE@X,Y",
+        required_unless_present = "captain",
+        conflicts_with = "captain"
+    )]
     pub sprites: Vec<Placement>,
 
     /// The Pixelflut display, as HOST:PORT.
-    #[arg(long, value_name = "HOST:PORT")]
-    pub display: String,
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        required_unless_present = "captain",
+        conflicts_with = "captain"
+    )]
+    pub display: Option<String>,
+
+    /// Follow the captain at HOST:PORT instead: it says where the display is
+    /// and what to draw.
+    #[arg(long, value_name = "HOST:PORT", conflicts_with = "velocity")]
+    pub captain: Option<String>,
 
     /// Connections to open to the display. A display may allow only one per
     /// host; the sailor goes on with those that work.
@@ -195,9 +210,19 @@ mod tests {
     fn display_is_required_and_connections_default_to_one() {
         assert!(parse(&["--sprite", "a.png@0,0"]).is_err());
         let config = parse(&["--sprite", "a.png@0,0", "--display", "wall.example:1234"]).unwrap();
-        assert_eq!(config.display, "wall.example:1234");
+        assert_eq!(config.display.as_deref(), Some("wall.example:1234"));
         assert_eq!(config.connections, 1);
         assert_eq!(config.seed, None);
+    }
+
+    #[test]
+    fn the_captain_replaces_sprites_and_display() {
+        let config = parse(&["--captain", "ship:1339", "--connections", "2"]).unwrap();
+        assert_eq!(config.captain.as_deref(), Some("ship:1339"));
+        assert_eq!((config.display, config.sprites), (None, vec![]));
+        assert!(parse(&["--captain", "c:1", "--display", "d:1"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--sprite", "a.png@0,0"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--velocity", "1,1"]).is_err());
     }
 
     #[test]

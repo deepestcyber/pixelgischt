@@ -4,6 +4,15 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pixelgischt.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+drydock = { path = "../drydock" }
+rand.workspace = true
+sailor = { path = "../sailor" }
 
 [lints]
 workspace = true

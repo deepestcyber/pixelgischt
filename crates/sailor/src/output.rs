@@ -24,9 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::Broadside;
+use pixelgischt::{Broadside, display};
 
-use crate::display;
 use crate::fleet::{Broadsides, Fleet};
 
 /// Bytes handed to the socket per write, about: pieces are gathered until the

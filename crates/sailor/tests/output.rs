@@ -14,11 +14,10 @@ use std::time::{Duration, Instant};
 use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::Stats;
-use pixelgischt::{Broadside, Color, Sprite};
+use pixelgischt::{Broadside, Color, Sprite, display};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::display;
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim};
 

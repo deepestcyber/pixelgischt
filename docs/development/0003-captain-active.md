@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Tracer: a captain makes one sailor draw one sprite | open |
+| 1 | Tracer: a captain makes one sailor draw one sprite | done |
 | 2 | Protocol: the full set of messages, format decided in an ADR | open |
 | 3 | Common clock: sailors keep the captain's time | open |
 | 4 | Sailor follows the captain: velocities, animations, layers, POIs | open |
@@ -35,7 +35,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Tracer
 
-Status: open
+Status: done
 
 Goal: the thinnest path through captain, sailor and display, end to end, to
 build the rest on.
@@ -49,6 +49,30 @@ build the rest on.
   place.
 - The simplest protocol that does this; part 2 replaces it.
 - The sailor's standalone mode (`--sprite`, `--display`) stays for testing.
+
+Done:
+
+- `pixelgischt::orders`: the tracer's protocol, one text line per order.
+  The sailor sends `HELLO sailor`; the captain answers `DISPLAY address
+  width height`, then sends `SPRITE id width height pixels` (8 hex digits
+  per pixel, `rrggbbaa`), `PLACE instance sprite x y`, `REMOVE instance` and
+  `PUBLISH`, which ends a batch. Part 2 replaces it.
+- `display` (connecting, asking for `SIZE`) moved from the sailor into the
+  library, as the captain needs it too.
+- The captain is a library and a binary: it asks the display for its size,
+  retrying until it answers, listens for sailors (`--listen`, default port
+  1339), and gives each one a built-in test pattern that moves back and
+  forth across the middle of the display (`--speed`). That avoids loading
+  images in the captain before the protocol is settled.
+- The sailor follows the captain with `--captain HOST:PORT` (excluding
+  `--sprite`, `--display` and `--velocity`): it logs in, starts its
+  connections with an empty fleet, carries out orders through its battery
+  (`Battery::add` for new instances) and ends when the captain closes the
+  connection. Slots of removed instances are kept; part 4 revisits that.
+- An end-to-end test runs drydock, captain and sailor in one process: the
+  sprite shows where it starts, its wake clears that place once it moves
+  on, and the display gets only valid lines. Run by hand on drydock, the
+  sprite crosses the display without a trail.
 
 ## 2. Protocol
 

@@ -4,7 +4,8 @@
 //! Placing a sprite somewhere else re-renders its broadside aside, while the
 //! old one is still fired; [`publish`](Battery::publish) hands the new set
 //! to the [`Fleet`]. Who says where sprites go is not the battery's concern:
-//! for now a test movement ([`crate::mover`]), later the captain.
+//! a test movement ([`crate::mover`]) or the captain
+//! ([`crate::captain`]).
 //!
 //! A sprite that moves or is removed leaves its **wake**: the pixels it no
 //! longer covers, sent once in the background colour as a salvo with the next
@@ -115,6 +116,21 @@ impl Battery {
             wake: Vec::new(),
             times: RenderTimes::default(),
         }
+    }
+
+    /// Adds a sprite at `x`, `y` and renders it; returns its index. Like
+    /// [`place`](Battery::place), it is fired only after
+    /// [`publish`](Battery::publish).
+    pub fn add(&mut self, sprite: Sprite, x: i32, y: i32) -> usize {
+        let mut broadside = Broadside::new();
+        let started = Instant::now();
+        self.painter.sprite(&mut broadside, &sprite, x, y);
+        self.times.add(started.elapsed());
+        self.sprites.push(sprite);
+        self.at.push(Some((x, y)));
+        self.current.push(Arc::new(broadside));
+        self.spares.push(Arc::default());
+        self.sprites.len() - 1
     }
 
     pub fn len(&self) -> usize {
@@ -360,6 +376,24 @@ pub(crate) mod tests {
         assert_eq!(columns(&broadsides[1]), [5, 6, 7]);
         assert_eq!(battery.take_times().count, 1);
         assert_eq!(battery.take_times(), RenderTimes::default());
+    }
+
+    #[test]
+    fn added_sprites_are_fired_after_publishing() {
+        let mut battery = battery();
+        let fleet = Fleet::new(battery.broadsides());
+        assert_eq!(battery.add(solid(1, 1), 10, 2), 2);
+        assert_eq!(battery.len(), 3);
+        assert_eq!(battery.sprite(2).1, Some((10, 2)));
+        assert_eq!(fleet.load().1.len(), 2);
+        // Leaves no wake: nothing was there before.
+        assert_eq!(salvo(&mut battery, &fleet), []);
+        let (_, broadsides) = fleet.load();
+        assert_eq!(columns(&broadsides[2]), [10]);
+        // Moves and leaves its wake like the others.
+        assert!(battery.place(2, 11, 2));
+        assert_eq!(salvo(&mut battery, &fleet), [(10, 2)]);
+        assert_eq!(battery.take_times().count, 2);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Talking to the display beyond streaming pixels: connecting and asking for
-//! its size.
+//! its size. Used by the captain, which hands the size to the game, and by
+//! the sailor.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
