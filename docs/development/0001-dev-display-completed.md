@@ -1,6 +1,6 @@
 # Development display (drydock)
 
-Status: active
+Status: completed
 
 `drydock` is a simulated Pixelflut display for development: a PF server that
 pixelgischt can draw on, which produces heavy contention itself, without other
@@ -221,6 +221,8 @@ Built: module `stats`, no new external crates.
   through PF commands.
 
 ## Open questions
+
+Left open when the plan was completed; to be settled in later work.
 
 - Which PF extensions the target display supports (alpha, `OFFSET`, binary
   protocol). The development display supports what the target does, no more.

@@ -37,7 +37,7 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
 To see what is drawn, run drydock headless and ask it for screenshots:
 `cargo run --release -p drydock -- --headless`, draw over Pixelflut on port 1337, send
 `SCREENSHOT` to the control port 1338 and open the PNG whose path comes back. Details in plan
-[0001](development/0001-dev-display-active.md), part 4.
+[0001](development/0001-dev-display-completed.md), part 4.
 
 ## Language
 

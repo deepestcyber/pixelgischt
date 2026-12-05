@@ -1,6 +1,6 @@
 //! drydock: a simulated, heavily contested Pixelflut display for development.
 //!
-//! See `docs/development/0001-dev-display-active.md`.
+//! See `docs/development/0001-dev-display-completed.md`.
 
 pub mod canvas;
 pub mod config;
