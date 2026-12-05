@@ -60,8 +60,9 @@ impl Digits {
 #[derive(Clone, Debug, Default)]
 pub struct Broadside {
     bytes: Vec<u8>,
-    /// Drawn pixels inside the display, in sprite coordinates, each as often
-    /// as it appears.
+    /// Drawn pixels inside the display, each as often as it appears: in
+    /// sprite coordinates, or in display coordinates after
+    /// [`render_lines`](Broadside::render_lines).
     pixels: Vec<(u32, u32, Color)>,
     /// Per sprite column and row: its display coordinate as digits, or `None`
     /// when it lies outside the display.
@@ -153,14 +154,28 @@ impl Broadside {
             let (Some(column), Some(row)) = (&columns[sx as usize], &rows[sy as usize]) else {
                 continue;
             };
-            let (r, g, b) = color.to_rgb();
-            self.bytes.extend_from_slice(b"PX ");
-            self.bytes.extend_from_slice(column.as_bytes());
-            self.bytes.extend_from_slice(row.as_bytes());
-            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(r)]);
-            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(g)]);
-            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(b)]);
-            self.bytes.push(b'\n');
+            push_line(&mut self.bytes, column, row, color);
+        }
+    }
+
+    /// Renders single pixels at display coordinates, each line as often as it
+    /// is given, in random order, replacing what the broadside held. For
+    /// pixels that belong to no sprite, such as what a moved sprite leaves
+    /// behind. The caller keeps them inside the display.
+    pub fn render_lines(
+        &mut self,
+        lines: impl IntoIterator<Item = (u32, u32, Color)>,
+        rng: &mut impl Rng,
+    ) {
+        self.pixels.clear();
+        self.pixels.extend(lines);
+        self.pixels.shuffle(rng);
+        self.bytes.clear();
+        // "PX ", two coordinates of up to four digits and their spaces, the
+        // colour and the line break.
+        self.bytes.reserve(self.pixels.len() * 20);
+        for &(x, y, color) in &self.pixels {
+            push_line(&mut self.bytes, &Digits::new(x), &Digits::new(y), color);
         }
     }
 
@@ -178,6 +193,18 @@ impl Broadside {
     pub fn is_empty(&self) -> bool {
         self.pixels.is_empty()
     }
+}
+
+/// Appends `PX <x> <y> <rrggbb>\n`.
+fn push_line(bytes: &mut Vec<u8>, column: &Digits, row: &Digits, color: Color) {
+    let (r, g, b) = color.to_rgb();
+    bytes.extend_from_slice(b"PX ");
+    bytes.extend_from_slice(column.as_bytes());
+    bytes.extend_from_slice(row.as_bytes());
+    bytes.extend_from_slice(&HEX_PAIRS[usize::from(r)]);
+    bytes.extend_from_slice(&HEX_PAIRS[usize::from(g)]);
+    bytes.extend_from_slice(&HEX_PAIRS[usize::from(b)]);
+    bytes.push(b'\n');
 }
 
 /// For a sprite edge of `len` pixels starting at display coordinate `start`:
@@ -431,5 +458,43 @@ mod tests {
         let a = render_weighted(&sprite, &[poi], 8, 3);
         let b = render_weighted(&sprite, &[poi], 8, 3);
         assert_eq!(a.bytes(), b.bytes());
+    }
+
+    #[test]
+    fn lines_appear_as_often_as_given_in_random_order() {
+        let given = [
+            (0, 0, Color::BLACK),
+            (1920, 1080, Color::from_u32(0xff0010)),
+            (7, 3, Color::BLACK),
+            (7, 3, Color::BLACK),
+        ];
+        let mut broadside = Broadside::new();
+        broadside.render_lines(given, &mut rng(1));
+        assert_eq!(broadside.pixel_count(), 4);
+        assert_eq!(
+            sorted_lines(&broadside),
+            [
+                "PX 0 0 000000",
+                "PX 1920 1080 ff0010",
+                "PX 7 3 000000",
+                "PX 7 3 000000"
+            ]
+        );
+        // Another seed, another order of the same lines.
+        let many: Vec<_> = (0..100).map(|x| (x, 0, Color::BLACK)).collect();
+        let mut a = Broadside::new();
+        let mut b = Broadside::new();
+        a.render_lines(many.iter().copied(), &mut rng(1));
+        b.render_lines(many.iter().copied(), &mut rng(2));
+        assert_ne!(lines(&a), lines(&b));
+        assert_eq!(sorted_lines(&a), sorted_lines(&b));
+    }
+
+    #[test]
+    fn no_lines_give_an_empty_broadside() {
+        let mut broadside = render(&solid(3, 3, 0xffffff), 0, 0, (10, 10), 1);
+        broadside.render_lines([], &mut rng(1));
+        assert!(broadside.is_empty());
+        assert!(broadside.bytes().is_empty());
     }
 }

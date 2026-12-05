@@ -6,7 +6,8 @@
 //! there is).
 //!
 //! The broadsides come from a [`Fleet`]: when a sprite moves, a connection
-//! goes on with the new broadsides at the same share of the round.
+//! fires the salvos that came with the change, once, then goes on with the
+//! new broadsides at the same share of the round.
 //!
 //! [ADR 8]: ../../docs/adr/0008-plain-text-pixelflut-one-connection-per-host.md
 
@@ -22,8 +23,9 @@ use pixelgischt::Broadside;
 use crate::display;
 use crate::fleet::{Broadsides, Fleet};
 
-/// Bytes handed to the socket per write. Small enough to notice a stop
-/// request quickly, large enough that system calls do not dominate.
+/// Bytes handed to the socket per write, at most: each write ends on a whole
+/// line. Small enough to notice a stop request and new broadsides quickly,
+/// large enough that system calls do not dominate.
 const CHUNK: usize = 64 * 1024;
 
 /// Waiting after a failed connection, doubling up to [`MAX_BACKOFF`].
@@ -121,6 +123,8 @@ pub struct Aim {
     generation: u64,
     broadsides: Broadsides,
     position: Position,
+    /// Salvos taken up but not yet fired whole.
+    salvos: Vec<Arc<Broadside>>,
 }
 
 impl Aim {
@@ -133,6 +137,7 @@ impl Aim {
             generation,
             broadsides,
             position,
+            salvos: Vec::new(),
         }
     }
 
@@ -140,12 +145,14 @@ impl Aim {
         self.position
     }
 
-    /// Takes up the fleet's current broadsides, if they changed.
+    /// Takes up the fleet's current broadsides and the salvos since, if
+    /// they changed.
     fn follow(&mut self, fleet: &Fleet) {
         if fleet.generation() == self.generation {
             return;
         }
-        let (generation, broadsides) = fleet.load();
+        let (generation, broadsides, salvos) = fleet.load_since(self.generation);
+        self.salvos.extend(salvos);
         self.position = remap(&self.broadsides, &broadsides, self.position);
         self.generation = generation;
         self.broadsides = broadsides;
@@ -154,7 +161,8 @@ impl Aim {
 
 /// Fires the fleet's broadsides at `out` round after round, from where `aim`
 /// is, until `stop` is set or a write fails. New broadsides in the fleet are
-/// taken up at the next write. `aim` is left where it got to.
+/// taken up at the next write, after firing their salvos once. `aim` is left
+/// where it got to; a salvo cut by a failed write is fired again whole.
 pub fn fire(
     out: &mut impl Write,
     fleet: &Fleet,
@@ -163,6 +171,12 @@ pub fn fire(
 ) -> io::Result<()> {
     while !stop.load(Ordering::Relaxed) {
         aim.follow(fleet);
+        if !aim.salvos.is_empty() {
+            for salvo in &aim.salvos {
+                out.write_all(salvo.bytes())?;
+            }
+            aim.salvos.clear();
+        }
         if aim.broadsides.iter().all(|b| b.is_empty()) {
             // Nothing to draw: wait instead of spinning.
             thread::sleep(IDLE);
@@ -177,7 +191,15 @@ pub fn fire(
             };
             continue;
         }
-        let end = (pos.offset + CHUNK).min(bytes.len());
+        let mut end = (pos.offset + CHUNK).min(bytes.len());
+        // End on a whole line, so that a salvo or new broadsides taken up
+        // before the next write do not run into a cut one. A broadside ends
+        // with a line break, so its last piece needs no search.
+        if end < bytes.len()
+            && let Some(newline) = bytes[pos.offset..end].iter().rposition(|&b| b == b'\n')
+        {
+            end = pos.offset + newline + 1;
+        }
         out.write_all(&bytes[pos.offset..end])?;
         pos.offset = end;
     }
@@ -345,7 +367,7 @@ mod tests {
                 .is_some_and(|(_, after, _)| self.written.len() >= *after)
                 && let Some((fleet, _, broadsides)) = self.swap.take()
             {
-                fleet.store(broadsides);
+                fleet.store(broadsides, None);
             }
             Ok(n)
         }
@@ -400,21 +422,43 @@ mod tests {
         let round = old.bytes().len();
         let fleet = Fleet::new(vec![old.clone()]);
         let mut sink = Sink::new(round * 3);
-        sink.swap = Some((&fleet, CHUNK, vec![new.clone()]));
+        // Swapped right after the first write.
+        sink.swap = Some((&fleet, 1, vec![new.clone()]));
         let mut aim = Aim::new(&fleet, 0, 1);
         let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
-        // The first write is the old broadside's; the rest only the new
-        // one's lines, going on at the same share of the round.
-        assert_eq!(&sink.written[..CHUNK], &old.bytes()[..CHUNK]);
-        let rest = &sink.written[CHUNK..];
-        let lines: Vec<&[u8]> = rest.split(|&b| b == b'\n').collect();
+        // Every write ends on a whole line, so what follows a swap, new
+        // broadsides or a salvo, never runs into a cut line.
+        let lines: Vec<&str> = std::str::from_utf8(&sink.written)
+            .unwrap()
+            .split_terminator('\n')
+            .collect();
         // The last one may be cut by the limit.
-        for line in &lines[..lines.len() - 1] {
-            let text = std::str::from_utf8(line).unwrap();
-            let x: u32 = text.split(' ').nth(1).unwrap().parse().unwrap();
-            assert!((500..600).contains(&x), "{text}");
+        let whole = &lines[..lines.len() - 1];
+        let first: Vec<&str> = std::str::from_utf8(old.bytes()).unwrap().lines().collect();
+        let switched = whole
+            .iter()
+            .position(|l| {
+                let x: u32 = l.split(' ').nth(1).unwrap().parse().unwrap();
+                x >= 500
+            })
+            .unwrap();
+        // The first write: old lines only, whole, at most a chunk.
+        assert_eq!(whole[..switched], first[..switched]);
+        assert!(whole[..switched].iter().map(|l| l.len() + 1).sum::<usize>() <= CHUNK);
+        // Then only the new broadside's lines, all whole.
+        for line in &whole[switched..] {
+            let f: Vec<&str> = line.split(' ').collect();
+            assert_eq!(f.len(), 4, "{line}");
+            assert_eq!(f[0], "PX", "{line}");
+            let x: u32 = f[1].parse().unwrap();
+            assert!((500..600).contains(&x), "{line}");
         }
-        let resumed = new.bytes().windows(64).position(|w| rest.starts_with(w));
+        // Going on at the same share of the round.
+        let rest = whole[switched..].join("\n");
+        let resumed = new
+            .bytes()
+            .windows(64)
+            .position(|w| rest.as_bytes().starts_with(w));
         let share = resumed.unwrap() as f64 / new.bytes().len() as f64;
         let expected = CHUNK as f64 / round as f64;
         assert!((share - expected).abs() < 0.01, "{share} vs {expected}");
@@ -428,7 +472,7 @@ mod tests {
         thread::scope(|scope| {
             scope.spawn(|| {
                 thread::sleep(Duration::from_millis(50));
-                fleet.store(vec![line.clone()]);
+                fleet.store(vec![line.clone()], None);
             });
             let mut aim = Aim::new(&fleet, 0, 1);
             // Ends when the sink is full.
@@ -436,5 +480,40 @@ mod tests {
             assert!(result.is_err());
         });
         assert!(sink.written.starts_with(line.bytes()));
+    }
+
+    #[test]
+    fn salvos_are_fired_once_when_taken_up() {
+        let sprite = broadside_at(10, 10, 0, 1);
+        let fleet = Fleet::new(vec![sprite.clone()]);
+        let mut aim = Aim::new(&fleet, 0, 1);
+        // Two changes before the connection looks: both salvos count.
+        let first = broadside_at(2, 1, 500, 2);
+        let second = broadside_at(2, 1, 600, 3);
+        fleet.store(vec![sprite.clone()], Some(first.clone()));
+        fleet.store(vec![sprite.clone()], Some(second.clone()));
+        let round = sprite.bytes().len();
+        let mut sink = Sink::new(first.bytes().len() + second.bytes().len() + round * 3);
+        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+        let salvos = [first.bytes(), second.bytes()].concat();
+        assert!(sink.written.starts_with(&salvos));
+        // Then only the sprite, round after round: no salvo again.
+        let rest = &sink.written[salvos.len()..];
+        assert_eq!(&rest[..round], sprite.bytes());
+        assert_eq!(&rest[round..round * 2], sprite.bytes());
+    }
+
+    #[test]
+    fn a_salvo_cut_by_a_failed_write_is_fired_again() {
+        let sprite = broadside_at(4, 4, 0, 1);
+        let salvo = broadside_at(3, 1, 500, 2);
+        let fleet = Fleet::new(vec![sprite.clone()]);
+        let mut aim = Aim::new(&fleet, 0, 1);
+        fleet.store(vec![sprite.clone()], Some(salvo.clone()));
+        let mut cut = Sink::new(10);
+        assert!(fire(&mut cut, &fleet, &mut aim, &AtomicBool::new(false)).is_err());
+        let mut sink = Sink::new(salvo.bytes().len() + 5);
+        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+        assert!(sink.written.starts_with(salvo.bytes()));
     }
 }

@@ -17,6 +17,7 @@ use drydock::stats::Stats;
 use pixelgischt::{Broadside, Color, Sprite};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
+use sailor::battery::{Battery, Painter};
 use sailor::display;
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim};
@@ -172,6 +173,42 @@ fn a_moved_sprite_shows_at_its_new_place() {
     let ship = sprite(10, 10);
     let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 2);
     wait_for(&canvas, &ship, 0, 0);
-    sailor.fleet.store(vec![render(&ship, 30, 20)]);
+    sailor.fleet.store(vec![render(&ship, 30, 20)], None);
     wait_for(&canvas, &ship, 30, 20);
+}
+
+#[test]
+fn a_moved_sprite_leaves_no_trail() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let canvas = drydock(listener, None);
+    let ship = sprite(10, 10);
+    let painter = Painter {
+        display: SIZE,
+        pois: Vec::new(),
+        peak: 1,
+        rng: Xoshiro256PlusPlus::seed_from_u64(1),
+    };
+    let mut battery = Battery::new(vec![(ship.clone(), 0, 0)], painter, Color::BLACK);
+    let sailor = Sailor::start(addr, battery.broadsides(), 3);
+    wait_for(&canvas, &ship, 0, 0);
+    battery.place(0, 30, 20);
+    battery.publish(&sailor.fleet);
+    wait_for(&canvas, &ship, 30, 20);
+    // Every connection fired the wake after its old pixels: all black.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = (0..10)
+            .flat_map(|y| (0..10).map(move |x| (x, y)))
+            .filter(|&(x, y)| canvas.get(x, y).map(|c| c.to_u32()) != Some(0))
+            .count();
+        if left == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{left} pixels of the trail stayed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }

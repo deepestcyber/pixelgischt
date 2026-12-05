@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Output loop: one connection or several, streaming, reconnecting | done |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | done |
 | 5 | Moving sprites: re-rendering without stalling the output | done |
-| 6 | Erasing: clearing what a moved or removed sprite leaves behind | open |
+| 6 | Erasing: clearing what a moved or removed sprite leaves behind | done |
 | 7 | Measurements against drydock: throughput and visibility in fog | open |
 
 ## 1. Sprites
@@ -120,7 +120,8 @@ loop); drydock's `--max-connections-per-host`.
   a different line (connection i of n at i/n of the bytes). A refused
   connection costs throughput but loses no pixel; with several connections
   each pixel is simply sent more often.
-- Writes go out in 64 KiB pieces. After a failed write, the cut line is lost
+- Writes go out in pieces of at most 64 KiB, each ending on a whole line
+  (since part 6). After a failed write, a line cut by the failure is lost
   with the connection; the reconnected stream goes on at the next line.
 - Reconnecting waits 0.1 s, doubling up to 5 s; the wait starts over after a
   connection that lasted at least a second. Having written is no proof: a
@@ -242,7 +243,7 @@ on one connection, as without moving.
 
 ## 6. Erasing
 
-Status: open
+Status: done
 
 Goal: what a sprite leaves behind when it moves or disappears is cleared,
 also where there is little or no fog to cover it
@@ -250,27 +251,49 @@ also where there is little or no fog to cover it
 
 - The **wake**: when a sprite moves, the pixels of its old area that the new
   one does not cover are drawn in the background colour; when it disappears,
-  its whole area is. The wake's lines go into the round with the sprite's.
-- Without a back channel ([ADR 5](../adr/0005-no-back-channel-from-the-display.md))
-  nobody knows when a pixel is cleared, so a wake is drawn for a while, with
-  falling weight, and then dropped.
+  its whole area is.
+- A pixel once sent stays until something else draws over it, so a wake is
+  sent once, not repeatedly ([ADR 5](../adr/0005-no-back-channel-from-the-display.md):
+  nothing to read back, nothing to wait for).
 - Background colour black for now; later it can come from a background
   sprite the captain delivers.
 - Removing a sprite: the battery gets a way to take a sprite off, leaving
   only its wake.
 
-Open questions:
+Built: salvos in the sailor's `fleet` and output loop, wakes in `battery`,
+`Battery::remove`, `Broadside::render_lines` in the library for pixels that
+belong to no sprite.
 
-- How long a wake lasts and how its weight falls: fixed time, number of
-  rounds, or tied to the frame rate.
-- Overlap: a wake must not paint over another of the game's sprites. Within
-  one sailor the battery can leave out pixels another sprite covers. Sprites
-  on different sailors do not see each other: either the captain says what
-  to erase, or sprites have layers and wakes go below. To settle with the
-  captain plan.
-- Alternative or addition: the game keeps a background sprite running at low
-  weight, which repairs trails everywhere but costs throughput over the
-  whole area.
+- A **salvo** goes with a store into the fleet: lines every connection fires
+  exactly once when it takes up that store, before going on with the new
+  broadsides. Each connection sends its salvo after everything it sent
+  before, so the black lands after the last old pixel, however many
+  connections there are. With one shared send, a connection still holding
+  old bytes could have drawn the trail again after it.
+- Salvos pile up: a connection that skipped stores fires all it missed. The
+  fleet keeps them for 1024 stores (17 s at 60 frames per second). A salvo
+  cut by a failed write is fired again whole after reconnecting.
+- The battery gathers the pixels each sprite stopped covering since the last
+  publish and sends them as one salvo. A pixel the sprite covers again by
+  then is left out; one off the display or never sent (weight 0, beyond
+  every POI's radius) does not join.
+- A wake may paint over another sprite, of this sailor or another one. It
+  happens once, so that sprite misses for one round at most and is drawn
+  again with the next; no layers or captain's say needed.
+- Removing a sprite empties its broadside and sends all of it as wake;
+  placing it again brings it back.
+- Found on the way: writes were cut at 64 KiB, mid-line. A swap or salvo
+  right after ran into the cut line, losing the first new line, one pixel of
+  trail per salvo. Every write now ends on a whole line.
+
+Seen in drydock without fog: a 320x200 sprite moving at 300,170 px/s leaves a
+full trail without wakes and none with them, on one connection and on four.
+Re-renders at 60 frames per second took 1.3 ms on average (1.9 ms on four
+connections); output stayed at 22 Mpx/s on one connection and 56 Mpx/s on
+four.
+
+Still open, for the captain plan: whether the game wants a background sprite,
+which could also give wakes their colour.
 
 ## 7. Measurements
 

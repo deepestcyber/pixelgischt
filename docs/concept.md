@@ -64,10 +64,10 @@ A sprite that moves or disappears leaves its pixels behind. Fog covers them soon
 where there is little or no fog they stay. So what a sprite leaves behind has to be cleared: its
 **wake** is drawn in the background colour.
 
-Without a back channel nobody knows when a pixel is cleared, so a wake is drawn for a while and
-then dropped. A wake must not paint over other sprites of the game; with sprites spread across
-the crew, that needs layers or the captain's say. Open, see plan
-[0002](development/0002-sailor-active.md), part 6.
+A pixel once sent stays until something else draws over it, so a wake is sent once. Each
+connection to the display sends it after everything it sent before, so it lands after the last
+old pixel. Should a wake hit another sprite, that one is drawn again in its next round anyway.
+See plan [0002](development/0002-sailor-active.md), part 6.
 
 ## Distributed architecture
 

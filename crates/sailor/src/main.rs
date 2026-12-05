@@ -4,11 +4,11 @@ use std::thread;
 
 use anyhow::Context;
 use clap::Parser;
-use pixelgischt::{Broadside, Sprite};
+use pixelgischt::Color;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 
-use sailor::battery::Battery;
+use sailor::battery::{Battery, Painter};
 use sailor::config::Config;
 use sailor::fleet::Fleet;
 use sailor::mover::{self, Mover};
@@ -27,17 +27,20 @@ fn main() -> anyhow::Result<()> {
     // The first connection asks for the size and then streams too.
     let (first, size) = connect_and_query(&config.display);
     let seed = config.seed.unwrap_or_else(rand::random);
-    let mut rng = Xoshiro256PlusPlus::seed_from_u64(seed);
     // Without points of interest, every pixel once.
-    let (pois, peak) = if config.pois.is_empty() {
-        (Vec::new(), 1)
+    let peak = if config.pois.is_empty() {
+        1
     } else {
-        (config.pois.clone(), config.poi_peak)
+        config.poi_peak
     };
-    let render = move |broadside: &mut Broadside, sprite: &Sprite, x: i32, y: i32| {
-        broadside.render_weighted(sprite, x, y, size, &pois, peak, &mut rng);
+    let painter = Painter {
+        display: size,
+        pois: config.pois.clone(),
+        peak,
+        rng: Xoshiro256PlusPlus::seed_from_u64(seed),
     };
-    let battery = Battery::new(sprites, render);
+    // Wakes in black, until the captain delivers a background.
+    let battery = Battery::new(sprites, painter, Color::BLACK);
     let broadsides = battery.broadsides();
     let pixels: usize = broadsides.iter().map(|b| b.pixel_count()).sum();
     println!(
@@ -46,7 +49,7 @@ fn main() -> anyhow::Result<()> {
         config.display,
         size.0,
         size.1,
-        broadsides.len(),
+        battery.len(),
         config.pois.len(),
         config.connections
     );
