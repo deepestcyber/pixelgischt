@@ -62,14 +62,34 @@ impl Drydock {
     }
 
     fn control(&self, command: &str) -> String {
+        self.control_lines(command, 1).remove(0)
+    }
+
+    /// Sends a command and reads answer lines up to and including `END`.
+    fn control_until_end(&self, command: &str) -> Vec<String> {
+        let mut lines = self.control_lines(command, usize::MAX);
+        assert_eq!(lines.pop().as_deref(), Some("END\n"));
+        lines
+    }
+
+    fn control_lines(&self, command: &str, max: usize) -> Vec<String> {
         let mut stream = TcpStream::connect(self.control).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         writeln!(stream, "{command}").unwrap();
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer).unwrap();
-        answer
+        let mut reader = BufReader::new(stream);
+        let mut lines = Vec::new();
+        while lines.len() < max {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let end = line == "END\n";
+            lines.push(line);
+            if end {
+                break;
+            }
+        }
+        lines
     }
 }
 
@@ -147,5 +167,55 @@ fn fog_draws_only_in_its_area() {
         }
         assert!(Instant::now() < deadline, "fog never covered its area");
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The value of `key=value` in a statistics line.
+fn field(line: &str, key: &str) -> u64 {
+    let prefix = format!("{key}=");
+    line.split_whitespace()
+        .find_map(|f| f.strip_prefix(&prefix))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn stats_count_connections_pixels_and_fog() {
+    let drydock = Drydock::start("stats", &["--fog", "0,0,2,2,100"]);
+    // Kept open, so it shows as an open connection.
+    let mut open = TcpStream::connect(drydock.pixelflut).unwrap();
+    open.write_all(b"PX 1 1 ffffff\nPX 99 0 ffffff\nnonsense\n")
+        .unwrap();
+    drydock.draw("PX 0 0 ff0000\nPX 1 0 ff0000\n");
+    // Statistics are sampled once per second.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let lines = drydock.control_until_end("STATS");
+        let total = &lines[0];
+        assert!(total.starts_with("total "), "{total}");
+        // Before the first sample, the report is empty and has no fog line.
+        let fog = lines
+            .iter()
+            .find(|l| l.starts_with("fog "))
+            .map_or(0, |l| field(l, "pixels"));
+        if field(total, "pixels") == 3 && fog > 0 {
+            assert_eq!(field(total, "outside"), 1);
+            assert_eq!(field(total, "invalid"), 1);
+            assert_eq!(field(total, "connections_open"), 1);
+            assert_eq!(field(total, "connections_total"), 2);
+            let connections: Vec<_> = lines
+                .iter()
+                .filter(|l| l.starts_with("connection "))
+                .collect();
+            assert_eq!(connections.len(), 1);
+            assert_eq!(field(connections[0], "pixels"), 1);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "statistics never showed it: {lines:?}"
+        );
+        thread::sleep(Duration::from_millis(200));
     }
 }

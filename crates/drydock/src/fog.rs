@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -181,16 +182,20 @@ impl FogWriter {
         }
     }
 
-    /// Draws at the area's rate forever.
-    pub fn run(mut self, canvas: &Canvas) {
+    /// Draws at the area's rate forever, keeping the running total of drawn
+    /// pixels in `drawn`.
+    pub fn run(mut self, canvas: &Canvas, drawn: &AtomicU64) {
         let mut pacer = Pacer::new(self.area.rate());
         let mut last = Instant::now();
+        let mut total = 0;
         loop {
             thread::sleep(TICK);
             let now = Instant::now();
             let due = pacer.due(now - last);
             last = now;
             self.draw(canvas, due);
+            total += due;
+            drawn.store(total, Ordering::Relaxed);
         }
     }
 }

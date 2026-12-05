@@ -12,13 +12,14 @@ use std::time::Duration;
 
 use drydock::canvas::{Canvas, Color};
 use drydock::server;
+use drydock::stats::Stats;
 
 fn start(width: u32, height: u32) -> (SocketAddr, Arc<Canvas>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let canvas = Arc::new(Canvas::new(width, height).unwrap());
     let shared = Arc::clone(&canvas);
-    thread::spawn(move || server::serve(listener, shared));
+    thread::spawn(move || server::serve(listener, shared, Stats::new(0)));
     (addr, canvas)
 }
 

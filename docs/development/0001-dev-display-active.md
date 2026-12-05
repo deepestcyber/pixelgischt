@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Native window showing the canvas live | done |
 | 4 | Screenshots as PNG, also without a window (headless) | done |
 | 5 | Simulated contention: noise with areas of different density | done |
-| 6 | Statistics: accepted pixels per second, in total and per connection | open |
+| 6 | Statistics: accepted pixels per second, in total and per connection | done |
 
 ## 1. Crate and canvas
 
@@ -78,8 +78,8 @@ no new external crates.
 - `rrggbbaa` (alpha) is not supported yet and is dropped like any invalid
   line, until the target display's extensions are known (open question).
 - Lines longer than 256 bytes (`MAX_LINE`) are dropped up to their line break,
-  which bounds memory per connection. Invalid lines are dropped silently;
-  counting them comes with statistics (part 6).
+  which bounds memory per connection. Invalid lines are dropped silently
+  and counted (part 6).
 - Reading a pixel outside the canvas gets no answer. Answers are flushed after
   every read from the socket, so pipelined requests are answered in batches.
 - A client going away is not logged; other connection errors go to stderr and
@@ -186,10 +186,27 @@ Built: module `fog`, with the external crate `rand`.
 
 ## 6. Statistics
 
-Status: open
+Status: done
 
 Goal: numbers for tuning sailors. Accepted pixels per second, in total and per
 connection, shown alongside the canvas or logged periodically.
+
+Built: module `stats`, no new external crates.
+
+- Per connection: pixels written inside the canvas, writes outside it, reads,
+  invalid lines and overlong lines. Totals cover open and closed connections;
+  per fog area the pixels drawn.
+- Counting stays off the hot path: a connection counts in local variables and
+  publishes its running totals once per read from the socket; a fog thread
+  once per tick. Throughput measured as before (14 Mpx/s on one connection,
+  53 Mpx/s on eight).
+- A sampler turns totals into rates once per second, so rates are averages
+  over the last second.
+- `STATS` on the control connection answers with one line for the total, one
+  per open connection and one per fog area, as `key=value` pairs, then `END`.
+- The window title shows a summary (Mpx/s, open connections, invalid and
+  overlong lines), refreshed every second.
+- `--stats-interval <seconds>` prints the summary to stdout; off by default.
 
 ## Decided
 

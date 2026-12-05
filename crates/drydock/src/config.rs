@@ -50,6 +50,11 @@ pub struct Config {
     #[arg(long, value_name = "SPEC")]
     pub fog: Vec<FogSpec>,
 
+    /// Also print a line of statistics every SECONDS (fractions allowed).
+    /// STATS on the control connection gives the details any time.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_interval)]
+    pub stats_interval: Option<Duration>,
+
     /// Seed for the fog, to repeat the same sequence of noise [default:
     /// random, printed at start].
     #[arg(long)]
@@ -110,6 +115,7 @@ mod tests {
                 screenshot_dir: None,
                 screenshot_interval: None,
                 fog: Vec::new(),
+                stats_interval: None,
                 seed: None,
             }
         );
@@ -194,6 +200,13 @@ mod tests {
     fn bad_fog_is_an_error() {
         assert!(parse(&["--fog", "1,2,3"]).is_err());
         assert!(parse(&["--fog", "0"]).is_err());
+    }
+
+    #[test]
+    fn stats_interval_takes_seconds() {
+        let config = parse(&["--stats-interval", "2.5"]).unwrap();
+        assert_eq!(config.stats_interval, Some(Duration::from_millis(2500)));
+        assert!(parse(&["--stats-interval", "0"]).is_err());
     }
 
     #[test]

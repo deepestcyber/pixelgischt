@@ -10,4 +10,5 @@ pub mod net;
 pub mod protocol;
 pub mod screenshot;
 pub mod server;
+pub mod stats;
 pub mod window;
