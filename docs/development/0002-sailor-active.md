@@ -79,9 +79,14 @@ Built: `pixelgischt::Broadside` in the shared library, which now uses `rand`.
   allocates nothing.
 - The order depends only on the random generator passed in, so a seed makes it
   reproducible.
-- Measured in a release build: about 25-30 ns per pixel, so 25 us for 32x32,
-  0.5 ms for 128x128, 7 ms for 512x512; 1080x1080 takes 50 ms (43 ns per
-  pixel, as 21 MB no longer fit in cache).
+- Coordinates are turned into digits once per sprite column and row, colours
+  through a table of hex digit pairs, so each line is a few copies.
+- Measured in a release build: 15 us for 32x32, 0.29 ms for 128x128, 5.1 ms
+  for 512x512, 28 ms for 1080x1080 (15-24 ns per pixel). Formatting takes
+  most of it; the random generator 3-7 %, so a faster one would not help.
+  Before the digit tables it was 20 us, 0.38 ms, 7.1 ms and 44 ms. Assembling
+  each line on the stack and appending it in one go was slower and is not
+  used.
 - The sailor binary does not use broadsides yet; that comes with the output
   loop (part 3), which knows the display size.
 

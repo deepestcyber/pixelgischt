@@ -7,10 +7,49 @@ use rand::seq::SliceRandom;
 use crate::color::Color;
 use crate::sprite::Sprite;
 
-/// Longest line a broadside holds: `PX 4294967295 4294967295 rrggbb\n`.
-const MAX_LINE: usize = 2 + 1 + 10 + 1 + 10 + 1 + 6 + 1;
+/// Two lowercase hex digits for every byte value.
+const HEX_PAIRS: [[u8; 2]; 256] = {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut table = [[0; 2]; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = [HEX[i >> 4], HEX[i & 0xf]];
+        i += 1;
+    }
+    table
+};
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
+/// A coordinate as decimal digits followed by a space, ready to copy.
+#[derive(Clone, Copy, Debug)]
+struct Digits {
+    bytes: [u8; 11],
+    len: u8,
+}
+
+impl Digits {
+    fn new(mut value: u32) -> Digits {
+        let mut bytes = [b' '; 11];
+        let mut start = 10;
+        loop {
+            start -= 1;
+            bytes[start] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        bytes.copy_within(start..11, 0);
+        Digits {
+            bytes,
+            // At most 10 digits and the space.
+            len: (11 - start) as u8,
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
 
 /// The `PX <x> <y> <rrggbb>\n` lines of a sprite placed on a display, one per
 /// drawn pixel inside the display, in random order.
@@ -20,7 +59,12 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 #[derive(Clone, Debug, Default)]
 pub struct Broadside {
     bytes: Vec<u8>,
+    /// Drawn pixels inside the display, in sprite coordinates.
     pixels: Vec<(u32, u32, Color)>,
+    /// Per sprite column and row: its display coordinate as digits, or `None`
+    /// when it lies outside the display.
+    columns: Vec<Option<Digits>>,
+    rows: Vec<Option<Digits>>,
 }
 
 impl Broadside {
@@ -39,18 +83,43 @@ impl Broadside {
         (width, height): (u32, u32),
         rng: &mut impl Rng,
     ) {
+        // The digits of every coordinate are computed once per column and
+        // row, not once per pixel.
+        fill_digits(&mut self.columns, x, sprite.width(), width);
+        fill_digits(&mut self.rows, y, sprite.height(), height);
+        let (columns, rows) = (&self.columns, &self.rows);
         self.pixels.clear();
-        self.pixels
-            .extend(sprite.drawn().filter_map(|(sx, sy, color)| {
-                let dx = u32::try_from(i64::from(x) + i64::from(sx)).ok()?;
-                let dy = u32::try_from(i64::from(y) + i64::from(sy)).ok()?;
-                (dx < width && dy < height).then_some((dx, dy, color))
-            }));
+        self.pixels.extend(
+            sprite.drawn().filter(|&(sx, sy, _)| {
+                columns[sx as usize].is_some() && rows[sy as usize].is_some()
+            }),
+        );
         self.pixels.shuffle(rng);
+
+        let longest = |digits: &[Option<Digits>]| {
+            digits
+                .iter()
+                .flatten()
+                .map(|d| usize::from(d.len))
+                .max()
+                .unwrap_or(0)
+        };
+        let line = 3 + longest(columns) + longest(rows) + 7;
         self.bytes.clear();
-        self.bytes.reserve(self.pixels.len() * MAX_LINE);
-        for &(px, py, color) in &self.pixels {
-            write_line(&mut self.bytes, px, py, color);
+        self.bytes.reserve(self.pixels.len() * line);
+        for &(sx, sy, color) in &self.pixels {
+            // Both are `Some`: the filter above kept only such pixels.
+            let (Some(column), Some(row)) = (&columns[sx as usize], &rows[sy as usize]) else {
+                continue;
+            };
+            let (r, g, b) = color.to_rgb();
+            self.bytes.extend_from_slice(b"PX ");
+            self.bytes.extend_from_slice(column.as_bytes());
+            self.bytes.extend_from_slice(row.as_bytes());
+            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(r)]);
+            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(g)]);
+            self.bytes.extend_from_slice(&HEX_PAIRS[usize::from(b)]);
+            self.bytes.push(b'\n');
         }
     }
 
@@ -69,32 +138,14 @@ impl Broadside {
     }
 }
 
-/// Appends `PX <x> <y> <rrggbb>\n`, without going through `fmt`.
-fn write_line(out: &mut Vec<u8>, x: u32, y: u32, color: Color) {
-    out.extend_from_slice(b"PX ");
-    write_decimal(out, x);
-    out.push(b' ');
-    write_decimal(out, y);
-    out.push(b' ');
-    let rgb = color.to_u32();
-    for shift in [20, 16, 12, 8, 4, 0] {
-        out.push(HEX[((rgb >> shift) & 0xf) as usize]);
-    }
-    out.push(b'\n');
-}
-
-fn write_decimal(out: &mut Vec<u8>, mut value: u32) {
-    let mut digits = [0u8; 10];
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    out.extend_from_slice(&digits[start..]);
+/// For a sprite edge of `len` pixels starting at display coordinate `start`:
+/// the digits of each display coordinate inside `0..max`, `None` outside.
+fn fill_digits(digits: &mut Vec<Option<Digits>>, start: i32, len: u32, max: u32) {
+    digits.clear();
+    digits.extend((0..len).map(|i| {
+        let coordinate = u32::try_from(i64::from(start) + i64::from(i)).ok()?;
+        (coordinate < max).then(|| Digits::new(coordinate))
+    }));
 }
 
 #[cfg(test)]
@@ -134,29 +185,27 @@ mod tests {
     }
 
     #[test]
-    fn writes_decimal_numbers() {
+    fn digits_are_decimal_with_a_trailing_space() {
         for value in [0, 7, 10, 99, 1920, 4_294_967_295] {
-            let mut out = Vec::new();
-            write_decimal(&mut out, value);
-            assert_eq!(out, value.to_string().as_bytes());
+            assert_eq!(
+                Digits::new(value).as_bytes(),
+                format!("{value} ").as_bytes()
+            );
         }
     }
 
     #[test]
-    fn writes_px_lines_with_six_lowercase_hex_digits() {
-        let mut out = Vec::new();
-        write_line(&mut out, 12, 0, Color::from_u32(0x0a0bcd));
-        write_line(
-            &mut out,
-            4_294_967_295,
-            4_294_967_295,
-            Color::from_u32(0xffffff),
-        );
-        assert_eq!(
-            out,
-            b"PX 12 0 0a0bcd\nPX 4294967295 4294967295 ffffff\n".as_slice()
-        );
-        assert_eq!(out.len() - 15, MAX_LINE);
+    fn hex_pairs_are_lowercase() {
+        for byte in [0x00, 0x0a, 0x9f, 0xff] {
+            assert_eq!(HEX_PAIRS[byte], format!("{byte:02x}").as_bytes());
+        }
+    }
+
+    #[test]
+    fn colour_is_six_lowercase_hex_digits() {
+        let sprite = Sprite::new(1, 1, vec![Some(Color::from_u32(0x0a0bcd))]).unwrap();
+        let broadside = render(&sprite, 12, 0, (100, 100), 1);
+        assert_eq!(broadside.bytes(), b"PX 12 0 0a0bcd\n");
     }
 
     #[test]
@@ -198,6 +247,16 @@ mod tests {
         // Bottom-right corner off the display.
         let broadside = render(&sprite, 8, 9, (10, 10), 1);
         assert_eq!(sorted_lines(&broadside), ["PX 8 9 ffffff", "PX 9 9 ffffff"]);
+    }
+
+    #[test]
+    fn large_coordinates() {
+        let sprite = solid(2, 1, 0x000001);
+        let broadside = render(&sprite, i32::MAX, 0, (u32::MAX, 1), 1);
+        assert_eq!(
+            sorted_lines(&broadside),
+            ["PX 2147483647 0 000001", "PX 2147483648 0 000001"]
+        );
     }
 
     #[test]
