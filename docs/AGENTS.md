@@ -28,6 +28,8 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   area before changing it. A new or changed structural decision gets its own ADR, following
   [ADR 1](adr/0001-record-architecture-decisions.md); write it as `Proposed` and let the user
   accept it.
+- [games/](games/) holds sketches of games, such as the [pioneer games](games/pioneers.md) that
+  set the engine's requirements.
 - [development/](development/) holds the plans. Before starting work, check for `active` plans and
   work within them. Update a plan as part of the work, following
   [development/README.md](development/README.md).

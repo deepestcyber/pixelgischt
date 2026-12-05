@@ -100,6 +100,9 @@ How games are written is open. Games should not have to be written in Rust, to k
 barrier low; Python, JavaScript and Lua are candidates. Still to define: how a game written in
 such a language connects to the engine.
 
+Two [pioneer games](games/pioneers.md), a labyrinth and a duel, sketch what games will ask of the
+engine and of the protocol between captain and sailors.
+
 ## Players and controllers
 
 The system runs on LAN servers, so controllers have to be made available to the players at the
