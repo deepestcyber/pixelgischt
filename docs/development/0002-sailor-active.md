@@ -24,7 +24,8 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Output loop: one connection or several, streaming, reconnecting | done |
 | 4 | Points of interest: pixels weighted by distance, hard zero beyond a radius | done |
 | 5 | Moving sprites: re-rendering without stalling the output | done |
-| 6 | Measurements against drydock: throughput and visibility in fog | open |
+| 6 | Erasing: clearing what a moved or removed sprite leaves behind | open |
+| 7 | Measurements against drydock: throughput and visibility in fog | open |
 
 ## 1. Sprites
 
@@ -32,7 +33,7 @@ Status: done
 
 Goal: the sprite type lives in the shared library `pixelgischt`, so the
 captain can use it later. The sailor loads sprites from PNG files, the test
-source of this plan.
+source of this plan.  
 
 - A sprite is a size and its pixels; transparent pixels are not drawn.
 - Sprites are drawn exactly as delivered, pixel for pixel. The sailor does
@@ -239,7 +240,39 @@ a 320x200 sprite at 60 frames per second took 1.6 ms per re-render (2.0 ms
 with a POI); at 240 frames per second the same. Output stayed at 23 Mpx/s
 on one connection, as without moving.
 
-## 6. Measurements
+## 6. Erasing
+
+Status: open
+
+Goal: what a sprite leaves behind when it moves or disappears is cleared,
+also where there is little or no fog to cover it
+([concept.md](../concept.md), Erasing).
+
+- The **wake**: when a sprite moves, the pixels of its old area that the new
+  one does not cover are drawn in the background colour; when it disappears,
+  its whole area is. The wake's lines go into the round with the sprite's.
+- Without a back channel ([ADR 5](../adr/0005-no-back-channel-from-the-display.md))
+  nobody knows when a pixel is cleared, so a wake is drawn for a while, with
+  falling weight, and then dropped.
+- Background colour black for now; later it can come from a background
+  sprite the captain delivers.
+- Removing a sprite: the battery gets a way to take a sprite off, leaving
+  only its wake.
+
+Open questions:
+
+- How long a wake lasts and how its weight falls: fixed time, number of
+  rounds, or tied to the frame rate.
+- Overlap: a wake must not paint over another of the game's sprites. Within
+  one sailor the battery can leave out pixels another sprite covers. Sprites
+  on different sailors do not see each other: either the captain says what
+  to erase, or sprites have layers and wakes go below. To settle with the
+  captain plan.
+- Alternative or addition: the game keeps a background sprite running at low
+  weight, which repairs trails everywhere but costs throughput over the
+  whole area.
+
+## 7. Measurements
 
 Status: open
 

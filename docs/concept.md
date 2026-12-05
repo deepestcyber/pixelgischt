@@ -58,6 +58,17 @@ are sent with a normal distribution, or a cheaper approximation or a precomputed
 is strongest at the point and falls off with distance. Beyond a certain distance the probability
 is a hard zero, since sprites are bounded anyway.
 
+## Erasing
+
+A sprite that moves or disappears leaves its pixels behind. Fog covers them sooner or later, but
+where there is little or no fog they stay. So what a sprite leaves behind has to be cleared: its
+**wake** is drawn in the background colour.
+
+Without a back channel nobody knows when a pixel is cleared, so a wake is drawn for a while and
+then dropped. A wake must not paint over other sprites of the game; with sprites spread across
+the crew, that needs layers or the captain's say. Open, see plan
+[0002](development/0002-sailor-active.md), part 6.
+
 ## Distributed architecture
 
 PG is a distributed system:
