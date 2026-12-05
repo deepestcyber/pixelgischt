@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use clap::Parser;
 
+use crate::fog::FogSpec;
+
 /// A simulated, heavily contested Pixelflut display for development.
-#[derive(Debug, PartialEq, Eq, Parser)]
+#[derive(Debug, PartialEq, Parser)]
 #[command(version)]
 pub struct Config {
     /// Canvas width in pixels.
@@ -40,6 +42,18 @@ pub struct Config {
     /// latest.png in the screenshot directory.
     #[arg(long, value_name = "SECONDS", value_parser = parse_interval)]
     pub screenshot_interval: Option<Duration>,
+
+    /// Simulated contention: DENSITY for the whole canvas, or
+    /// X,Y,WIDTH,HEIGHT,DENSITY for an area. DENSITY is how often each pixel
+    /// is overwritten per second on average. Repeat for several areas;
+    /// overlapping densities add up. No fog without this option.
+    #[arg(long, value_name = "SPEC")]
+    pub fog: Vec<FogSpec>,
+
+    /// Seed for the fog, to repeat the same sequence of noise [default:
+    /// random, printed at start].
+    #[arg(long)]
+    pub seed: Option<u64>,
 }
 
 impl Config {
@@ -95,6 +109,8 @@ mod tests {
                 headless: false,
                 screenshot_dir: None,
                 screenshot_interval: None,
+                fog: Vec::new(),
+                seed: None,
             }
         );
     }
@@ -165,6 +181,25 @@ mod tests {
         for bad in ["0", "0.005", "-1", "abc", "", "inf", "NaN", "1e300"] {
             assert!(parse(&["--screenshot-interval", bad]).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn fog_is_repeatable_and_keeps_order() {
+        let config = parse(&["--fog", "0.5", "--fog", "1,2,3,4,20"]).unwrap();
+        let fog: Vec<String> = config.fog.iter().map(ToString::to_string).collect();
+        assert_eq!(fog, ["0.5", "1,2,3,4,20"]);
+    }
+
+    #[test]
+    fn bad_fog_is_an_error() {
+        assert!(parse(&["--fog", "1,2,3"]).is_err());
+        assert!(parse(&["--fog", "0"]).is_err());
+    }
+
+    #[test]
+    fn seed_is_taken() {
+        assert_eq!(parse(&["--seed", "42"]).unwrap().seed, Some(42));
+        assert!(parse(&["--seed", "-1"]).is_err());
     }
 
     #[test]

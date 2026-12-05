@@ -8,6 +8,7 @@ use clap::Parser;
 
 use drydock::canvas::Canvas;
 use drydock::config::Config;
+use drydock::fog::FogWriter;
 use drydock::screenshot::Screenshots;
 use drydock::{control, server, window};
 
@@ -20,6 +21,15 @@ fn main() -> anyhow::Result<()> {
         )
     })?;
     let canvas = Arc::new(canvas);
+    let fog = config
+        .fog
+        .iter()
+        .map(|spec| {
+            spec.resolve(canvas.width(), canvas.height())
+                .with_context(|| format!("fog area {spec}"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let seed = config.seed.unwrap_or_else(rand::random);
     let screenshot_dir = config.screenshot_dir();
     let screenshots = Screenshots::new(&screenshot_dir).with_context(|| {
         format!(
@@ -43,6 +53,23 @@ fn main() -> anyhow::Result<()> {
         canvas.height(),
         screenshots.dir().display()
     );
+
+    if !fog.is_empty() {
+        let rate: f64 = fog.iter().map(|area| area.rate()).sum();
+        println!(
+            "drydock: fog in {} area(s), {:.1} Mpx/s, seed {seed}",
+            fog.len(),
+            rate / 1e6
+        );
+    }
+    for (i, area) in fog.into_iter().enumerate() {
+        let writer = FogWriter::new(area, seed.wrapping_add(i as u64));
+        let shared = Arc::clone(&canvas);
+        thread::Builder::new()
+            .name(format!("fog-{i}"))
+            .spawn(move || writer.run(&shared))
+            .context("starting a fog thread")?;
+    }
 
     let shared = Arc::clone(&canvas);
     let pixelflut = thread::Builder::new()

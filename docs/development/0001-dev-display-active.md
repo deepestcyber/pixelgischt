@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | PF server: TCP, `PX` (write and read), `SIZE`, `HELP`, many connections | done |
 | 3 | Native window showing the canvas live | done |
 | 4 | Screenshots as PNG, also without a window (headless) | done |
-| 5 | Simulated contention: noise with areas of different density | open |
+| 5 | Simulated contention: noise with areas of different density | done |
 | 6 | Statistics: accepted pixels per second, in total and per connection | open |
 
 ## 1. Crate and canvas
@@ -153,7 +153,7 @@ with the PF server). No new external crates.
 
 ## 5. Simulated contention
 
-Status: open
+Status: done
 
 Goal: the fog. Internal noise writers draw on the canvas alongside the
 clients, without going through TCP.
@@ -162,6 +162,27 @@ clients, without going through TCP.
   contested areas, as a real PF display does.
 - At least random pixels; other patterns (moving shapes, images) as needed.
 - Reproducible with a seed.
+
+Built: module `fog`, with the external crate `rand`.
+
+- `--fog DENSITY` fogs the whole canvas, `--fog X,Y,WIDTH,HEIGHT,DENSITY` an
+  area; repeatable, overlapping densities add up. DENSITY is how often each
+  pixel is overwritten per second on average, so it does not depend on the
+  size of the area. Areas must lie inside the canvas. No fog without the
+  option.
+- One thread per area draws random pixels in random colours straight onto the
+  canvas, every 5 ms what is due at its rate. A thread that falls behind
+  catches up on at most 100 ms, so it builds no backlog.
+- `--seed` fixes the sequence of pixels and colours (`Xoshiro256PlusPlus`, a
+  fixed algorithm, seeded with seed + area index). Default is a random seed,
+  printed at start. When the pixels land is not reproducible; that depends on
+  timing, as do the clients drawing in between.
+- Moving shapes and images as fog patterns are left out until needed.
+- Measured in a release build: a fog thread drawing 7.2 Mpx/s takes about 8 %
+  of one core, so one area can reach roughly 90 Mpx/s.
+- Random colours saturate quickly: an area at density 3 and one at density 20
+  look the same in a screenshot. Density shows in how fast a drawn sprite is
+  eroded, not in how the fog looks.
 
 ## 6. Statistics
 

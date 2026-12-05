@@ -5,6 +5,7 @@
 pub mod canvas;
 pub mod config;
 pub mod control;
+pub mod fog;
 pub mod net;
 pub mod protocol;
 pub mod screenshot;

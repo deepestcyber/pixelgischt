@@ -13,6 +13,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 # decorations (no title bar, no border). X11 runs there through XWayland.
 minifb = { version = "0.29.0", default-features = false, features = ["x11"] }
 png = "0.18.1"
+rand = "0.10.4"
 thiserror = "2.0.21"
 
 [workspace.lints.rust]

@@ -127,3 +127,25 @@ fn interval_screenshots_keep_latest_png_current() {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn fog_draws_only_in_its_area() {
+    // The left half, 4x4 pixels, overwritten 50 times a second on average.
+    let drydock = Drydock::start("fog", &["--fog", "0,0,4,4,50", "--seed", "1"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let answer = drydock.control("SCREENSHOT");
+        let pixels = pixels(Path::new(answer.strip_prefix("OK ").unwrap().trim_end()));
+        let (left, right): (Vec<_>, Vec<_>) = (0..32).partition(|i| i % 8 < 4);
+        assert!(
+            right.iter().all(|&i| pixels[i] == 0),
+            "fog outside its area"
+        );
+        // Random colours: a fogged pixel is black only by a 1 in 2^24 chance.
+        if left.iter().all(|&i| pixels[i] != 0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "fog never covered its area");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
