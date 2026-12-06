@@ -111,9 +111,20 @@ See [ADR 6](adr/0006-wired-lan-for-bulk-traffic.md).
 
 ## Games
 
-How games are written is open. Games should not have to be written in Rust, to keep the entry
-barrier low; Python, JavaScript and Lua are candidates. Still to define: how a game written in
-such a language connects to the engine.
+PG is to run at Chaos events, where people write their own games for it. Their code is not
+trusted, so it must not be able to bring the system down:
+
+- Games are written in Luau, a Lua dialect made for running untrusted scripts. A game runs in
+  a sandboxed **game host**, a process next to the captain, with limits on computing time,
+  memory and output; a game that breaks them ends alone
+  ([ADR 13](adr/0013-games-in-luau-in-a-sandboxed-game-host.md)).
+- A game is a world of sprites with state. The captain sets the pace: each tick the game gets
+  the time and the players' input and changes its sprites; the captain turns that into orders
+  for the crew.
+- A game is a public GitHub repository with a manifest. Anyone at the display can load one from
+  their phone; nothing is built, only the game's Luau runs
+  ([ADR 14](adr/0014-games-loaded-from-github-by-anyone.md)).
+- One game runs on a display at a time.
 
 Two [pioneer games](games/pioneers.md), a labyrinth and Pixel Pirates, sketch what games will ask of the
 engine and of the protocol between captain and sailors.
@@ -128,6 +139,10 @@ location of the display.
   posted next to the display.
 - From there players choose the display and the game. For multiplayer games, players have to find
   each other.
+- The game's author shapes the controller by describing it from a fixed set of controls; our web
+  app draws it, and no code of the author runs on the phones
+  ([ADR 15](adr/0015-declarative-controllers.md)). Controllers of the author's own making, in a
+  sandboxed frame, may come later.
 
 Late in development, once the concept works: inactive players get kicked after some time, and
 waiting players get their turn, so nobody can block a game.

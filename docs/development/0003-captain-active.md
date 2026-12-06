@@ -27,7 +27,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Protocol: the full set of messages, format decided in an ADR | done |
 | 3 | Common clock: sailors keep the captain's time | done |
 | 4 | Sailor follows the captain: velocities, animations, layers | done |
-| 5 | Game host: tick loop, game interface, development input | open |
+| 5 | Game host: Luau sandbox, tick loop, game interface, development input | open |
 | 6 | Pioneer game Pixel Pirates on drydock | open |
 | 7 | Several sailors: logging in and out, spreading the sprites | open |
 | 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
@@ -234,13 +234,23 @@ Done:
 
 Status: open
 
-Goal: the captain runs a game at a fixed tick rate and turns what it does
-into batches for the sailors.
+Goal: the captain runs a Luau game in a sandboxed game host at a fixed tick
+rate and turns what it does into batches for the sailors
+([ADR 13](../adr/0013-games-in-luau-in-a-sandboxed-game-host.md)).
 
-- A game interface: the game gets the display size and the players' input
-  each tick and answers with what changed (images, sprites, velocities).
-- Pioneer games are written in Rust against this interface; other languages
-  come later, through the same interface.
+- The game host: a process of its own, embedding Luau (crate asked for
+  first), with limits on computing time per tick, memory and output. A game
+  that breaks them, fails or hangs ends; the captain clears its sprites and
+  starts a new host.
+- The game interface: a world of sprites with state; each tick the game gets
+  the time, the display size and the players' input and changes sprites.
+  The captain turns the changes into orders. Specified with the host.
+- Games come from local directories in the manifest format of
+  [ADR 14](../adr/0014-games-loaded-from-github-by-anyone.md); loading them
+  from GitHub, and the controllers of
+  [ADR 15](../adr/0015-declarative-controllers.md), are a plan of their
+  own.
+- The pioneer games are written in Luau.
 - Development input until there are controllers: to be decided (see open
   questions).
 
@@ -314,15 +324,16 @@ Goal: numbers for what the design costs, recorded in this plan.
 - **Display size from the display** (`SIZE`), handed to the game; wakes in
   black.
 - **Controllers later**: smartphones in the browser are their own plan.
+- **One game at a time** on a display.
 
 ## Open questions
 
 - Protocol format and framing: for the ADR in part 2.
 - Development input: a small text port on the captain for scripted players
-  (also good for tests), a keyboard window, or both.
+  (also good for tests), a keyboard window, or both. Shaped like the
+  controls of ADR 15, so the games need not change when phones come.
 - How the sailor tells the captain what it can take, for spreading the
   sprites (part 7): pixels per second measured, or only counts.
-- Several games at once on one display, or one at a time.
 - Scaling and rotating: sprites draw their images transformed, which
   overturns plan 0002's "no scaling in the sailor". Which part brings it,
   how it appears in the protocol (with `PLACE`, or its own message), and
