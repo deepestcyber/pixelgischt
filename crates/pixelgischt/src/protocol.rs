@@ -1,0 +1,426 @@
+//! The protocol between captain and sailors, version [`VERSION`]: the
+//! messages, and how they travel as frames.
+//!
+//! Specified in `docs/protocol.md`; format and reasoning in ADR 9. Every
+//! message is a frame: a 4-byte little-endian length, then the message in
+//! postcard. The order of the variants and their fields is the wire format:
+//! new ones go at the end.
+
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::image::{Image, ImageError};
+
+/// The protocol version this library speaks.
+pub const VERSION: u32 = 1;
+
+/// The largest frame, in bytes: room for an image the size of a large
+/// display.
+pub const MAX_FRAME: usize = 64 << 20;
+
+/// How often a sailor sends [`Report::Ping`], at the least.
+pub const PING_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Silence after which the other side counts as gone.
+pub const SILENCE: Duration = Duration::from_secs(3);
+
+/// From sailor to captain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Report {
+    /// The first message.
+    Hello { version: u32, seed: u64 },
+    /// Asks for the time; `sent` is the sailor's own clock.
+    Ping { sent: u64 },
+}
+
+/// From captain to sailor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Order {
+    Welcome {
+        display: String,
+        width: u32,
+        height: u32,
+    },
+    Refused {
+        reason: String,
+    },
+    Pong {
+        sent: u64,
+        time: u64,
+    },
+    /// `frames` frames of `width` × `height`, each row by row, RGBA.
+    Image {
+        id: u32,
+        width: u32,
+        height: u32,
+        frames: u32,
+        pixels: Vec<u8>,
+    },
+    Forget {
+        id: u32,
+    },
+    Place {
+        sprite: u32,
+        image: u32,
+        frame: u32,
+        layer: u16,
+        x: i32,
+        y: i32,
+        vx: f32,
+        vy: f32,
+        t: u64,
+    },
+    Move {
+        sprite: u32,
+        x: i32,
+        y: i32,
+        vx: f32,
+        vy: f32,
+        t: u64,
+    },
+    Frame {
+        sprite: u32,
+        frame: u32,
+    },
+    Animate {
+        sprite: u32,
+        t: u64,
+        fps: f32,
+        end: End,
+    },
+    Expire {
+        sprite: u32,
+        t: u64,
+    },
+    Remove {
+        sprite: u32,
+    },
+    /// Ends batch `n`.
+    Tick {
+        n: u64,
+        t: u64,
+    },
+}
+
+/// What happens when an animation reaches its last frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum End {
+    /// The sprite goes.
+    Remove,
+    /// Starts over.
+    Loop,
+    /// Stays on the last frame.
+    Hold,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("connection: {0}")]
+    Io(#[from] io::Error),
+    #[error("the connection ended in the middle of a frame")]
+    Truncated,
+    #[error("a frame of {0} bytes is over the limit")]
+    TooLarge(usize),
+    #[error("a frame does not decode: {0}")]
+    Decode(postcard::Error),
+    #[error("a frame has {0} bytes left over after its message")]
+    LeftOver(usize),
+    #[error("a message does not encode: {0}")]
+    Encode(postcard::Error),
+    #[error("an image has frames of different sizes")]
+    FrameSizes,
+    #[error("an image's pixels do not fit its size: {0}")]
+    Image(#[from] ImageError),
+}
+
+/// Writes `message` as one frame.
+pub fn write_frame<M: Serialize>(out: &mut impl Write, message: &M) -> Result<(), ProtocolError> {
+    let bytes = postcard::to_stdvec(message).map_err(ProtocolError::Encode)?;
+    if bytes.len() > MAX_FRAME {
+        return Err(ProtocolError::TooLarge(bytes.len()));
+    }
+    let len = u32::try_from(bytes.len()).expect("MAX_FRAME fits u32");
+    out.write_all(&len.to_le_bytes())?;
+    out.write_all(&bytes)?;
+    Ok(())
+}
+
+/// Reads one frame. `None` when the connection ended between frames.
+pub fn read_frame<M: DeserializeOwned>(input: &mut impl Read) -> Result<Option<M>, ProtocolError> {
+    let mut header = [0; 4];
+    let mut filled = 0;
+    while filled < header.len() {
+        match input.read(&mut header[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => return Err(ProtocolError::Truncated),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let len = u32::from_le_bytes(header) as usize;
+    if len > MAX_FRAME {
+        return Err(ProtocolError::TooLarge(len));
+    }
+    let mut bytes = vec![0; len];
+    input.read_exact(&mut bytes).map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof => ProtocolError::Truncated,
+        _ => ProtocolError::Io(e),
+    })?;
+    let (message, rest) = postcard::take_from_bytes(&bytes).map_err(ProtocolError::Decode)?;
+    if !rest.is_empty() {
+        return Err(ProtocolError::LeftOver(rest.len()));
+    }
+    Ok(Some(message))
+}
+
+impl Order {
+    /// An [`Order::Image`] carrying `frames`, which must all be the same
+    /// size.
+    ///
+    /// # Panics
+    ///
+    /// If `frames` is empty.
+    pub fn image(id: u32, frames: &[Image]) -> Result<Order, ProtocolError> {
+        let first = frames.first().expect("an image has at least one frame");
+        let (width, height) = (first.width(), first.height());
+        if frames
+            .iter()
+            .any(|f| f.width() != width || f.height() != height)
+        {
+            return Err(ProtocolError::FrameSizes);
+        }
+        Ok(Order::Image {
+            id,
+            width,
+            height,
+            frames: u32::try_from(frames.len()).map_err(|_| ProtocolError::FrameSizes)?,
+            pixels: frames.iter().flat_map(Image::to_rgba).collect(),
+        })
+    }
+}
+
+/// The frames an [`Order::Image`] carries.
+pub fn frames(
+    width: u32,
+    height: u32,
+    frames: u32,
+    pixels: &[u8],
+) -> Result<Vec<Image>, ProtocolError> {
+    if width == 0 || height == 0 || frames == 0 {
+        return Err(ImageError::Empty.into());
+    }
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|area| area.checked_mul(4));
+    let expected = size.and_then(|size| size.checked_mul(frames as usize));
+    let (Some(size), Some(expected)) = (size, expected) else {
+        return Err(ProtocolError::TooLarge(usize::MAX));
+    };
+    if pixels.len() != expected {
+        return Err(ImageError::Length {
+            expected,
+            actual: pixels.len(),
+        }
+        .into());
+    }
+    pixels
+        .chunks(size)
+        .map(|rgba| Image::from_rgba(width, height, rgba).map_err(ProtocolError::from))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::test_pattern;
+
+    fn round_trip<M: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(message: M) {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &message).unwrap();
+        let len = u32::from_le_bytes(wire[..4].try_into().unwrap()) as usize;
+        assert_eq!(len, wire.len() - 4);
+        let mut input = &wire[..];
+        assert_eq!(read_frame::<M>(&mut input).unwrap(), Some(message));
+        assert!(input.is_empty());
+    }
+
+    fn every_order() -> Vec<Order> {
+        vec![
+            Order::Welcome {
+                display: "wall.example:1337".into(),
+                width: 1920,
+                height: 1080,
+            },
+            Order::Refused {
+                reason: "version 2 is not spoken".into(),
+            },
+            Order::Pong {
+                sent: 17,
+                time: u64::MAX,
+            },
+            Order::image(7, &[test_pattern(3, 2), test_pattern(3, 2)]).unwrap(),
+            Order::Forget { id: 7 },
+            Order::Place {
+                sprite: 1,
+                image: 7,
+                frame: 1,
+                layer: 3,
+                x: -20,
+                y: 1079,
+                vx: -12.5,
+                vy: 0.25,
+                t: 1_000_000,
+            },
+            Order::Move {
+                sprite: 1,
+                x: 5,
+                y: 6,
+                vx: 0.0,
+                vy: 100.0,
+                t: 2,
+            },
+            Order::Frame {
+                sprite: 1,
+                frame: 0,
+            },
+            Order::Animate {
+                sprite: 1,
+                t: 3,
+                fps: 12.0,
+                end: End::Loop,
+            },
+            Order::Expire { sprite: 1, t: 4 },
+            Order::Remove { sprite: 1 },
+            Order::Tick { n: 9, t: 5 },
+        ]
+    }
+
+    #[test]
+    fn every_message_survives_a_round_trip() {
+        for order in every_order() {
+            round_trip(order);
+        }
+        for end in [End::Remove, End::Loop, End::Hold] {
+            round_trip(end);
+        }
+        round_trip(Report::Hello {
+            version: VERSION,
+            seed: u64::MAX,
+        });
+        round_trip(Report::Ping { sent: 0 });
+    }
+
+    #[test]
+    fn small_messages_stay_small() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Order::Remove { sprite: 100 }).unwrap();
+        assert_eq!(wire.len(), 4 + 2);
+        wire.clear();
+        write_frame(&mut wire, &Report::Ping { sent: 1 << 40 }).unwrap();
+        assert!(wire.len() <= 4 + 1 + 10);
+    }
+
+    #[test]
+    fn frames_follow_each_other() {
+        let mut wire = Vec::new();
+        for order in every_order() {
+            write_frame(&mut wire, &order).unwrap();
+        }
+        let mut input = &wire[..];
+        let mut read = Vec::new();
+        while let Some(order) = read_frame::<Order>(&mut input).unwrap() {
+            read.push(order);
+        }
+        assert_eq!(read, every_order());
+    }
+
+    #[test]
+    fn a_connection_lost_mid_frame() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Order::Tick { n: 1, t: 2 }).unwrap();
+        // Cut in the header and in the body.
+        for cut in [1, 3, 5, wire.len() - 1] {
+            let mut input = &wire[..cut];
+            assert!(
+                matches!(
+                    read_frame::<Order>(&mut input),
+                    Err(ProtocolError::Truncated)
+                ),
+                "cut at {cut}"
+            );
+        }
+        // Nothing at all is a clean end.
+        assert!(read_frame::<Order>(&mut &[][..]).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_oversized_frame_is_refused_before_reading_it() {
+        let header = u32::try_from(MAX_FRAME + 1).unwrap().to_le_bytes();
+        assert!(matches!(
+            read_frame::<Order>(&mut &header[..]),
+            Err(ProtocolError::TooLarge(len)) if len == MAX_FRAME + 1
+        ));
+    }
+
+    #[test]
+    fn malformed_frames() {
+        let frame = |body: &[u8]| {
+            let mut wire = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+            wire.extend_from_slice(body);
+            read_frame::<Order>(&mut &wire[..])
+        };
+        // An unknown variant.
+        assert!(matches!(frame(&[200]), Err(ProtocolError::Decode(_))));
+        // A message cut short within its frame: a `Tick` without fields.
+        assert!(matches!(frame(&[11]), Err(ProtocolError::Decode(_))));
+        // A whole message, and something after it.
+        let mut body = postcard::to_stdvec(&Order::Remove { sprite: 1 }).unwrap();
+        body.push(0);
+        assert!(matches!(frame(&body), Err(ProtocolError::LeftOver(1))));
+        // An empty frame.
+        assert!(matches!(frame(&[]), Err(ProtocolError::Decode(_))));
+    }
+
+    #[test]
+    fn images_carry_their_frames() {
+        let a = test_pattern(4, 3);
+        let b = Image::new(4, 3, vec![None; 12]).unwrap();
+        let Order::Image {
+            width,
+            height,
+            frames: count,
+            pixels,
+            ..
+        } = Order::image(1, &[a.clone(), b.clone()]).unwrap()
+        else {
+            panic!("not an image");
+        };
+        assert_eq!((width, height, count, pixels.len()), (4, 3, 2, 96));
+        assert_eq!(frames(width, height, count, &pixels).unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn images_that_do_not_fit() {
+        let small = test_pattern(2, 2);
+        assert!(matches!(
+            Order::image(1, &[test_pattern(4, 3), small]),
+            Err(ProtocolError::FrameSizes)
+        ));
+        for (width, height, count, len) in [
+            (2, 2, 1, 15),
+            (2, 2, 2, 16),
+            (2, 2, 0, 0),
+            (0, 2, 1, 0),
+            (u32::MAX, u32::MAX, u32::MAX, 4),
+        ] {
+            assert!(
+                frames(width, height, count, &vec![0; len]).is_err(),
+                "{width}x{height}, {count} frames, {len} bytes"
+            );
+        }
+    }
+}

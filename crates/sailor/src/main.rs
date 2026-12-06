@@ -1,17 +1,19 @@
-use std::io::BufReader;
-use std::net::TcpStream;
+use std::io::{BufReader, BufWriter};
+use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use anyhow::Context;
 use clap::Parser;
+use pixelgischt::protocol::SILENCE;
 use pixelgischt::{Color, display};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{self, Station};
+use sailor::captain::{self, Orders, Station};
 use sailor::config::Config;
 use sailor::fleet::Fleet;
 use sailor::load;
@@ -41,7 +43,7 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 
     // The first connection asks for the size and then streams too.
     let (first, size) = connect_and_query(&display);
-    let (painter, seed) = painter(config, size);
+    let (painter, seed) = painter(config, size, config.seed.unwrap_or_else(rand::random));
     // Wakes in black, until the captain delivers a background.
     let battery = Battery::new(sprites, painter, Color::BLACK);
     let broadsides = battery.broadsides();
@@ -73,32 +75,109 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
     join(handles)
 }
 
-/// Logs in to the captain and draws what it orders, until it closes the
-/// connection.
+/// Logs in to the captain and draws what it orders. When the captain goes,
+/// takes its sprites off the display and logs in again.
 fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
-    let (mut reader, station) = log_in(captain);
-    let Station { display, size } = station;
-    let (painter, seed) = painter(config, size);
-    let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
-    println!(
-        "sailor: following captain {captain}; display {display} is {}x{}; \
-         {} connection(s), seed {seed}",
-        size.0, size.1, config.connections
-    );
-    let fleet = Arc::new(Fleet::new(Vec::new()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let handles = connections(config, &display, &fleet, &stop, None)?;
-    let obeyed = captain::obey(&mut reader, &mut battery, &fleet);
-    stop.store(true, Ordering::Relaxed);
-    join(handles)?;
-    obeyed.context("following the captain")?;
-    println!("sailor: the captain closed the connection");
-    Ok(())
+    let seed = config.seed.unwrap_or_else(rand::random);
+    let mut crew: Option<Crew> = None;
+    loop {
+        let clock = Instant::now();
+        let (stream, station) = log_in(captain, seed);
+        // The connections to the display stay while it stays the same, so
+        // they can still clear what an earlier captain had drawn.
+        if crew.as_ref().is_none_or(|crew| crew.station != station) {
+            if let Some(old) = crew.take() {
+                old.disband()?;
+            }
+            crew = Some(Crew::muster(config, station, seed)?);
+        }
+        let crew = crew.as_mut().expect("mustered above");
+        println!(
+            "sailor: following captain {captain}; display {} is {}x{}; \
+             {} connection(s), seed {seed}",
+            crew.station.display, crew.station.size.0, crew.station.size.1, config.connections
+        );
+        match crew.serve(&stream, clock) {
+            Ok(()) => println!("sailor: the captain closed the connection"),
+            Err(e) => eprintln!("sailor: {e:#}"),
+        }
+        crew.orders.abandon(&mut crew.battery);
+        crew.battery.publish(&crew.fleet);
+        thread::sleep(MIN_BACKOFF);
+    }
 }
 
-/// The painter for a display of `size`, and the seed of its random order.
-fn painter(config: &Config, size: (u32, u32)) -> (Painter, u64) {
-    let seed = config.seed.unwrap_or_else(rand::random);
+/// The sailor's side of a display: battery, fleet and the connections that
+/// fire it, kept from one captain to the next.
+struct Crew {
+    station: Station,
+    battery: Battery,
+    fleet: Arc<Fleet>,
+    orders: Orders,
+    stop: Arc<AtomicBool>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl Crew {
+    /// Starts the connections to the display at `station`, with nothing to
+    /// draw yet.
+    fn muster(config: &Config, station: Station, seed: u64) -> anyhow::Result<Crew> {
+        let (painter, _) = painter(config, station.size, seed);
+        let battery = Battery::new(Vec::new(), painter, Color::BLACK);
+        let fleet = Arc::new(Fleet::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let handles = connections(config, &station.display, &fleet, &stop, None)?;
+        Ok(Crew {
+            station,
+            battery,
+            fleet,
+            orders: Orders::default(),
+            stop,
+            handles,
+        })
+    }
+
+    /// One stay with the captain on `stream`: pings it and carries out its
+    /// orders until it closes the connection or falls silent.
+    fn serve(&mut self, stream: &TcpStream, clock: Instant) -> anyhow::Result<()> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut out = BufWriter::new(stream.try_clone().context("cloning the connection")?);
+        let pinging = Arc::clone(&stop);
+        let pinger = thread::Builder::new()
+            .name("ping".into())
+            .spawn(move || {
+                if let Err(e) = captain::ping(&mut out, clock, &pinging) {
+                    eprintln!("sailor: pinging the captain: {e}");
+                }
+            })
+            .context("starting the ping thread")?;
+        stream
+            .set_read_timeout(Some(SILENCE))
+            .context("setting a read timeout")?;
+        let obeyed = captain::obey(
+            &mut BufReader::new(stream),
+            &mut self.orders,
+            &mut self.battery,
+            &self.fleet,
+            SILENCE,
+        );
+        stop.store(true, Ordering::Relaxed);
+        // Ends the ping thread's writes too.
+        let _ = stream.shutdown(Shutdown::Both);
+        join(vec![pinger])?;
+        obeyed.context("following the captain")
+    }
+
+    /// Stops the connections to the display.
+    fn disband(self) -> anyhow::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        join(self.handles)
+    }
+}
+
+/// The painter for a display of `size`, with `seed` for its random order or
+/// one of its own, and that seed.
+fn painter(config: &Config, size: (u32, u32), seed: u64) -> (Painter, u64) {
     // Without points of interest, every pixel once.
     let peak = if config.pois.is_empty() {
         1
@@ -156,14 +235,12 @@ fn connect_and_query(addr: &str) -> (TcpStream, (u32, u32)) {
 }
 
 /// Connects to the captain and logs in, retrying until it works.
-/// The reader is kept: it may hold the orders that came after the login.
-fn log_in(addr: &str) -> (BufReader<TcpStream>, Station) {
+fn log_in(addr: &str, seed: u64) -> (TcpStream, Station) {
     retry(addr, "logging in", |addr| {
         let stream = TcpStream::connect(addr)?;
-        let mut writer = stream.try_clone()?;
-        let mut reader = BufReader::new(stream);
-        let station = captain::login(&mut reader, &mut writer)?;
-        Ok((reader, station))
+        stream.set_read_timeout(Some(SILENCE))?;
+        let station = captain::login(&mut &stream, &mut &stream, seed)?;
+        Ok((stream, station))
     })
 }
 

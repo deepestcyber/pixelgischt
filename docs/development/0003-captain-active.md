@@ -93,6 +93,38 @@ sprites per tick.
 - Both ends tested against each other: every message, malformed input, a
   connection lost mid-message.
 
+Done so far:
+
+- [ADR 9](../adr/0009-binary-protocol-with-postcard.md): binary, serde with
+  postcard, length-prefixed frames. Messages in
+  [protocol.md](../protocol.md), version 1, in `pixelgischt::protocol`:
+  `Report` (sailor to captain), `Order` (captain to sailor), `End`,
+  `read_frame`, `write_frame`, and image frames to and from bytes. The
+  tracer's line protocol is gone.
+- Liveness: the sailor pings every second; either side counts the other
+  gone after 3 seconds of silence. The sailor then logs in again.
+- When the sailor loses the captain, it takes the captain's sprites off
+  the display and forgets its images; the wake goes out before it logs in
+  again. Its connections to the display stay while the next captain names
+  the same display and size, and the next captain's sprites take the free
+  battery slots. Seen on drydock: the display is clear while no captain
+  runs, and a restarted captain's sprite is the only one.
+- The sailor takes every order in. Placing, moving, changing frames,
+  removing and ticks work; trajectories, layers, animations and expiry
+  are checked for a known sprite but carried out only in part 4. Slots of
+  removed sprites are reused.
+- The tracer speaks version 1: refuses other versions, answers pings,
+  notices a silent sailor.
+- Tested: every message both ways, frames in a row, cut in header and
+  body, over the size limit, unknown variants, left-over bytes, images that
+  do not fit, unknown images, frames and sprites, a captain without pongs,
+  a silent sailor, abandoning a captain's sprites; end to end on drydock as
+  before.
+
+Left:
+
+- `spyglass`, the tool to watch a connection.
+
 ## 3. Common clock
 
 Status: open

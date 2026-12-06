@@ -17,10 +17,11 @@ use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::Stats;
 use pixelgischt::Color;
+use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{login, obey};
+use sailor::captain::{Orders, login, obey, ping};
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim};
 
@@ -53,6 +54,8 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
         size: SIZE,
         speed: 10,
         tick: Duration::from_millis(5),
+        clock: Instant::now(),
+        silence: SILENCE,
     };
     let image = tracer.image();
     let start = tracer.position(&image, Duration::ZERO);
@@ -65,9 +68,7 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
 
     // The sailor logs in and follows.
     let stream = TcpStream::connect(captain_addr).unwrap();
-    let mut writer = stream.try_clone().unwrap();
-    let mut reader = BufReader::new(stream);
-    let station = login(&mut reader, &mut writer).unwrap();
+    let station = login(&mut &stream, &mut &stream, 1).unwrap();
     assert_eq!(station.display, display);
     assert_eq!(station.size, SIZE);
     let painter = Painter {
@@ -84,9 +85,22 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
         let aim = Aim::new(&fleet, 0, 1);
         thread::spawn(move || output::run_connection(&display, 0, &fleet, aim, None, &stop))
     };
+    let pinging = {
+        let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop_sailor));
+        thread::spawn(move || ping(&mut out, Instant::now(), &stop))
+    };
     let obeying = {
         let fleet = Arc::clone(&fleet);
-        thread::spawn(move || obey(&mut reader, &mut battery, &fleet))
+        let mut input = BufReader::new(stream);
+        thread::spawn(move || {
+            obey(
+                &mut input,
+                &mut Orders::default(),
+                &mut battery,
+                &fleet,
+                SILENCE,
+            )
+        })
     };
 
     // The sprite's top-left pixel shows where it starts, for the 100 ms it
@@ -103,6 +117,8 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
     obeying.join().unwrap().unwrap();
     stop_sailor.store(true, Ordering::Relaxed);
     connection.join().unwrap();
+    // The captain is gone; the ping thread ends at stop or at a failed write.
+    let _ = pinging.join().unwrap();
 
     // Only whole, valid lines reached the display.
     let deadline = Instant::now() + Duration::from_secs(10);

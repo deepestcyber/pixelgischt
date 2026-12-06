@@ -2,11 +2,12 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::Parser;
 use pixelgischt::display;
+use pixelgischt::protocol::SILENCE;
 
 use captain::config::Config;
 use captain::tracer::{TICK, Tracer};
@@ -28,6 +29,8 @@ fn main() -> anyhow::Result<()> {
         size,
         speed: config.speed,
         tick: TICK,
+        clock: Instant::now(),
+        silence: SILENCE,
     });
     // Nothing stops the captain yet but ending the process.
     let stop = Arc::new(AtomicBool::new(false));

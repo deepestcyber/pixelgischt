@@ -14,7 +14,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 # decorations (no title bar, no border). X11 runs there through XWayland.
 minifb = { version = "0.29.0", default-features = false, features = ["x11"] }
 png = "0.18.1"
+# Protocol between captain and sailors (ADR 9). postcard stays on the stable
+# 1.x line while 2.0 is a release candidate.
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rand = "0.10.4"
+serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 
 [workspace.lints.rust]

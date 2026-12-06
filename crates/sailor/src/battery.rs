@@ -180,6 +180,28 @@ impl Battery {
         true
     }
 
+    /// Makes sprite `index` show `image` at `x`, `y` and re-renders it,
+    /// whether it was there or removed. What the old image covered and the
+    /// new one does not joins the wake.
+    ///
+    /// # Panics
+    ///
+    /// If there is no sprite `index`.
+    pub fn show(&mut self, index: usize, image: Image, x: i32, y: i32) {
+        // All of the old image leaves; what the new one covers again is
+        // sorted out when publishing.
+        let old = self.at[index].take();
+        self.leave(index, old);
+        self.images[index] = image;
+        self.at[index] = Some((x, y));
+        let mut next = self.spare(index);
+        let broadside = Arc::get_mut(&mut next).expect("a spare has no other owner");
+        let started = Instant::now();
+        self.painter.sprite(broadside, &self.images[index], x, y);
+        self.times.add(started.elapsed());
+        self.put(index, next);
+    }
+
     /// Takes sprite `index` off the display: all of it joins the wake.
     /// Returns whether it was there. [`place`](Battery::place) brings it
     /// back.
@@ -337,7 +359,7 @@ pub(crate) mod tests {
     }
 
     /// Publishes and returns the salvo's pixels, each once and black, sorted.
-    fn salvo(battery: &mut Battery, fleet: &Fleet) -> Vec<(u32, u32)> {
+    pub(crate) fn salvo(battery: &mut Battery, fleet: &Fleet) -> Vec<(u32, u32)> {
         let since = fleet.generation();
         battery.publish(fleet);
         let (_, _, salvos) = fleet.load_since(since);
@@ -394,6 +416,24 @@ pub(crate) mod tests {
         // Moves and leaves its wake like the others.
         assert!(battery.place(2, 11, 2));
         assert_eq!(salvo(&mut battery, &fleet), [(10, 2)]);
+        assert_eq!(battery.take_times().count, 2);
+    }
+
+    #[test]
+    fn showing_another_image_clears_what_it_no_longer_covers() {
+        let mut battery = battery();
+        let fleet = Fleet::new(battery.broadsides());
+        // The 2x2 sprite at 0,0 becomes a 1x2 one, one to the right.
+        battery.show(0, solid(1, 2), 1, 0);
+        assert_eq!(battery.sprite(0).0.width(), 1);
+        assert_eq!(salvo(&mut battery, &fleet), [(0, 0), (0, 1)]);
+        assert_eq!(columns(&fleet.load().1[0]), [1]);
+        // A removed sprite shown again leaves nothing.
+        battery.remove(0);
+        salvo(&mut battery, &fleet);
+        battery.show(0, solid(2, 2), 5, 0);
+        assert_eq!(salvo(&mut battery, &fleet), []);
+        assert_eq!(battery.sprite(0).1, Some((5, 0)));
         assert_eq!(battery.take_times().count, 2);
     }
 

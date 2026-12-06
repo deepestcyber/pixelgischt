@@ -2,16 +2,18 @@
 //! one test image and one sprite showing it, which then moves back and forth
 //! across the display.
 //!
-//! The orders are the tracer's protocol, [`pixelgischt::orders`].
+//! It speaks the protocol of [`pixelgischt::protocol`]: answers pings, and
+//! notices a sailor that falls silent.
 
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{self, BufReader, BufWriter, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::Image;
-use pixelgischt::orders::{self, HELLO, Order};
+use pixelgischt::protocol::{Order, ProtocolError, Report, VERSION, read_frame, write_frame};
+use pixelgischt::{Image, test_pattern};
 
 /// How often the test sprite moves.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -25,9 +27,21 @@ const SPRITE_ID: u32 = 1;
 #[derive(Debug, thiserror::Error)]
 pub enum TracerError {
     #[error("talking to the sailor: {0}")]
-    Io(#[from] io::Error),
-    #[error("the sailor did not say hello")]
+    Protocol(#[from] ProtocolError),
+    #[error("the sailor did not start with Hello")]
     NoHello,
+    #[error("the sailor speaks protocol version {0}")]
+    Version(u32),
+    #[error("the sailor said Hello again")]
+    HelloAgain,
+    #[error("the sailor fell silent")]
+    Silent,
+}
+
+impl From<io::Error> for TracerError {
+    fn from(e: io::Error) -> TracerError {
+        TracerError::Protocol(e.into())
+    }
 }
 
 /// What every sailor is told.
@@ -38,13 +52,18 @@ pub struct Tracer {
     /// Pixels per second.
     pub speed: u32,
     pub tick: Duration,
+    /// The captain's clock starts here.
+    pub clock: Instant,
+    /// How long a sailor may be silent:
+    /// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests.
+    pub silence: Duration,
 }
 
 impl Tracer {
     /// The test image for this display.
     pub fn image(&self) -> Image {
         let edge = |side: u32| SPRITE_SIZE.min(side / 4).max(1);
-        orders::test_pattern(edge(self.size.0), edge(self.size.1))
+        test_pattern(edge(self.size.0), edge(self.size.1))
     }
 
     /// Where the sprite is after `elapsed`: moving right from the left edge,
@@ -66,47 +85,144 @@ impl Tracer {
         (i32::try_from(x).expect("display width fits i32"), y)
     }
 
-    /// Serves one sailor until `stop` is set or the sailor goes.
+    /// Serves one sailor until `stop` is set, the sailor closes the
+    /// connection, or it falls silent.
     pub fn command(&self, stream: TcpStream, stop: &AtomicBool) -> Result<(), TracerError> {
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        if line.trim_end() != HELLO {
-            return Err(TracerError::NoHello);
+        stream.set_read_timeout(Some(self.silence))?;
+        let mut input = BufReader::new(stream.try_clone()?);
+        let out = Mutex::new(BufWriter::new(stream.try_clone()?));
+        match read_frame::<Report>(&mut input).map_err(silence)? {
+            Some(Report::Hello { version, .. }) if version == VERSION => {}
+            Some(Report::Hello { version, .. }) => {
+                let reason = format!("protocol version {VERSION} only");
+                let mut out = lock(&out);
+                write_frame(&mut *out, &Order::Refused { reason })?;
+                out.flush()?;
+                return Err(TracerError::Version(version));
+            }
+            _ => return Err(TracerError::NoHello),
         }
-        let mut out = io::BufWriter::new(stream);
         let image = self.image();
-        send(
-            &mut out,
-            &Order::Display {
-                address: self.display.clone(),
-                width: self.size.0,
-                height: self.size.1,
-            },
-        )?;
-        send(
-            &mut out,
-            &Order::Image {
-                id: IMAGE_ID,
-                image: image.clone(),
-            },
-        )?;
+        {
+            let mut out = lock(&out);
+            write_frame(
+                &mut *out,
+                &Order::Welcome {
+                    display: self.display.clone(),
+                    width: self.size.0,
+                    height: self.size.1,
+                },
+            )?;
+            write_frame(
+                &mut *out,
+                &Order::image(IMAGE_ID, std::slice::from_ref(&image))?,
+            )?;
+            let (x, y) = self.position(&image, Duration::ZERO);
+            write_frame(
+                &mut *out,
+                &Order::Place {
+                    sprite: SPRITE_ID,
+                    image: IMAGE_ID,
+                    frame: 0,
+                    layer: 0,
+                    x,
+                    y,
+                    vx: 0.0,
+                    vy: 0.0,
+                    t: self.now(),
+                },
+            )?;
+            write_frame(
+                &mut *out,
+                &Order::Tick {
+                    n: 0,
+                    t: self.now(),
+                },
+            )?;
+            out.flush()?;
+        }
+        let gone = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let listener = scope.spawn(|| {
+                let heard = self.listen(&mut input, &out);
+                gone.store(true, Ordering::Relaxed);
+                heard
+            });
+            let sailed = self.sail(&image, &out, stop, &gone);
+            // Ends the listener's read, should the sailor still be there.
+            let _ = stream.shutdown(Shutdown::Both);
+            let heard = listener.join().expect("the listener does not panic");
+            sailed?;
+            match heard {
+                // Shut down from this side, the read fails: no news.
+                Err(_) if stop.load(Ordering::Relaxed) => Ok(()),
+                heard => heard,
+            }
+        })
+    }
+
+    /// Microseconds on the captain's clock.
+    fn now(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    /// Answers the sailor's pings until it closes the connection or falls
+    /// silent.
+    fn listen(
+        &self,
+        input: &mut impl io::Read,
+        out: &Mutex<impl Write>,
+    ) -> Result<(), TracerError> {
+        loop {
+            match read_frame::<Report>(input).map_err(silence)? {
+                None => return Ok(()),
+                Some(Report::Ping { sent }) => {
+                    let mut out = lock(out);
+                    write_frame(
+                        &mut *out,
+                        &Order::Pong {
+                            sent,
+                            time: self.now(),
+                        },
+                    )?;
+                    out.flush()?;
+                }
+                Some(Report::Hello { .. }) => return Err(TracerError::HelloAgain),
+            }
+        }
+    }
+
+    /// Moves the sprite back and forth, one batch per move, until `stop` is
+    /// set or the sailor is `gone`.
+    fn sail(
+        &self,
+        image: &Image,
+        out: &Mutex<impl Write>,
+        stop: &AtomicBool,
+        gone: &AtomicBool,
+    ) -> Result<(), TracerError> {
         let start = Instant::now();
-        let mut at = None;
-        while !stop.load(Ordering::Relaxed) {
-            let next = self.position(&image, start.elapsed());
-            if at != Some(next) {
-                at = Some(next);
-                send(
-                    &mut out,
-                    &Order::Place {
+        let mut at = self.position(image, Duration::ZERO);
+        let mut n = 0;
+        while !stop.load(Ordering::Relaxed) && !gone.load(Ordering::Relaxed) {
+            let next = self.position(image, start.elapsed());
+            if next != at {
+                at = next;
+                n += 1;
+                let t = self.now();
+                let mut out = lock(out);
+                write_frame(
+                    &mut *out,
+                    &Order::Move {
                         sprite: SPRITE_ID,
-                        image: IMAGE_ID,
-                        x: next.0,
-                        y: next.1,
+                        x: at.0,
+                        y: at.1,
+                        vx: 0.0,
+                        vy: 0.0,
+                        t,
                     },
                 )?;
-                send(&mut out, &Order::Publish)?;
+                write_frame(&mut *out, &Order::Tick { n, t })?;
                 out.flush()?;
             }
             thread::sleep(self.tick);
@@ -115,14 +231,31 @@ impl Tracer {
     }
 }
 
-fn send(out: &mut impl Write, order: &Order) -> io::Result<()> {
-    out.write_all(order.to_line().as_bytes())?;
-    out.write_all(b"\n")
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A writer stays usable after a panic elsewhere.
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A read that timed out means the sailor fell silent.
+fn silence(e: ProtocolError) -> TracerError {
+    match e {
+        ProtocolError::Io(io)
+            if matches!(
+                io.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            TracerError::Silent
+        }
+        e => TracerError::Protocol(e),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::sync::Arc;
 
     fn tracer(width: u32, height: u32, speed: u32) -> Tracer {
         Tracer {
@@ -130,7 +263,138 @@ mod tests {
             size: (width, height),
             speed,
             tick: Duration::from_millis(1),
+            clock: Instant::now(),
+            silence: Duration::from_millis(200),
         }
+    }
+
+    /// Runs `tracer` for one sailor on a local connection; returns the
+    /// sailor's end of it and the tracer's thread.
+    fn serve(
+        tracer: Tracer,
+        stop: Arc<AtomicBool>,
+    ) -> (TcpStream, thread::JoinHandle<Result<(), TracerError>>) {
+        let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = harbour.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = harbour.accept().unwrap();
+            tracer.command(stream, &stop)
+        });
+        let sailor = TcpStream::connect(addr).unwrap();
+        sailor
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (sailor, handle)
+    }
+
+    fn hello(sailor: &mut TcpStream, version: u32) {
+        write_frame(sailor, &Report::Hello { version, seed: 1 }).unwrap();
+    }
+
+    fn next(sailor: &mut TcpStream) -> Order {
+        read_frame(sailor).unwrap().unwrap()
+    }
+
+    #[test]
+    fn welcomes_a_sailor_and_moves_its_sprite() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = serve(tracer(100, 40, 1000), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Welcome {
+                width: 100,
+                height: 40,
+                ..
+            }
+        ));
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Image {
+                id: IMAGE_ID,
+                frames: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Place {
+                sprite: SPRITE_ID,
+                image: IMAGE_ID,
+                x: 0,
+                y: 15,
+                ..
+            }
+        ));
+        assert!(matches!(next(&mut sailor), Order::Tick { n: 0, .. }));
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Move {
+                sprite: SPRITE_ID,
+                ..
+            }
+        ));
+        assert!(matches!(next(&mut sailor), Order::Tick { n: 1, .. }));
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn answers_pings() {
+        let stop = Arc::new(AtomicBool::new(false));
+        // Standing still: nothing but answers after the start.
+        let (mut sailor, handle) = serve(tracer(100, 40, 0), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        for _ in 0..4 {
+            next(&mut sailor);
+        }
+        write_frame(&mut sailor, &Report::Ping { sent: 77 }).unwrap();
+        assert!(matches!(next(&mut sailor), Order::Pong { sent: 77, .. }));
+        // The sailor closes: the tracer is done, without error.
+        drop(sailor);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn refuses_other_versions() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = serve(tracer(100, 40, 0), stop);
+        hello(&mut sailor, VERSION + 1);
+        assert!(matches!(next(&mut sailor), Order::Refused { .. }));
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(TracerError::Version(v)) if v == VERSION + 1
+        ));
+    }
+
+    #[test]
+    fn notices_a_silent_sailor() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = serve(tracer(100, 40, 0), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        // No pings: after 200 ms the sailor counts as gone.
+        assert!(matches!(handle.join().unwrap(), Err(TracerError::Silent)));
+        // Without a word at all, too.
+        let (_sailor, handle) = serve(tracer(100, 40, 0), stop);
+        assert!(matches!(handle.join().unwrap(), Err(TracerError::Silent)));
+    }
+
+    #[test]
+    fn a_second_hello_or_garbage_ends_the_connection() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = serve(tracer(100, 40, 0), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(TracerError::HelloAgain)
+        ));
+        let (mut sailor, handle) = serve(tracer(100, 40, 0), stop);
+        sailor.write_all(&[1, 0, 0, 0, 9]).unwrap();
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(TracerError::NoHello) | Err(TracerError::Protocol(_))
+        ));
     }
 
     #[test]

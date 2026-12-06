@@ -96,6 +96,41 @@ impl Image {
     pub fn drawn_count(&self) -> usize {
         self.pixels.iter().filter(|p| p.is_some()).count()
     }
+
+    /// The pixels as 8-bit RGBA bytes, row by row: drawn pixels opaque,
+    /// transparent ones all zero. [`from_rgba`](Image::from_rgba) reads
+    /// them back.
+    pub fn to_rgba(&self) -> Vec<u8> {
+        self.pixels
+            .iter()
+            .flat_map(|p| match p {
+                Some(color) => {
+                    let (r, g, b) = color.to_rgb();
+                    [r, g, b, 255]
+                }
+                None => [0; 4],
+            })
+            .collect()
+    }
+}
+
+/// An image of colour gradients, without holes, for tests and the captain's
+/// tracer.
+///
+/// # Panics
+///
+/// If `width` or `height` is 0.
+pub fn test_pattern(width: u32, height: u32) -> Image {
+    let pixels = (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let r = (x * 255 / width) as u8;
+                let g = (y * 255 / height) as u8;
+                Some(Color::from_rgb(r, g, 0x80))
+            })
+        })
+        .collect();
+    Image::new(width, height, pixels).expect("width and height of at least 1")
 }
 
 fn area(width: u32, height: u32) -> Result<usize, ImageError> {
@@ -182,7 +217,22 @@ mod tests {
     }
 
     #[test]
-    fn fully_transparent_sprite_draws_nothing() {
+    fn rgba_survives_a_round_trip() {
+        let image = Image::new(2, 1, vec![None, Some(Color::from_u32(0x123456))]).unwrap();
+        let rgba = image.to_rgba();
+        assert_eq!(rgba, [0, 0, 0, 0, 0x12, 0x34, 0x56, 255]);
+        assert_eq!(Image::from_rgba(2, 1, &rgba), Ok(image));
+    }
+
+    #[test]
+    fn the_test_pattern_has_no_holes() {
+        let image = test_pattern(16, 8);
+        assert_eq!(image.drawn_count(), 16 * 8);
+        assert_ne!(image.get(0, 0), image.get(15, 7));
+    }
+
+    #[test]
+    fn fully_transparent_image_draws_nothing() {
         let image = Image::new(4, 4, vec![None; 16]).unwrap();
         assert_eq!(image.drawn().count(), 0);
         assert_eq!(image.drawn_count(), 0);

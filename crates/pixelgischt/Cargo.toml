@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+postcard.workspace = true
 rand.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]
