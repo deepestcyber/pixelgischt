@@ -139,17 +139,28 @@ pub enum ProtocolError {
 /// Writes `message` as one frame.
 pub fn write_frame<M: Serialize>(out: &mut impl Write, message: &M) -> Result<(), ProtocolError> {
     let bytes = postcard::to_stdvec(message).map_err(ProtocolError::Encode)?;
+    write_raw(out, &bytes)
+}
+
+/// Writes `bytes`, an encoded message, as one frame.
+pub fn write_raw(out: &mut impl Write, bytes: &[u8]) -> Result<(), ProtocolError> {
     if bytes.len() > MAX_FRAME {
         return Err(ProtocolError::TooLarge(bytes.len()));
     }
     let len = u32::try_from(bytes.len()).expect("MAX_FRAME fits u32");
     out.write_all(&len.to_le_bytes())?;
-    out.write_all(&bytes)?;
+    out.write_all(bytes)?;
     Ok(())
 }
 
 /// Reads one frame. `None` when the connection ended between frames.
 pub fn read_frame<M: DeserializeOwned>(input: &mut impl Read) -> Result<Option<M>, ProtocolError> {
+    read_raw(input)?.map(|bytes| decode(&bytes)).transpose()
+}
+
+/// Reads one frame without decoding it: the encoded message. `None` when the
+/// connection ended between frames.
+pub fn read_raw(input: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError> {
     let mut header = [0; 4];
     let mut filled = 0;
     while filled < header.len() {
@@ -170,11 +181,16 @@ pub fn read_frame<M: DeserializeOwned>(input: &mut impl Read) -> Result<Option<M
         io::ErrorKind::UnexpectedEof => ProtocolError::Truncated,
         _ => ProtocolError::Io(e),
     })?;
-    let (message, rest) = postcard::take_from_bytes(&bytes).map_err(ProtocolError::Decode)?;
+    Ok(Some(bytes))
+}
+
+/// Decodes the message in a frame, as [`read_raw`] returns it.
+pub fn decode<M: DeserializeOwned>(bytes: &[u8]) -> Result<M, ProtocolError> {
+    let (message, rest) = postcard::take_from_bytes(bytes).map_err(ProtocolError::Decode)?;
     if !rest.is_empty() {
         return Err(ProtocolError::LeftOver(rest.len()));
     }
-    Ok(Some(message))
+    Ok(message)
 }
 
 impl Order {
@@ -383,6 +399,30 @@ mod tests {
         assert!(matches!(frame(&body), Err(ProtocolError::LeftOver(1))));
         // An empty frame.
         assert!(matches!(frame(&[]), Err(ProtocolError::Decode(_))));
+    }
+
+    #[test]
+    fn raw_frames_pass_unchanged() {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Order::Remove { sprite: 100 }).unwrap();
+        let mut input = &wire[..];
+        let raw = read_raw(&mut input).unwrap().unwrap();
+        assert_eq!(read_raw(&mut input).unwrap(), None);
+        let mut again = Vec::new();
+        write_raw(&mut again, &raw).unwrap();
+        assert_eq!(again, wire);
+        assert_eq!(
+            decode::<Order>(&raw).unwrap(),
+            Order::Remove { sprite: 100 }
+        );
+        assert!(matches!(
+            decode::<Order>(&[200]),
+            Err(ProtocolError::Decode(_))
+        ));
+        assert!(matches!(
+            write_raw(&mut again, &vec![0; MAX_FRAME + 1]),
+            Err(ProtocolError::TooLarge(_))
+        ));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Captain
+  # Captain
 
 Status: active
 
@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Tracer: a captain makes one sailor draw one sprite | done |
-| 2 | Protocol: the full set of messages, format decided in an ADR | in progress |
+| 2 | Protocol: the full set of messages, format decided in an ADR | done |
 | 3 | Common clock: sailors keep the captain's time | open |
 | 4 | Sailor follows the captain: velocities, animations, layers | open |
 | 5 | Game host: tick loop, game interface, development input | open |
@@ -76,7 +76,7 @@ Done:
 
 ## 2. Protocol
 
-Status: in progress
+Status: done
 
 Goal: all messages the pioneer games need, in a format fit for many small
 sprites per tick.
@@ -93,7 +93,7 @@ sprites per tick.
 - Both ends tested against each other: every message, malformed input, a
   connection lost mid-message.
 
-Done so far:
+Done:
 
 - [ADR 9](../adr/0009-binary-protocol-with-postcard.md): binary, serde with
   postcard, length-prefixed frames. Messages in
@@ -121,9 +121,19 @@ Done so far:
   a silent sailor, abandoning a captain's sprites; end to end on drydock as
   before.
 
-Left:
-
-- `spyglass`, the tool to watch a connection.
+- `spyglass` watches a connection: sailors log in at it
+  (`--listen`, default port 1340) instead of at the captain
+  (`--captain`), it passes every frame on unchanged and prints one line
+  per message, with the time, the connection and the side. Image pixels
+  are counted, not printed; a frame it cannot decode is passed on and
+  reported. `pixelgischt::protocol` reads and writes frames undecoded for
+  it (`read_raw`, `write_raw`, `decode`).
+- Found with the spyglass: writing a frame as header and body in two
+  writes, without `TCP_NODELAY`, held each pong back by 40 ms (Nagle's
+  algorithm waiting for a delayed ACK). The spyglass now writes each frame
+  at once with `TCP_NODELAY`. Captain and sailor write whole frames
+  through buffers but do not set `TCP_NODELAY` either; part 3 checks that
+  when it measures the round trip.
 
 ## 3. Common clock
 
@@ -137,6 +147,8 @@ captain, so the captain's hit detection sees what the display shows.
 - How exact it has to be follows from the games: a projectile at 500 px/s
   moves a pixel in 2 ms.
 - Measured on loopback and on a LAN.
+- `TCP_NODELAY` on the connection between captain and sailor, so pings
+  and pongs are not held back (see part 2).
 
 ## 4. Sailor follows the captain
 

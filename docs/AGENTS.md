@@ -13,6 +13,7 @@ Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crat
 - `captain`: binary, the central process
 - `sailor`: binary, writes sprites to the display
 - `drydock`: simulated, contested PF display for development (library plus binary)
+- `spyglass`: sits between sailors and captain and prints what they say (library plus binary)
 
 Version, edition and lints are set once in the root `Cargo.toml` (`[workspace.package]`,
 `[workspace.lints]`); every crate inherits them with `version.workspace = true`,
