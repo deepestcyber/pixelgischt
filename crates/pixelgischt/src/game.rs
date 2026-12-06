@@ -1,0 +1,97 @@
+//! What captain and helm say about the game they run (ADR 13): the captain
+//! starts the game and gives it the pace and the players' input; the helm
+//! answers with orders for the crew.
+//!
+//! Frames as in [`crate::protocol`]: [`write_frame`](crate::protocol::write_frame)
+//! and [`read_frame`](crate::protocol::read_frame), over the helm's standard
+//! input and output.
+
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::Order;
+
+/// From captain to helm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Command {
+    /// The first message: the display's size, and the captain's time `t`
+    /// at which the game starts.
+    Start { width: u32, height: u32, t: u64 },
+    /// Tick `n` at time `t`, with the input since the last.
+    Tick { n: u64, t: u64, input: Vec<Input> },
+}
+
+/// From helm to captain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Answer {
+    /// Answer to `Start`: the game's name, and its first orders, images
+    /// included.
+    Ready { name: String, orders: Vec<Order> },
+    /// Answer to `Tick` `n`: the orders the game gave, perhaps none.
+    Orders { n: u64, orders: Vec<Order> },
+    /// The game failed or broke a limit, and ends; the helm exits.
+    Failed { reason: String },
+}
+
+/// Something a player did: control `control` took `value`, 1 for a button
+/// pressed and 0 for one released, or where an axis stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Input {
+    pub player: u32,
+    pub control: String,
+    pub value: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{read_frame, write_frame};
+
+    #[test]
+    fn messages_survive_a_round_trip() {
+        let commands = [
+            Command::Start {
+                width: 1920,
+                height: 1080,
+                t: 5,
+            },
+            Command::Tick {
+                n: 3,
+                t: 99,
+                input: vec![Input {
+                    player: 2,
+                    control: "fire".into(),
+                    value: 1.0,
+                }],
+            },
+        ];
+        let answers = [
+            Answer::Ready {
+                name: "Tracer".into(),
+                orders: vec![Order::Clear],
+            },
+            Answer::Orders {
+                n: 3,
+                orders: vec![Order::Remove { sprite: 1 }],
+            },
+            Answer::Failed {
+                reason: "out of time".into(),
+            },
+        ];
+        let mut wire = Vec::new();
+        for command in &commands {
+            write_frame(&mut wire, command).unwrap();
+        }
+        let mut input = &wire[..];
+        for command in commands {
+            assert_eq!(read_frame::<Command>(&mut input).unwrap(), Some(command));
+        }
+        let mut wire = Vec::new();
+        for answer in &answers {
+            write_frame(&mut wire, answer).unwrap();
+        }
+        let mut input = &wire[..];
+        for answer in answers {
+            assert_eq!(read_frame::<Answer>(&mut input).unwrap(), Some(answer));
+        }
+    }
+}

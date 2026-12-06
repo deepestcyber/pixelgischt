@@ -1,0 +1,289 @@
+//! The chart: what the game has ordered so far, kept so that a sailor that
+//! logs in later can be given the same state as the others.
+
+use std::collections::BTreeMap;
+
+use pixelgischt::Trajectory;
+use pixelgischt::protocol::{End, Order};
+
+/// A sprite as ordered.
+#[derive(Clone, Debug, PartialEq)]
+struct Sprite {
+    image: u32,
+    frame: u32,
+    layer: u16,
+    trajectory: Trajectory,
+    animation: Option<(u64, f32, End)>,
+    expires: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+pub struct Chart {
+    /// The `Image` orders, by id.
+    images: BTreeMap<u32, Order>,
+    sprites: BTreeMap<u32, Sprite>,
+}
+
+impl Chart {
+    /// Takes in an order the crew is given.
+    pub fn apply(&mut self, order: &Order) {
+        match order {
+            Order::Image { id, .. } => {
+                self.images.insert(*id, order.clone());
+            }
+            Order::Forget { id } => {
+                self.images.remove(id);
+            }
+            &Order::Place {
+                sprite,
+                image,
+                frame,
+                layer,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+            } => {
+                let sprite_state = Sprite {
+                    image,
+                    frame,
+                    layer,
+                    trajectory: Trajectory { x, y, vx, vy, t },
+                    animation: None,
+                    expires: None,
+                };
+                self.sprites.insert(sprite, sprite_state);
+            }
+            &Order::Move {
+                sprite,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+            } => {
+                if let Some(s) = self.sprites.get_mut(&sprite) {
+                    s.trajectory = Trajectory { x, y, vx, vy, t };
+                }
+            }
+            &Order::Frame { sprite, frame } => {
+                if let Some(s) = self.sprites.get_mut(&sprite) {
+                    s.frame = frame;
+                    s.animation = None;
+                }
+            }
+            &Order::Animate {
+                sprite,
+                t,
+                fps,
+                end,
+            } => {
+                if let Some(s) = self.sprites.get_mut(&sprite) {
+                    if fps > 0.0 {
+                        s.frame = 0;
+                        s.animation = Some((t, fps, end));
+                    } else {
+                        s.animation = None;
+                    }
+                }
+            }
+            &Order::Expire { sprite, t } => {
+                if let Some(s) = self.sprites.get_mut(&sprite) {
+                    s.expires = Some(t);
+                }
+            }
+            Order::Remove { sprite } => {
+                self.sprites.remove(sprite);
+            }
+            Order::Clear => {
+                self.images.clear();
+                self.sprites.clear();
+            }
+            Order::Welcome { .. }
+            | Order::Refused { .. }
+            | Order::Pong { .. }
+            | Order::Tick { .. } => {}
+        }
+    }
+
+    /// Forgets sprites that have gone by themselves by `now`.
+    pub fn prune(&mut self, now: u64) {
+        let images = &self.images;
+        self.sprites.retain(|_, s| {
+            if s.expires.is_some_and(|t| t <= now) {
+                return false;
+            }
+            match (s.animation, images.get(&s.image)) {
+                (Some((t, fps, End::Remove)), Some(Order::Image { frames, .. })) => {
+                    let lasts = f64::from(*frames) / f64::from(fps) * 1e6;
+                    (t as f64 + lasts) > now as f64
+                }
+                _ => true,
+            }
+        });
+    }
+
+    /// Orders that bring a new sailor to the state ordered so far.
+    pub fn replay(&self) -> Vec<Order> {
+        let mut orders: Vec<Order> = self.images.values().cloned().collect();
+        for (&sprite, s) in &self.sprites {
+            let Trajectory { x, y, vx, vy, t } = s.trajectory;
+            orders.push(Order::Place {
+                sprite,
+                image: s.image,
+                frame: s.frame,
+                layer: s.layer,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+            });
+            if let Some((t, fps, end)) = s.animation {
+                orders.push(Order::Animate {
+                    sprite,
+                    t,
+                    fps,
+                    end,
+                });
+            }
+            if let Some(t) = s.expires {
+                orders.push(Order::Expire { sprite, t });
+            }
+        }
+        orders
+    }
+
+    /// Sprites on the chart.
+    pub fn len(&self) -> usize {
+        self.sprites.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sprites.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pixelgischt::Image;
+
+    fn image(id: u32, frames: u32) -> Order {
+        let frame = Image::new(1, 1, vec![None]).unwrap();
+        Order::image(id, &vec![frame; frames as usize]).unwrap()
+    }
+
+    fn place(sprite: u32) -> Order {
+        Order::Place {
+            sprite,
+            image: 1,
+            frame: 1,
+            layer: 3,
+            x: 1,
+            y: 2,
+            vx: 3.0,
+            vy: 4.0,
+            t: 5,
+        }
+    }
+
+    #[test]
+    fn replays_what_was_ordered() {
+        let mut chart = Chart::default();
+        for order in [
+            image(1, 4),
+            image(2, 1),
+            place(7),
+            place(8),
+            Order::Move {
+                sprite: 8,
+                x: 0,
+                y: 0,
+                vx: 0.0,
+                vy: 0.0,
+                t: 9,
+            },
+            Order::Animate {
+                sprite: 8,
+                t: 9,
+                fps: 2.0,
+                end: End::Loop,
+            },
+            Order::Expire { sprite: 7, t: 100 },
+            Order::Forget { id: 2 },
+            Order::Tick { n: 1, t: 9 },
+        ] {
+            chart.apply(&order);
+        }
+        assert_eq!(
+            chart.replay(),
+            [
+                image(1, 4),
+                place(7),
+                Order::Expire { sprite: 7, t: 100 },
+                Order::Place {
+                    sprite: 8,
+                    image: 1,
+                    frame: 0,
+                    layer: 3,
+                    x: 0,
+                    y: 0,
+                    vx: 0.0,
+                    vy: 0.0,
+                    t: 9
+                },
+                Order::Animate {
+                    sprite: 8,
+                    t: 9,
+                    fps: 2.0,
+                    end: End::Loop
+                },
+            ]
+        );
+        chart.apply(&Order::Frame {
+            sprite: 8,
+            frame: 2,
+        });
+        chart.apply(&Order::Remove { sprite: 7 });
+        assert_eq!(chart.len(), 1);
+        assert!(matches!(
+            chart.replay()[1],
+            Order::Place {
+                sprite: 8,
+                frame: 2,
+                ..
+            }
+        ));
+        assert_eq!(chart.replay().len(), 2);
+        chart.apply(&Order::Clear);
+        assert_eq!(chart.replay(), []);
+    }
+
+    #[test]
+    fn sprites_gone_by_themselves_are_pruned() {
+        let mut chart = Chart::default();
+        chart.apply(&image(1, 4));
+        for sprite in 1..=3 {
+            chart.apply(&place(sprite));
+        }
+        chart.apply(&Order::Expire {
+            sprite: 1,
+            t: 1_000,
+        });
+        // Four frames at 2 a second: two seconds.
+        chart.apply(&Order::Animate {
+            sprite: 2,
+            t: 0,
+            fps: 2.0,
+            end: End::Remove,
+        });
+        chart.prune(999);
+        assert_eq!(chart.len(), 3);
+        chart.prune(1_000);
+        assert_eq!(chart.len(), 2);
+        chart.prune(2_000_000);
+        assert_eq!(chart.len(), 1);
+    }
+}

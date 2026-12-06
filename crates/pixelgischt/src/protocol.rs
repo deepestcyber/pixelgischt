@@ -103,6 +103,8 @@ pub enum Order {
         n: u64,
         t: u64,
     },
+    /// Removes every sprite and forgets every image, as when a game ends.
+    Clear,
 }
 
 /// What happens when an animation reaches its last frame.
@@ -266,6 +268,7 @@ mod tests {
 
     fn every_order() -> Vec<Order> {
         vec![
+            Order::Clear,
             Order::Welcome {
                 display: "wall.example:1337".into(),
                 width: 1920,

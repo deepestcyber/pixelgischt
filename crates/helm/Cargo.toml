@@ -1,0 +1,17 @@
+[package]
+name = "helm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mlua.workspace = true
+pixelgischt.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+
+[lints]
+workspace = true

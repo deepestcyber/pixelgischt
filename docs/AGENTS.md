@@ -10,7 +10,8 @@ interest, development display, wired LAN only.
 Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crates/`:
 
 - `pixelgischt`: shared library (colours, images, broadsides, protocol)
-- `captain`: binary, the central process
+- `captain`: binary, the central process; runs the game through a helm
+- `helm`: game host, runs one Luau game in a sandbox for the captain (library plus binary)
 - `sailor`: binary, writes sprites to the display
 - `drydock`: simulated, contested PF display for development (library plus binary)
 - `spyglass`: sits between sailors and captain and prints what they say (library plus binary)
@@ -31,7 +32,8 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   accept it.
 - [protocol.md](protocol.md) specifies the messages between captain and sailors.
 - [games/](games/) holds sketches of games, such as the [pioneer games](games/pioneers.md) that
-  set the engine's requirements.
+  set the engine's requirements, and the [game interface](games/interface.md) for writing one.
+  Games themselves live in `games/` at the root.
 - [development/](development/) holds the plans. Before starting work, check for `active` plans and
   work within them. Update a plan as part of the work, following
   [development/README.md](development/README.md).

@@ -1,0 +1,6 @@
+# The tracer: one test pattern crossing the display, the engine's first game.
+name = "Tracer"
+entry = "main.luau"
+
+[images.pattern]
+file = "pattern.png"

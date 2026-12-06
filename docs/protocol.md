@@ -79,6 +79,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
 | `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
 | `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
+| `Clear` | | Every sprite goes and every image is forgotten, as when a game ends. Comes last in the enum, after `Tick`. |
 
 A position may lie partly or wholly off the display. Velocities and frame
 rates that are not finite numbers are errors. Wakes are drawn in black.

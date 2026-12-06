@@ -2,5 +2,9 @@
 //!
 //! See `docs/development/0003-captain-active.md`.
 
+pub mod bridge;
+pub mod chart;
 pub mod config;
-pub mod tracer;
+pub mod crew;
+pub mod input;
+pub mod sailor;

@@ -1,11 +1,11 @@
-//! Loading images from PNG files, the sailor's test source until the captain
-//! delivers images.
+//! Loading images from PNG files: games' images, and the sailor's test
+//! source without a captain.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek};
 use std::path::Path;
 
-use pixelgischt::{Image, ImageError};
+use crate::image::{Image, ImageError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -61,7 +61,7 @@ pub fn read_png<R: BufRead + Seek>(reader: R) -> Result<Image, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::Color;
+    use crate::Color;
     use std::io::Cursor;
 
     fn encode(

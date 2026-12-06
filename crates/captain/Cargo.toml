@@ -11,6 +11,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 drydock = { path = "../drydock" }
+helm = { path = "../helm" }
 rand.workspace = true
 sailor = { path = "../sailor" }
 

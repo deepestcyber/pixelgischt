@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use captain::tracer::Tracer;
+use captain::crew::Crew;
+use captain::sailor::{Station, serve};
 use pixelgischt::Color;
 use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
@@ -31,19 +32,17 @@ fn the_sailor_knows_the_captains_clock() {
     let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
     let captain_addr = harbour.local_addr().unwrap();
     let captain_clock = Instant::now();
-    let tracer = Tracer {
+    let crew = Crew::new(captain_clock);
+    let station = Station {
         display: "127.0.0.1:1".into(),
         size: (64, 48),
-        speed: 10,
-        tick: Duration::from_millis(5),
-        clock: captain_clock,
         silence: SILENCE,
     };
     let stop_captain = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&stop_captain);
     let captain_thread = thread::spawn(move || {
         let (stream, _) = harbour.accept().unwrap();
-        tracer.command(stream, &stop).unwrap();
+        serve(stream, &station, &crew, &stop).unwrap();
     });
 
     // The sailor starts later: the captain's clock is ahead.

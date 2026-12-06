@@ -7,7 +7,6 @@ pub mod captain;
 pub mod clock;
 pub mod config;
 pub mod fleet;
-pub mod load;
 pub mod mover;
 pub mod orders;
 pub mod output;

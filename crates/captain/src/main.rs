@@ -1,6 +1,7 @@
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,32 +10,67 @@ use clap::Parser;
 use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
 
+use captain::bridge::{self, Pace};
 use captain::config::Config;
-use captain::tracer::{TICK, Tracer};
+use captain::crew::Crew;
+use captain::input;
+use captain::sailor::{self, Station};
 
 /// Waits between attempts to reach the display.
 const RETRY: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
+    let helm = match config.helm {
+        Some(helm) => helm,
+        None => std::env::current_exe()
+            .context("finding the captain's own path, to find the helm")?
+            .with_file_name("helm"),
+    };
     let size = query_size(&config.display);
-    let listener = TcpListener::bind(&config.listen)
+    let harbour = TcpListener::bind(&config.listen)
         .with_context(|| format!("listening for sailors on {}", config.listen))?;
+    let players = TcpListener::bind(&config.input)
+        .with_context(|| format!("listening for input on {}", config.input))?;
     println!(
-        "captain: display {} is {}x{}; sailors log in at {}",
-        config.display, size.0, size.1, config.listen
+        "captain: display {} is {}x{}; sailors log in at {}; input at {}",
+        config.display, size.0, size.1, config.listen, config.input
     );
-    let tracer = Arc::new(Tracer {
+    let crew = Arc::new(Crew::new(Instant::now()));
+    let station = Arc::new(Station {
         display: config.display.clone(),
         size,
-        speed: config.speed,
-        tick: TICK,
-        clock: Instant::now(),
         silence: SILENCE,
     });
     // Nothing stops the captain yet but ending the process.
     let stop = Arc::new(AtomicBool::new(false));
-    for stream in listener.incoming() {
+    {
+        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
+        thread::Builder::new()
+            .name("harbour".into())
+            .spawn(move || welcome(harbour, &station, &crew, &stop))
+            .context("starting the harbour thread")?;
+    }
+    let (send, input) = mpsc::channel();
+    thread::Builder::new()
+        .name("input".into())
+        .spawn(move || input::listen(players, send))
+        .context("starting the input thread")?;
+    let launch = bridge::spawn(helm, config.game);
+    bridge::command(
+        &launch,
+        &crew,
+        size,
+        &input,
+        Pace::at(config.tick_rate),
+        &stop,
+    );
+    Ok(())
+}
+
+/// Serves every sailor that logs in, each in a thread of its own.
+fn welcome(harbour: TcpListener, station: &Arc<Station>, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
+    for stream in harbour.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
             Err(e) => {
@@ -46,16 +82,18 @@ fn main() -> anyhow::Result<()> {
             .peer_addr()
             .map_or_else(|_| "?".to_string(), |a| a.to_string());
         println!("captain: sailor {peer} logs in");
-        let (tracer, stop) = (Arc::clone(&tracer), Arc::clone(&stop));
-        thread::Builder::new()
-            .name(format!("sailor-{peer}"))
-            .spawn(move || match tracer.command(stream, &stop) {
-                Ok(()) => println!("captain: sailor {peer} done"),
-                Err(e) => eprintln!("captain: sailor {peer}: {e}"),
-            })
-            .context("starting a sailor thread")?;
+        let (station, crew, stop) = (Arc::clone(station), Arc::clone(crew), Arc::clone(stop));
+        let spawned =
+            thread::Builder::new().name(format!("sailor-{peer}")).spawn(
+                move || match sailor::serve(stream, &station, &crew, &stop) {
+                    Ok(()) => println!("captain: sailor {peer} done"),
+                    Err(e) => eprintln!("captain: sailor {peer}: {e}"),
+                },
+            );
+        if let Err(e) = spawned {
+            eprintln!("captain: starting a sailor thread: {e}");
+        }
     }
-    Ok(())
 }
 
 /// Asks the display for its size, retrying until it answers.

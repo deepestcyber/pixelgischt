@@ -27,7 +27,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Protocol: the full set of messages, format decided in an ADR | done |
 | 3 | Common clock: sailors keep the captain's time | done |
 | 4 | Sailor follows the captain: velocities, animations, layers | done |
-| 5 | Game host: Luau sandbox, tick loop, game interface, development input | open |
+| 5 | Game host: Luau sandbox, tick loop, game interface, development input | done |
 | 6 | Pioneer game Pixel Pirates on drydock | open |
 | 7 | Several sailors: logging in and out, spreading the sprites | open |
 | 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
@@ -232,7 +232,7 @@ Done:
 
 ## 5. Game host
 
-Status: open
+Status: done
 
 Goal: the captain runs a Luau game in a sandboxed game host at a fixed tick
 rate and turns what it does into batches for the sailors
@@ -251,8 +251,39 @@ rate and turns what it does into batches for the sailors
   [ADR 15](../adr/0015-declarative-controllers.md), are a plan of their
   own.
 - The pioneer games are written in Luau.
-- Development input until there are controllers: to be decided (see open
-  questions).
+- Development input until there are controllers.
+
+Done:
+
+- The helm (`crates/helm`), the game host, by
+  [ADR 16](../adr/0016-captain-and-helm-over-standard-io.md): the captain
+  starts it with the game's directory and talks to it in frames over its
+  standard input and output. It embeds Luau through `mlua`; the manifest is
+  read with `toml`.
+- The sandbox: only `math`, `string`, `table`, `utf8` and `bit32`;
+  `require` for the game's own scripts only; a deadline on every call into
+  the script through Luau's interrupt (2 s for loading, 100 ms a tick); a
+  memory limit (64 MiB); limits on sprites and on changes per call. A
+  failed tick's changes are dropped.
+- The game interface in [games/interface.md](../games/interface.md): `pg`
+  with the display's size, the images, the time and `pg.sprite`; sprites
+  with `move`, `position`, `frame`, `animate`, `expire`, `remove`. The deck
+  turns the calls into orders of the sailors' protocol and knows where each
+  sprite is, as the sailors work it out.
+- The captain's bridge ticks the game at `--tick-rate` (30 by default).
+  Ticks wait for the answer and are not caught up when late; a tick
+  without changes sends nothing to the sailors. A game that fails, answers
+  late or whose helm ends is over: the captain clears it with the new
+  order `Clear` and starts it anew after 2 seconds.
+- The crew sends every batch to every sailor. Its chart keeps what was
+  ordered, so a sailor that logs in later gets the state so far. The
+  tracer of part 1 is gone; it is now the game `games/tracer`.
+- Development input: a text port on the captain (`--input`, 1341), lines of
+  `PLAYER CONTROL VALUE`, shaped like the controls of ADR 15. A keyboard
+  window may follow if testing needs it.
+- On drydock: the tracer crosses the display at 60 px/s and turns on
+  `1 turn 1`; a helm killed is noticed at once, the pattern cleared, and
+  the game back after 2 seconds.
 
 ## 6. Pixel Pirates
 
@@ -325,13 +356,12 @@ Goal: numbers for what the design costs, recorded in this plan.
   black.
 - **Controllers later**: smartphones in the browser are their own plan.
 - **One game at a time** on a display.
+- **Development input** as lines of text to a port of the captain, shaped
+  like the controls of ADR 15.
 
 ## Open questions
 
 - Protocol format and framing: for the ADR in part 2.
-- Development input: a small text port on the captain for scripted players
-  (also good for tests), a keyboard window, or both. Shaped like the
-  controls of ADR 15, so the games need not change when phones come.
 - How the sailor tells the captain what it can take, for spreading the
   sprites (part 7): pixels per second measured, or only counts.
 - Scaling and rotating: sprites draw their images transformed, which

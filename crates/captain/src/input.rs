@@ -1,0 +1,155 @@
+//! The development input: players' controls as lines of text over TCP, until
+//! phones can play through the controller web app (ADR 15).
+//!
+//! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; the port answers
+//! `ok` or `error: ...` for each. `nc 127.0.0.1 1341` is enough to play.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::Sender;
+use std::thread;
+
+use pixelgischt::game::Input;
+
+/// The longest line taken.
+const MAX_LINE: usize = 256;
+
+/// Reads one line of input.
+pub fn parse(line: &str) -> Result<Input, String> {
+    let mut words = line.split_whitespace();
+    let (Some(player), Some(control), Some(value), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Err("expected PLAYER CONTROL VALUE".into());
+    };
+    let player = player
+        .parse()
+        .map_err(|_| format!("player {player:?} is not a number"))?;
+    let value: f32 = value
+        .parse()
+        .map_err(|_| format!("value {value:?} is not a number"))?;
+    if !value.is_finite() {
+        return Err(format!("value {value} is not finite"));
+    }
+    Ok(Input {
+        player,
+        control: control.into(),
+        value,
+    })
+}
+
+/// Takes connections on `listener` and sends their input on `input`, one
+/// thread for each connection.
+pub fn listen(listener: TcpListener, input: Sender<Input>) {
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(e) => {
+                eprintln!("captain: accepting input: {e}");
+                continue;
+            }
+        };
+        let input = input.clone();
+        let spawned = thread::Builder::new().name("input".into()).spawn(move || {
+            if let Err(e) = serve(stream, &input) {
+                eprintln!("captain: input: {e}");
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("captain: starting an input thread: {e}");
+        }
+    }
+}
+
+/// Reads lines from one connection until it closes.
+fn serve(stream: TcpStream, input: &Sender<Input>) -> io::Result<()> {
+    let mut out = stream.try_clone()?;
+    let mut lines = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = lines
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut line)?;
+        if read == 0 {
+            return Ok(());
+        }
+        if line.len() > MAX_LINE {
+            writeln!(out, "error: line longer than {MAX_LINE} bytes")?;
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        match parse(&line) {
+            Ok(event) => {
+                // The captain is going: nothing to play for.
+                if input.send(event).is_err() {
+                    return Ok(());
+                }
+                writeln!(out, "ok")?;
+            }
+            Err(e) => writeln!(out, "error: {e}")?,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn parses_lines() {
+        assert_eq!(
+            parse("3 turn -0.5\n"),
+            Ok(Input {
+                player: 3,
+                control: "turn".into(),
+                value: -0.5
+            })
+        );
+        assert!(parse("").is_err());
+        assert!(parse("1 turn").is_err());
+        assert!(parse("1 turn 1 2").is_err());
+        assert!(parse("x turn 1").is_err());
+        assert!(parse("-1 turn 1").is_err());
+        assert!(parse("1 turn up").is_err());
+        assert!(parse("1 turn NaN").is_err());
+        assert!(parse("1 turn inf").is_err());
+    }
+
+    #[test]
+    fn serves_a_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (send, events) = mpsc::channel();
+        thread::spawn(move || listen(listener, send));
+        let mut player = TcpStream::connect(addr).unwrap();
+        player
+            .write_all(b"1 turn 1\n\nnonsense\n2 go 0.25\n")
+            .unwrap();
+        player.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answers = String::new();
+        player.read_to_string(&mut answers).unwrap();
+        assert_eq!(answers, "ok\nerror: expected PLAYER CONTROL VALUE\nok\n");
+        let got: Vec<Input> = events.try_iter().collect();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].control, "go");
+        assert_eq!(got[1].value, 0.25);
+    }
+
+    #[test]
+    fn ends_a_connection_at_an_overlong_line() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (send, _events) = mpsc::channel();
+        thread::spawn(move || listen(listener, send));
+        let mut player = TcpStream::connect(addr).unwrap();
+        player.write_all(&[b'1'; MAX_LINE + 10]).unwrap();
+        let mut answers = String::new();
+        player.read_to_string(&mut answers).unwrap();
+        assert!(answers.starts_with("error: line longer"), "{answers}");
+    }
+}

@@ -7,7 +7,6 @@ edition.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 pixelgischt.workspace = true
-png.workspace = true
 rand.workspace = true
 thiserror.workspace = true
 

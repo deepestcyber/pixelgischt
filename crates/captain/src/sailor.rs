@@ -1,0 +1,306 @@
+//! One sailor, as the captain serves it: login, then every batch of the crew,
+//! and pongs for its pings, until it goes or falls silent
+//! (`docs/protocol.md`).
+
+use std::io::{self, BufReader, BufWriter, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+use pixelgischt::protocol::{Order, ProtocolError, Report, VERSION, read_frame, write_frame};
+
+use crate::crew::Crew;
+
+/// How often the batch writer looks whether to stop.
+const LOOK: Duration = Duration::from_millis(50);
+
+#[derive(Debug, thiserror::Error)]
+pub enum SailorError {
+    #[error("talking to the sailor: {0}")]
+    Protocol(#[from] ProtocolError),
+    #[error("the sailor did not start with Hello")]
+    NoHello,
+    #[error("the sailor speaks protocol version {0}")]
+    Version(u32),
+    #[error("the sailor said Hello again")]
+    HelloAgain,
+    #[error("the sailor fell silent")]
+    Silent,
+}
+
+impl From<io::Error> for SailorError {
+    fn from(e: io::Error) -> SailorError {
+        SailorError::Protocol(e.into())
+    }
+}
+
+/// What a sailor is told on login.
+#[derive(Clone, Debug)]
+pub struct Station {
+    /// The display, as HOST:PORT.
+    pub display: String,
+    pub size: (u32, u32),
+    /// How long a sailor may be silent:
+    /// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests.
+    pub silence: Duration,
+}
+
+/// Serves the sailor on `stream` until `stop` is set, the sailor closes the
+/// connection, or it falls silent.
+pub fn serve(
+    stream: TcpStream,
+    station: &Station,
+    crew: &Crew,
+    stop: &AtomicBool,
+) -> Result<(), SailorError> {
+    stream.set_read_timeout(Some(station.silence))?;
+    // Pongs and batches go out at once, not held back to fill a packet.
+    stream.set_nodelay(true)?;
+    let mut input = BufReader::new(stream.try_clone()?);
+    let out = Mutex::new(BufWriter::new(stream.try_clone()?));
+    match read_frame::<Report>(&mut input).map_err(silence)? {
+        Some(Report::Hello { version, .. }) if version == VERSION => {}
+        Some(Report::Hello { version, .. }) => {
+            let reason = format!("protocol version {VERSION} only");
+            let mut out = lock(&out);
+            write_frame(&mut *out, &Order::Refused { reason })?;
+            out.flush()?;
+            return Err(SailorError::Version(version));
+        }
+        _ => return Err(SailorError::NoHello),
+    }
+    {
+        let mut out = lock(&out);
+        write_frame(
+            &mut *out,
+            &Order::Welcome {
+                display: station.display.clone(),
+                width: station.size.0,
+                height: station.size.1,
+            },
+        )?;
+        out.flush()?;
+    }
+    let gone = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let listener = scope.spawn(|| {
+            let heard = listen(&mut input, &out, crew);
+            gone.store(true, Ordering::Relaxed);
+            heard
+        });
+        let sailed = sail(&out, crew, stop, &gone);
+        // Ends the listener's read, should the sailor still be there.
+        let _ = stream.shutdown(Shutdown::Both);
+        let heard = listener.join().expect("the listener does not panic");
+        sailed?;
+        match heard {
+            // Shut down from this side, the read fails: no news.
+            Err(_) if stop.load(Ordering::Relaxed) => Ok(()),
+            heard => heard,
+        }
+    })
+}
+
+/// Answers the sailor's pings until it closes the connection or falls
+/// silent.
+fn listen(
+    input: &mut impl io::Read,
+    out: &Mutex<impl Write>,
+    crew: &Crew,
+) -> Result<(), SailorError> {
+    loop {
+        match read_frame::<Report>(input).map_err(silence)? {
+            None => return Ok(()),
+            Some(Report::Ping { sent }) => {
+                let mut out = lock(out);
+                write_frame(
+                    &mut *out,
+                    &Order::Pong {
+                        sent,
+                        time: crew.now(),
+                    },
+                )?;
+                out.flush()?;
+            }
+            Some(Report::Hello { .. }) => return Err(SailorError::HelloAgain),
+        }
+    }
+}
+
+/// Sends the state so far, then every batch, until `stop` is set or the
+/// sailor is `gone`.
+fn sail(
+    out: &Mutex<impl Write>,
+    crew: &Crew,
+    stop: &AtomicBool,
+    gone: &AtomicBool,
+) -> Result<(), SailorError> {
+    let (batches, state) = crew.join();
+    let mut batch = state;
+    loop {
+        {
+            let mut out = lock(out);
+            for order in batch.iter() {
+                write_frame(&mut *out, order)?;
+            }
+            out.flush()?;
+        }
+        batch = loop {
+            if stop.load(Ordering::Relaxed) || gone.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            match batches.recv_timeout(LOOK) {
+                Ok(batch) => break batch,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        };
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A writer stays usable after a panic elsewhere.
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A read that timed out means the sailor fell silent.
+fn silence(e: ProtocolError) -> SailorError {
+    match e {
+        ProtocolError::Io(io)
+            if matches!(
+                io.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            SailorError::Silent
+        }
+        e => SailorError::Protocol(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn station() -> Station {
+        Station {
+            display: "wall:1337".into(),
+            size: (100, 40),
+            silence: Duration::from_millis(200),
+        }
+    }
+
+    /// Serves one sailor on a local connection; returns the sailor's end
+    /// and the serving thread.
+    fn harbour(
+        crew: Arc<Crew>,
+        stop: Arc<AtomicBool>,
+    ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve(stream, &station(), &crew, &stop)
+        });
+        let sailor = TcpStream::connect(addr).unwrap();
+        sailor
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (sailor, handle)
+    }
+
+    fn hello(sailor: &mut TcpStream, version: u32) {
+        write_frame(sailor, &Report::Hello { version, seed: 1 }).unwrap();
+    }
+
+    fn next(sailor: &mut TcpStream) -> Order {
+        read_frame(sailor).unwrap().unwrap()
+    }
+
+    #[test]
+    fn welcomes_a_sailor_and_sends_the_crews_batches() {
+        let crew = Arc::new(Crew::new(Instant::now()));
+        crew.order(3, vec![Order::Remove { sprite: 1 }]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = harbour(Arc::clone(&crew), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Welcome {
+                width: 100,
+                height: 40,
+                ..
+            }
+        ));
+        // The state so far: nothing yet.
+        assert!(matches!(next(&mut sailor), Order::Tick { n: 3, .. }));
+        while crew.sailors() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        crew.order(4, vec![Order::Clear]);
+        assert_eq!(next(&mut sailor), Order::Clear);
+        assert!(matches!(next(&mut sailor), Order::Tick { n: 4, .. }));
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn answers_pings() {
+        let crew = Arc::new(Crew::new(Instant::now()));
+        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        hello(&mut sailor, VERSION);
+        write_frame(&mut sailor, &Report::Ping { sent: 77 }).unwrap();
+        let pong = loop {
+            if let Order::Pong { sent, .. } = next(&mut sailor) {
+                break sent;
+            }
+        };
+        assert_eq!(pong, 77);
+        drop(sailor);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn refuses_other_versions() {
+        let crew = Arc::new(Crew::new(Instant::now()));
+        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        hello(&mut sailor, VERSION + 1);
+        assert!(matches!(next(&mut sailor), Order::Refused { .. }));
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(SailorError::Version(v)) if v == VERSION + 1
+        ));
+    }
+
+    #[test]
+    fn notices_a_silent_sailor() {
+        let crew = Arc::new(Crew::new(Instant::now()));
+        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        hello(&mut sailor, VERSION);
+        assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
+    }
+
+    #[test]
+    fn a_second_hello_or_garbage_ends_the_connection() {
+        let crew = Arc::new(Crew::new(Instant::now()));
+        let (mut sailor, handle) = harbour(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello(&mut sailor, VERSION);
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(SailorError::HelloAgain)
+        ));
+        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        sailor.write_all(&[1, 0, 0, 0, 200]).unwrap();
+        assert!(matches!(
+            handle.join().unwrap(),
+            Err(SailorError::Protocol(_))
+        ));
+    }
+}

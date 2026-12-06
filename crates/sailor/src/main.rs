@@ -12,12 +12,12 @@ use pixelgischt::{Color, display};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 
+use pixelgischt::load;
 use sailor::battery::{Battery, Painter};
 use sailor::captain::{self, Orders, Pace, Station};
 use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
-use sailor::load;
 use sailor::mover::{self, Mover};
 use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF};
 

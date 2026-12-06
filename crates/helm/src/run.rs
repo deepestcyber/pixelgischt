@@ -1,0 +1,189 @@
+//! The helm's side of the link with the captain: commands in, answers out,
+//! in frames of [`pixelgischt::protocol`] ([`pixelgischt::game`]).
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use pixelgischt::game::{Answer, Command};
+use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
+
+use crate::game::{Budget, Game};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HelmError {
+    #[error("talking to the captain: {0}")]
+    Protocol(#[from] ProtocolError),
+    #[error("the captain did not start with Start")]
+    NoStart,
+    #[error("the captain sent Start again")]
+    StartAgain,
+    #[error("the game failed: {0}")]
+    Failed(String),
+}
+
+/// Runs the game in `dir` as the captain commands on `input`, answering on
+/// `out`, until the captain closes `input`. A game that fails is reported
+/// with [`Answer::Failed`] and ends the run.
+pub fn run(
+    dir: &Path,
+    input: &mut impl Read,
+    out: &mut impl Write,
+    budget: Budget,
+) -> Result<(), HelmError> {
+    let Some(Command::Start { width, height, t }) = read_frame(input)? else {
+        return Err(HelmError::NoStart);
+    };
+    let (mut game, name, orders) = match Game::load(dir, (width, height), t, budget) {
+        Ok(loaded) => loaded,
+        Err(e) => return fail(out, e.to_string()),
+    };
+    answer(out, &Answer::Ready { name, orders })?;
+    while let Some(command) = read_frame(input)? {
+        match command {
+            Command::Start { .. } => return Err(HelmError::StartAgain),
+            Command::Tick { n, t, input } => match game.tick(t, &input) {
+                Ok(orders) => answer(out, &Answer::Orders { n, orders })?,
+                Err(e) => return fail(out, e.to_string()),
+            },
+        }
+    }
+    Ok(())
+}
+
+fn answer(out: &mut impl Write, answer: &Answer) -> Result<(), ProtocolError> {
+    write_frame(out, answer)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn fail(out: &mut impl Write, reason: String) -> Result<(), HelmError> {
+    answer(
+        out,
+        &Answer::Failed {
+            reason: reason.clone(),
+        },
+    )?;
+    Err(HelmError::Failed(reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::FILE;
+    use crate::manifest::tests::game_dir;
+    use pixelgischt::game::Input;
+
+    fn commands(commands: &[Command]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for command in commands {
+            write_frame(&mut wire, command).unwrap();
+        }
+        wire
+    }
+
+    fn answers(mut wire: &[u8]) -> Vec<Answer> {
+        let mut answers = Vec::new();
+        while let Some(answer) = read_frame(&mut wire).unwrap() {
+            answers.push(answer);
+        }
+        answers
+    }
+
+    fn dir(script: &str) -> std::path::PathBuf {
+        game_dir(&[
+            (FILE, b"name = \"Run\"\nentry = \"main.luau\"\n"),
+            ("main.luau", script.as_bytes()),
+        ])
+    }
+
+    const START: Command = Command::Start {
+        width: 10,
+        height: 10,
+        t: 0,
+    };
+
+    fn tick(n: u64, input: Vec<Input>) -> Command {
+        Command::Tick {
+            n,
+            t: n * 1000,
+            input,
+        }
+    }
+
+    #[test]
+    fn answers_every_tick() {
+        let dir = dir("local n = 0\n\
+             return { tick = function(input) n += 1 if n == 2 then error(#input) end end }");
+        let wire = commands(&[START, tick(1, vec![])]);
+        let mut out = Vec::new();
+        run(&dir, &mut &wire[..], &mut out, Budget::default()).unwrap();
+        assert_eq!(
+            answers(&out),
+            [
+                Answer::Ready {
+                    name: "Run".into(),
+                    orders: vec![]
+                },
+                Answer::Orders {
+                    n: 1,
+                    orders: vec![]
+                },
+            ]
+        );
+        // The second tick fails: reported, and the run ends.
+        let input = vec![Input {
+            player: 1,
+            control: "x".into(),
+            value: 0.5,
+        }];
+        let wire = commands(&[START, tick(1, vec![]), tick(2, input), tick(3, vec![])]);
+        let mut out = Vec::new();
+        let failed = run(&dir, &mut &wire[..], &mut out, Budget::default());
+        assert!(matches!(failed, Err(HelmError::Failed(reason)) if reason.contains('1')));
+        let answers = answers(&out);
+        assert_eq!(answers.len(), 3);
+        assert!(matches!(&answers[2], Answer::Failed { reason } if reason.contains("main.luau")));
+    }
+
+    #[test]
+    fn a_game_that_does_not_load_is_reported() {
+        let dir = dir("return 1");
+        let mut out = Vec::new();
+        let failed = run(
+            &dir,
+            &mut &commands(&[START])[..],
+            &mut out,
+            Budget::default(),
+        );
+        assert!(matches!(failed, Err(HelmError::Failed(_))));
+        assert!(matches!(answers(&out)[..], [Answer::Failed { .. }]));
+    }
+
+    #[test]
+    fn the_captain_must_start_once() {
+        let dir = dir("return { tick = function() end }");
+        let mut out = Vec::new();
+        assert!(matches!(
+            run(
+                &dir,
+                &mut &commands(&[tick(1, vec![])])[..],
+                &mut out,
+                Budget::default()
+            ),
+            Err(HelmError::NoStart)
+        ));
+        assert!(matches!(
+            run(&dir, &mut &commands(&[])[..], &mut out, Budget::default()),
+            Err(HelmError::NoStart)
+        ));
+        assert!(matches!(
+            run(
+                &dir,
+                &mut &commands(&[START, START])[..],
+                &mut Vec::new(),
+                Budget::default()
+            ),
+            Err(HelmError::StartAgain)
+        ));
+    }
+}

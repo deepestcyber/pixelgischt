@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use pixelgischt::Image;
 use pixelgischt::protocol::{self, End, Order, SILENCE};
+use pixelgischt::{Image, Trajectory};
 
 use crate::battery::Battery;
 use crate::captain::CaptainError;
@@ -18,28 +18,6 @@ use crate::captain::CaptainError;
 /// How long a sprite that went by itself is remembered: orders the captain
 /// sent before it knew are ignored rather than counted as errors.
 const REMEMBERED: u64 = SILENCE.as_micros() as u64;
-
-/// Where a sprite is at time `t` and how fast it moves on, in pixels per
-/// second.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Trajectory {
-    pub x: i32,
-    pub y: i32,
-    pub vx: f32,
-    pub vy: f32,
-    pub t: u64,
-}
-
-impl Trajectory {
-    /// The top-left corner at `now`, in whole pixels.
-    pub fn at(&self, now: u64) -> (i32, i32) {
-        // Microseconds from t, negative before it.
-        let since = (i128::from(now) - i128::from(self.t)) as f64 / 1e6;
-        // Casts from float saturate: far off the display stays far off.
-        let axis = |start: i32, v: f32| (f64::from(start) + f64::from(v) * since).floor() as i32;
-        (axis(self.x, self.vx), axis(self.y, self.vy))
-    }
-}
 
 /// An animation: from frame 0 at `t`, `fps` frames a second, then `end`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +84,7 @@ impl Orders {
             Order::Welcome { .. } => return Err(CaptainError::WelcomeAgain),
             Order::Refused { reason } => return Err(CaptainError::Refused(reason)),
             Order::Pong { .. } | Order::Tick { .. } => {}
+            Order::Clear => self.abandon(battery),
             Order::Image {
                 id,
                 width,
@@ -421,34 +400,6 @@ mod tests {
     }
 
     #[test]
-    fn trajectories() {
-        let still = Trajectory {
-            x: 5,
-            y: -3,
-            vx: 0.0,
-            vy: 0.0,
-            t: 1_000_000,
-        };
-        assert_eq!(still.at(0), (5, -3));
-        assert_eq!(still.at(9_000_000), (5, -3));
-        let moving = Trajectory {
-            vx: 10.0,
-            vy: -2.5,
-            ..still
-        };
-        assert_eq!(moving.at(1_000_000), (5, -3));
-        assert_eq!(moving.at(1_500_000), (10, -5));
-        // Before t it was further back; whole pixels round down.
-        assert_eq!(moving.at(950_000), (4, -3));
-        let fast = Trajectory {
-            vx: f32::MAX,
-            ..still
-        };
-        assert_eq!(fast.at(u64::MAX).0, i32::MAX);
-        assert_eq!(fast.at(0).0, i32::MIN);
-    }
-
-    #[test]
     fn animations() {
         let at = |end| Animation {
             t: 1_000_000,
@@ -752,6 +703,22 @@ mod tests {
         }
         bridge.step(0);
         assert_eq!(bridge.battery.len(), FIRST + 2);
+    }
+
+    #[test]
+    fn clearing_removes_everything() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.step(0);
+        bridge.run(Order::Clear).unwrap();
+        assert!(bridge.orders.is_empty());
+        assert_eq!(salvo(&mut bridge.battery, &fleet), [(10, 0), (11, 0)]);
+        assert!(matches!(
+            bridge.run(place(5, 1, 0, 0.0)),
+            Err(CaptainError::UnknownImage(1))
+        ));
     }
 
     #[test]

@@ -1,18 +1,22 @@
-//! The tracer end to end, in process: drydock as display, the captain, and
-//! one sailor following it.
+//! The tracer game end to end, in process: drydock as display, the captain
+//! with the game in a helm, and one sailor following it.
 
 // This whole file is test code, but `allow-unwrap-in-tests` only covers
 // `#[test]` functions, not the helpers shared between them.
 #![allow(clippy::unwrap_used)]
 
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use captain::tracer::Tracer;
+use captain::bridge::{self, Helm, Pace};
+use captain::crew::Crew;
+use captain::sailor::{Station, serve};
 use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::Stats;
@@ -21,29 +25,60 @@ use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{Orders, Pace, login, obey, ping};
+use sailor::captain::{Orders, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
+use sailor::output::{self, Aim};
 
-const PACE: Pace = Pace {
+const PACE: sailor::captain::Pace = sailor::captain::Pace {
     silence: SILENCE,
     frame: Duration::from_millis(5),
 };
-use sailor::output::{self, Aim};
 
 const SIZE: (u32, u32) = (64, 48);
 
-/// Polls `canvas` at `x`, `y` until it shows `color`.
-fn wait_for(canvas: &Canvas, x: u32, y: u32, color: Color, what: &str) {
+fn tracer() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/tracer")
+}
+
+/// Helms as threads, over pipes: the same as the process, without the need
+/// to build it first.
+fn helms(dir: PathBuf) -> impl Fn() -> io::Result<Helm> {
+    move || {
+        let (from_captain, to) = io::pipe()?;
+        let (from, mut to_captain) = io::pipe()?;
+        let dir = dir.clone();
+        thread::spawn(move || {
+            let mut input = BufReader::new(from_captain);
+            let _ = helm::run::run(&dir, &mut input, &mut to_captain, Default::default());
+        });
+        Ok(Helm {
+            to: Box::new(to),
+            from: Box::new(from),
+            end: Box::new(|| {}),
+        })
+    }
+}
+
+/// Polls `canvas` until `what` holds for it.
+fn wait_until(canvas: &Canvas, what: &str, holds: impl Fn(&Canvas) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while canvas.get(x, y).map(|p| p.to_u32()) != Some(color.to_u32()) {
-        assert!(Instant::now() < deadline, "{what} never showed");
+    while !holds(canvas) {
+        assert!(Instant::now() < deadline, "{what} never happened");
         thread::sleep(Duration::from_millis(1));
     }
 }
 
+/// The colours on `canvas`, row by row.
+fn picture(canvas: &Canvas) -> Vec<u32> {
+    (0..SIZE.1)
+        .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+        .map(|(x, y)| canvas.get(x, y).map_or(0, |p| p.to_u32()))
+        .collect()
+}
+
 #[test]
-fn the_captain_moves_a_sprite_through_a_sailor() {
+fn the_tracer_crosses_the_display_through_a_sailor() {
     // The display.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let display = listener.local_addr().unwrap().to_string();
@@ -52,25 +87,30 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
     let (shared, counted) = (Arc::clone(&canvas), Arc::clone(&stats));
     thread::spawn(move || server::serve(listener, shared, counted, None));
 
-    // The captain, for one sailor.
+    // The captain, running the tracer, for one sailor.
     let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
     let captain_addr = harbour.local_addr().unwrap();
-    let tracer = Tracer {
+    let crew = Arc::new(Crew::new(Instant::now()));
+    let station = Station {
         display: display.clone(),
         size: SIZE,
-        speed: 10,
-        tick: Duration::from_millis(5),
-        clock: Instant::now(),
         silence: SILENCE,
     };
-    let image = tracer.image();
-    let start = tracer.position(&image, Duration::ZERO);
     let stop_captain = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&stop_captain);
-    let captain_thread = thread::spawn(move || {
-        let (stream, _) = harbour.accept().unwrap();
-        tracer.command(stream, &stop).unwrap();
-    });
+    let serving = {
+        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop_captain));
+        thread::spawn(move || {
+            let (stream, _) = harbour.accept().unwrap();
+            serve(stream, &station, &crew, &stop).unwrap();
+        })
+    };
+    let (_send, input) = mpsc::channel();
+    let commanding = {
+        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop_captain));
+        thread::spawn(move || {
+            bridge::command(&helms(tracer()), &crew, SIZE, &input, Pace::at(100), &stop);
+        })
+    };
 
     // The sailor logs in and follows.
     let stream = TcpStream::connect(captain_addr).unwrap();
@@ -113,17 +153,18 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
         })
     };
 
-    // The sprite's top-left pixel shows where it starts, for the 100 ms it
-    // stays there at 10 px/s; once the sprite has moved on, its wake turns
-    // that place black again.
-    let (x, y) = (start.0 as u32, start.1 as u32);
-    let corner = image.get(0, 0).unwrap();
-    wait_for(&canvas, x, y, corner, "the sprite");
-    wait_for(&canvas, x, y, Color::BLACK, "the wake");
+    // The pattern shows up, and moves on.
+    let black = Color::BLACK.to_u32();
+    wait_until(&canvas, "the pattern", |c| {
+        picture(c).iter().any(|&p| p != black && p != 0)
+    });
+    let first = picture(&canvas);
+    wait_until(&canvas, "a move", |c| picture(c) != first);
 
     // The captain closes; the sailor stops obeying without error.
     stop_captain.store(true, Ordering::Relaxed);
-    captain_thread.join().unwrap();
+    commanding.join().unwrap();
+    serving.join().unwrap();
     obeying.join().unwrap().unwrap();
     stop_sailor.store(true, Ordering::Relaxed);
     connection.join().unwrap();

@@ -1,9 +1,10 @@
 //! Command line options.
 
+use std::path::PathBuf;
+
 use clap::Parser;
 
-/// Runs the game and directs the sailors. For now the tracer: one test
-/// sprite, moved back and forth.
+/// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
 #[command(version)]
 pub struct Config {
@@ -16,9 +17,22 @@ pub struct Config {
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1339")]
     pub listen: String,
 
-    /// Speed of the test sprite, in pixels per second.
-    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(0..=10_000))]
-    pub speed: u32,
+    /// The game: a directory with a `pixelgischt.toml`.
+    #[arg(long, value_name = "DIRECTORY", default_value = "games/tracer")]
+    pub game: PathBuf,
+
+    /// The helm that runs the game. By default the one next to the captain.
+    #[arg(long, value_name = "PATH")]
+    pub helm: Option<PathBuf>,
+
+    /// Ticks of the game a second.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub tick_rate: u32,
+
+    /// Where players' input comes in as lines of text, as HOST:PORT, until
+    /// phones can play.
+    #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1341")]
+    pub input: String,
 }
 
 #[cfg(test)]
@@ -40,7 +54,10 @@ mod tests {
         let config = parse(&[]).unwrap();
         assert_eq!(config.display, "127.0.0.1:1337");
         assert_eq!(config.listen, "127.0.0.1:1339");
-        assert_eq!(config.speed, 100);
+        assert_eq!(config.game, PathBuf::from("games/tracer"));
+        assert_eq!(config.helm, None);
+        assert_eq!(config.tick_rate, 30);
+        assert_eq!(config.input, "127.0.0.1:1341");
     }
 
     #[test]
@@ -50,8 +67,14 @@ mod tests {
             "wall:1",
             "--listen",
             "0.0.0.0:2",
-            "--speed",
-            "0",
+            "--game",
+            "pirates",
+            "--helm",
+            "/opt/helm",
+            "--tick-rate",
+            "1",
+            "--input",
+            "0.0.0.0:3",
         ])
         .unwrap();
         assert_eq!(
@@ -59,10 +82,13 @@ mod tests {
             Config {
                 display: "wall:1".into(),
                 listen: "0.0.0.0:2".into(),
-                speed: 0
+                game: "pirates".into(),
+                helm: Some("/opt/helm".into()),
+                tick_rate: 1,
+                input: "0.0.0.0:3".into(),
             }
         );
-        assert!(parse(&["--speed", "10001"]).is_err());
-        assert!(parse(&["--speed", "-1"]).is_err());
+        assert!(parse(&["--tick-rate", "0"]).is_err());
+        assert!(parse(&["--tick-rate", "1001"]).is_err());
     }
 }

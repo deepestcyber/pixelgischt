@@ -1,13 +1,18 @@
-//! Shared library of pixelgischt, used by the captain and the sailor.
+//! Shared library of pixelgischt, used by the captain, the helm and the
+//! sailor.
 
 pub mod broadside;
 pub mod color;
 pub mod display;
+pub mod game;
 pub mod image;
+pub mod load;
+pub mod motion;
 pub mod poi;
 pub mod protocol;
 
 pub use broadside::Broadside;
 pub use color::Color;
 pub use image::{Image, ImageError, test_pattern};
+pub use motion::Trajectory;
 pub use poi::{Poi, PoiError};
