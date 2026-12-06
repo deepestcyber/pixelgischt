@@ -73,8 +73,6 @@ impl Animation {
 struct Sprite {
     image: u32,
     frame: u32,
-    /// Not drawn by layer yet: see plan 0003, part 4.
-    #[expect(dead_code, reason = "kept for drawing by layer, still to come")]
     layer: u16,
     trajectory: Trajectory,
     animation: Option<Animation>,
@@ -255,6 +253,11 @@ impl Orders {
                 continue;
             }
             let picture = &self.images[&sprite.image][sprite.frame as usize];
+            // Higher layers on top, then higher ids (ADR 12).
+            let rank = u64::from(sprite.layer) << 32 | u64::from(id);
+            if let Some(slot) = sprite.slot {
+                battery.rank(slot, rank);
+            }
             match (sprite.slot, sprite.shown) {
                 // Same picture, elsewhere.
                 (Some(slot), Some((image, frame, _, _)))
@@ -266,10 +269,11 @@ impl Orders {
                 (None, _) => {
                     sprite.slot = Some(match self.free.pop() {
                         Some(slot) => {
+                            battery.rank(slot, rank);
                             battery.show(slot, picture.clone(), x, y);
                             slot
                         }
-                        None => battery.add(picture.clone(), x, y),
+                        None => battery.add_ranked(picture.clone(), x, y, rank),
                     });
                 }
             }
@@ -640,6 +644,37 @@ mod tests {
         assert_eq!(bridge.orders.len(), 1);
         bridge.step(900_000);
         assert!(bridge.orders.is_empty());
+    }
+
+    #[test]
+    fn higher_layers_then_higher_ids_are_on_top() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &[solid(3, 1)])).unwrap();
+        let on = |layer| Order::Place {
+            sprite: 5,
+            image: 1,
+            frame: 0,
+            layer,
+            x: 0,
+            y: 0,
+            vx: 0.0,
+            vy: 0.0,
+            t: 0,
+        };
+        bridge.run(on(1)).unwrap();
+        bridge.run(place(6, 1, 2, 0.0)).unwrap();
+        bridge.step(0);
+        let rank = |bridge: &Bridge, sprite| {
+            let slot = bridge.orders.sprites[&sprite].slot.unwrap();
+            bridge.battery.rank_of(slot)
+        };
+        assert_eq!(rank(&bridge, 5), 1 << 32 | 5);
+        assert_eq!(rank(&bridge, 6), 6);
+        // Down to layer 0: 6 is on top now, by its id.
+        bridge.run(on(0)).unwrap();
+        bridge.step(0);
+        assert_eq!(rank(&bridge, 5), 5);
+        assert!(rank(&bridge, 6) > rank(&bridge, 5));
     }
 
     #[test]

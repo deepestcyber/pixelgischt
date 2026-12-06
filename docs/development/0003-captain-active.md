@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Tracer: a captain makes one sailor draw one sprite | done |
 | 2 | Protocol: the full set of messages, format decided in an ADR | done |
 | 3 | Common clock: sailors keep the captain's time | done |
-| 4 | Sailor follows the captain: velocities, animations, layers | in progress |
+| 4 | Sailor follows the captain: velocities, animations, layers | done |
 | 5 | Game host: tick loop, game interface, development input | open |
 | 6 | Pioneer game Pixel Pirates on drydock | open |
 | 7 | Several sailors: logging in and out, spreading the sprites | open |
@@ -176,7 +176,7 @@ Done:
 
 ## 4. Sailor follows the captain
 
-Status: open
+Status: done
 
 Goal: the sailor does on its own what the captain asks for once, so the
 captain sends changes only.
@@ -189,7 +189,7 @@ captain sends changes only.
   seen.
 - A batch is applied whole, then published once.
 
-Done so far:
+Done:
 
 - `sailor::orders::Orders` keeps what the captain ordered: images, and
   sprites with trajectory, frame, animation and expiry. `step(now)` brings
@@ -216,12 +216,19 @@ Done so far:
 - The standalone test movement (`--velocity`) stays for testing without a
   captain.
 
-Left:
-
-- Layers: the output is interleaved, so no sprite is written last, and
-  overlapping sprites of one sailor flicker into each other.
-  [ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md), proposed:
-  only the topmost sprite at a pixel sends it.
+- Layers, by [ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md):
+  the output is interleaved, so no sprite is written last, and
+  overlapping sprites flickered into each other. Now each battery slot
+  has a rank (layer, then sprite id) and is rendered without what slots
+  ranked above it cover. A slot that moves, changes its image, comes or
+  goes marks the slots below it that it covered or covers now, and those
+  are rendered again with the next publish. A wake pixel that any sprite
+  covers is left to that sprite. On drydock two overlapping sprites show
+  a clean edge, the upper one whole.
+- Finding each slot's neighbours scans all slots, so a change costs in
+  proportion to the number of sprites a sailor draws, and so does
+  filtering the wake. Part 9 measures whether that matters with many
+  cannonballs.
 
 ## 5. Game host
 

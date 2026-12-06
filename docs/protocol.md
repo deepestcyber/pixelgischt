@@ -29,9 +29,10 @@ fields below are in wire order; new ones go at the end.
   `vy` pixels per second. A sailor works out the position for every frame it
   renders; velocity 0 stands still.
 - **Layer**: drawing order; higher layers cover lower ones where a sailor
-  draws both. Layer 0 is the lowest. How a sailor does it is proposed in
-  [ADR 12](adr/0012-layers-by-leaving-out-covered-pixels.md); until then
-  layers are taken in but do not order the drawing.
+  draws both. Layer 0 is the lowest; on the same layer, the higher sprite
+  id is on top. A sailor sends a pixel only for the topmost of its sprites
+  there ([ADR 12](adr/0012-layers-by-leaving-out-covered-pixels.md));
+  between sailors there is no order.
 - **Batch**: all orders up to a `Tick`. A sailor applies a batch whole and
   then publishes once. It holds batches back until it knows the captain's
   time, as everything drawn depends on it.
