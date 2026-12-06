@@ -28,7 +28,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Common clock: sailors keep the captain's time | done |
 | 4 | Sailor follows the captain: velocities, animations, layers | done |
 | 5 | Game host: Luau sandbox, tick loop, game interface, development input | done |
-| 6 | Pioneer game Pixel Pirates on drydock | open |
+| 6 | Pioneer game Pixel Pirates on drydock | done |
 | 7 | Several sailors: logging in and out, spreading the sprites | open |
 | 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
 | 9 | Measurements: latency, messages, load, visibility | open |
@@ -287,7 +287,7 @@ Done:
 
 ## 6. Pixel Pirates
 
-Status: open
+Status: done
 
 Goal: the first pioneer game playable on drydock with fog: sea battles of
 two sailing ships, many short-lived sprites, animations.
@@ -298,6 +298,33 @@ two sailing ships, many short-lived sprites, animations.
 - Ships turn their image with their heading: frames per direction or a
   rotation by the sailor, decided here.
 - What it shows about the engine goes back into the pioneer games document.
+
+Done:
+
+- `games/pirates`: two ships for players 1 and 2, controls `rudder` (-1 to
+  1, held until changed), `port` and `starboard`. Speed by the heading
+  against the wind, which turns now and then and shows as an arrow in the
+  top left corner. Three guns a side, reloading for 3 seconds;
+  cannonballs fly at 140 px/s plus the ship's speed for 220 pixels, then
+  splash. A hit plays a blast and costs a hit point, shown by a bar above
+  the ship; at none the ship sinks and comes back after 4 seconds. Ships
+  leaving the display come back on the other side. The numbers are in
+  `rules.luau`, loaded with `require`.
+- Ships turn by **frames per direction**: 32, one every 11.25°, chosen with
+  `Frame`. It needs nothing new in the protocol or the sailor; rotating
+  in the sailor stays an open question.
+- The images are drawn by `draw.py` next to them, so they can be changed
+  and drawn again.
+- `play.sh` plays both ships from one keyboard over the captain's input
+  port.
+- Tests in `crates/helm/tests/pirates.rs` play the game tick by tick:
+  sailing, turning, guns and reloading, splashes, hits, sinking and coming
+  back. Rules are changed for a test by rewriting `rules.luau` in a copy.
+- On drydock with fog 3 (each pixel overwritten three times a second):
+  ships, bars and cannonballs stand out from the noise; the wakes of ship
+  and bar leave a short black trail that the fog fills in.
+- What the game showed about the engine is in the
+  [pioneer games](../games/pioneers.md#what-pixel-pirates-showed).
 
 ## 7. Several sailors
 
@@ -367,4 +394,6 @@ Goal: numbers for what the design costs, recorded in this plan.
 - Scaling and rotating: sprites draw their images transformed, which
   overturns plan 0002's "no scaling in the sailor". Which part brings it,
   how it appears in the protocol (with `PLACE`, or its own message), and
-  whether a rotation can change over time like a position does.
+  whether a rotation can change over time like a position does. Pixel
+  Pirates turns its ships by frames (part 6), so rotation is not needed
+  yet; scaling would let small images show big.

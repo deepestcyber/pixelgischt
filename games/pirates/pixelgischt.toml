@@ -1,0 +1,36 @@
+# Pixel Pirates: two sailing ships fight it out (docs/games/pioneers.md).
+name = "Pixel Pirates"
+entry = "main.luau"
+
+# Drawn by draw.py. Ships and the wind have one frame per direction,
+# clockwise from east.
+[images.ship_red]
+file = "ship_red.png"
+frames = 32
+
+[images.ship_blue]
+file = "ship_blue.png"
+frames = 32
+
+[images.ball]
+file = "ball.png"
+
+[images.splash]
+file = "splash.png"
+frames = 6
+
+[images.blast]
+file = "blast.png"
+frames = 6
+
+[images.sink]
+file = "sink.png"
+frames = 8
+
+[images.bar]
+file = "bar.png"
+frames = 11
+
+[images.wind]
+file = "wind.png"
+frames = 16

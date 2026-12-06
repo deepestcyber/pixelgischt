@@ -98,6 +98,34 @@ What it asks of the engine:
 - A weight per sprite, so that ships are sent more often than cannonballs: drawn by more
   sailors ([ADR 11](../adr/0011-several-sailors-draw-a-sprite.md)).
 
+### What Pixel Pirates showed
+
+Written in Luau against the game interface (plan 0003, part 6;
+[games/pirates](../../games/pirates/)):
+
+- **Frames per direction are enough for ships.** 32 directions turn
+  smoothly; a ship at full rudder sends a `Frame` and a `Move` about five
+  times a second, a ship sailing straight nothing at all.
+- **Velocities carry the game.** Only turns, wind changes, wrapping at the
+  edge, shots, hits and splashes cause orders; a quiet sea sends nothing.
+- **Hit detection at tick positions** works for cannonballs at 140 px/s
+  (under 5 pixels a tick, hit radius 9). Much faster projectiles would
+  need the game to test the path between ticks.
+- **Sprites that travel together**, a ship and its bar, need the same
+  `move` twice. Attaching one sprite to another could save orders and
+  keep them together; not needed yet.
+- **No text.** Score and names can only be printed to the log; digits as
+  frames of an image would do for a score shown on the display.
+- **Randomness** (`math.random`) differs from run to run and cannot be
+  seeded from outside, so tests keep away from it. A seed handed in by the
+  helm would make games repeatable.
+- **Held controls.** The rudder is a value held until changed, which a
+  keyboard in a terminal can give only as separate keys; the controllers
+  of ADR 15 need a control that holds a value, such as a slider or a
+  stick.
+- **Small on a large display.** Ships of 24 pixels are small on 1920 x
+  1080; scaling in the sailor would let games draw small images big.
+
 ## Requirements for captain and sailors
 
 For the sprite model, gathered from Pixel Pirates:
