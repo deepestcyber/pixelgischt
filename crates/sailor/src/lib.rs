@@ -4,6 +4,7 @@
 
 pub mod battery;
 pub mod captain;
+pub mod clock;
 pub mod config;
 pub mod fleet;
 pub mod load;

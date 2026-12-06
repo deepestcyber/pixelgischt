@@ -1,0 +1,104 @@
+//! The sailor's estimate of the captain's clock, over TCP on loopback.
+//!
+//! Captain and sailor run in one process here, so both clocks are the same
+//! monotonic clock started at different moments, and the true offset is
+//! known: the estimate must lie within half a round trip of it.
+
+use std::io::BufReader;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use captain::tracer::Tracer;
+use pixelgischt::Color;
+use pixelgischt::protocol::SILENCE;
+use rand::SeedableRng;
+use rand::rngs::Xoshiro256PlusPlus;
+use sailor::battery::{Battery, Painter};
+use sailor::captain::{BURST, Orders, login, obey, ping};
+use sailor::clock::Clock;
+use sailor::fleet::Fleet;
+
+#[test]
+fn the_sailor_knows_the_captains_clock() {
+    let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
+    let captain_addr = harbour.local_addr().unwrap();
+    let captain_clock = Instant::now();
+    let tracer = Tracer {
+        display: "127.0.0.1:1".into(),
+        size: (64, 48),
+        speed: 10,
+        tick: Duration::from_millis(5),
+        clock: captain_clock,
+        silence: SILENCE,
+    };
+    let stop_captain = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&stop_captain);
+    let captain_thread = thread::spawn(move || {
+        let (stream, _) = harbour.accept().unwrap();
+        tracer.command(stream, &stop).unwrap();
+    });
+
+    // The sailor starts later: the captain's clock is ahead.
+    thread::sleep(Duration::from_millis(30));
+    let sailor_clock = Instant::now();
+    let stream = TcpStream::connect(captain_addr).unwrap();
+    stream.set_nodelay(true).unwrap();
+    let station = login(&mut &stream, &mut &stream, 1).unwrap();
+    let painter = Painter {
+        display: station.size,
+        pois: Vec::new(),
+        peak: 1,
+        rng: Xoshiro256PlusPlus::seed_from_u64(1),
+    };
+    let stop_sailor = Arc::new(AtomicBool::new(false));
+    let pinging = {
+        let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop_sailor));
+        thread::spawn(move || ping(&mut out, sailor_clock, &stop))
+    };
+    let obeying = thread::spawn(move || {
+        let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
+        let fleet = Fleet::new(Vec::new());
+        let mut clock = Clock::new(sailor_clock);
+        let obeyed = obey(
+            &mut BufReader::new(stream),
+            &mut Orders::default(),
+            &mut battery,
+            &fleet,
+            &mut clock,
+            SILENCE,
+        );
+        (obeyed, clock)
+    });
+
+    // The burst, and one ping after it.
+    thread::sleep(Duration::from_millis(1300));
+    stop_captain.store(true, Ordering::Relaxed);
+    captain_thread.join().unwrap();
+    let (obeyed, clock) = obeying.join().unwrap();
+    obeyed.unwrap();
+    stop_sailor.store(true, Ordering::Relaxed);
+    let _ = pinging.join().unwrap();
+
+    assert!(clock.taken() > u64::from(BURST), "{} pongs", clock.taken());
+    let estimate = clock.estimate().unwrap();
+    let truth = i64::try_from((sailor_clock - captain_clock).as_micros()).unwrap();
+    let error = estimate.offset - truth;
+    eprintln!(
+        "loopback: {} pongs, offset {} µs, true {truth} µs, error {error} µs, \
+         round trip {} µs",
+        clock.taken(),
+        estimate.offset,
+        estimate.round_trip
+    );
+    // Whole microseconds on both sides may cost one each.
+    assert!(
+        error.unsigned_abs() <= estimate.round_trip / 2 + 2,
+        "error {error} µs, round trip {} µs",
+        estimate.round_trip
+    );
+    // Nothing held back, as Nagle's algorithm would for 40 ms.
+    assert!(estimate.round_trip < 10_000, "{estimate:?}");
+}

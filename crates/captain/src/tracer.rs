@@ -89,6 +89,8 @@ impl Tracer {
     /// connection, or it falls silent.
     pub fn command(&self, stream: TcpStream, stop: &AtomicBool) -> Result<(), TracerError> {
         stream.set_read_timeout(Some(self.silence))?;
+        // Pongs and batches go out at once, not held back to fill a packet.
+        stream.set_nodelay(true)?;
         let mut input = BufReader::new(stream.try_clone()?);
         let out = Mutex::new(BufWriter::new(stream.try_clone()?));
         match read_frame::<Report>(&mut input).map_err(silence)? {

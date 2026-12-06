@@ -22,6 +22,7 @@ use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
 use sailor::captain::{Orders, login, obey, ping};
+use sailor::clock::Clock;
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim};
 
@@ -85,9 +86,10 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
         let aim = Aim::new(&fleet, 0, 1);
         thread::spawn(move || output::run_connection(&display, 0, &fleet, aim, None, &stop))
     };
+    let sailor_clock = Instant::now();
     let pinging = {
         let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop_sailor));
-        thread::spawn(move || ping(&mut out, Instant::now(), &stop))
+        thread::spawn(move || ping(&mut out, sailor_clock, &stop))
     };
     let obeying = {
         let fleet = Arc::clone(&fleet);
@@ -98,6 +100,7 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
                 &mut Orders::default(),
                 &mut battery,
                 &fleet,
+                &mut Clock::new(sailor_clock),
                 SILENCE,
             )
         })

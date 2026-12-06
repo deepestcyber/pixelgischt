@@ -14,6 +14,7 @@ use rand::rngs::Xoshiro256PlusPlus;
 
 use sailor::battery::{Battery, Painter};
 use sailor::captain::{self, Orders, Station};
+use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
 use sailor::load;
@@ -159,6 +160,7 @@ impl Crew {
             &mut self.orders,
             &mut self.battery,
             &self.fleet,
+            &mut Clock::new(clock),
             SILENCE,
         );
         stop.store(true, Ordering::Relaxed);
@@ -239,6 +241,8 @@ fn log_in(addr: &str, seed: u64) -> (TcpStream, Station) {
     retry(addr, "logging in", |addr| {
         let stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(Some(SILENCE))?;
+        // Pings and orders go out at once, not held back to fill a packet.
+        stream.set_nodelay(true)?;
         let station = captain::login(&mut &stream, &mut &stream, seed)?;
         Ok((stream, station))
     })

@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Tracer: a captain makes one sailor draw one sprite | done |
 | 2 | Protocol: the full set of messages, format decided in an ADR | done |
-| 3 | Common clock: sailors keep the captain's time | open |
+| 3 | Common clock: sailors keep the captain's time | done |
 | 4 | Sailor follows the captain: velocities, animations, layers | open |
 | 5 | Game host: tick loop, game interface, development input | open |
 | 6 | Pioneer game Pixel Pirates on drydock | open |
@@ -137,7 +137,7 @@ Done:
 
 ## 3. Common clock
 
-Status: open
+Status: done
 
 Goal: velocities and animations come out the same on every sailor as on the
 captain, so the captain's hit detection sees what the display shows.
@@ -149,6 +149,30 @@ captain, so the captain's hit detection sees what the display shows.
 - Measured on loopback and on a LAN.
 - `TCP_NODELAY` on the connection between captain and sailor, so pings
   and pongs are not held back (see part 2).
+
+Done:
+
+- `sailor::clock::Clock` takes every `Pong` as a sample: offset
+  `time − (sent + received) / 2`, wrong by at most half the round trip.
+  The estimate follows the sample with the shortest round trip among the
+  last 8, so a slow answer does not move it and drift is followed as
+  samples leave the window. Before the first `Pong` there is no captain's
+  time.
+- The sailor pings 5 times, 50 ms apart, right after logging in, then
+  once a second; it prints its estimate after that burst and about once a
+  minute. A pong for a ping not sent yet ends the connection.
+- Captain and sailor set `TCP_NODELAY`.
+- Measured on loopback, captain and sailor in one process, where the true
+  offset is known (test `captain/tests/clock.rs`, release build): round
+  trip 150 to 260 µs, error of the estimate 7 to 46 µs. A projectile at
+  500 px/s moves a pixel in 2 ms, so the clock is some 40 times finer than
+  needed. Between processes on drydock the round trip is about 200 µs as
+  well.
+
+- Measuring on a LAN moved to part 9.
+- Left for part 4: when the best sample leaves the window, the estimate may step by up to
+  half a round trip, also backwards. At these sizes that is far below a
+  pixel; part 4 sees whether positions need a clock that never runs back.
 
 ## 4. Sailor follows the captain
 
@@ -233,6 +257,9 @@ Goal: numbers for what the design costs, recorded in this plan.
 - Messages and bytes per tick between captain and sailors, in Pixel Pirates
   with many cannonballs.
 - Render load on the sailors, and visibility in fog as in plan 0002.
+- The clock on a LAN, between two hosts (from part 3): round trips and the
+  estimates they allow. There the true offset is not known; the round trip
+  bounds the error.
 
 ## Decided
 

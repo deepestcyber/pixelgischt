@@ -3,8 +3,8 @@
 //!
 //! Trajectories, layers, animations and expiry are taken in but not carried
 //! out yet: sprites stand where they are placed or moved (plan 0003,
-//! part 4). Pongs only show that the captain is still there; the clock
-//! follows in part 3.
+//! part 4). Pongs show that the captain is still there and set the
+//! sailor's [`Clock`].
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -18,6 +18,7 @@ use pixelgischt::protocol::{
 };
 
 use crate::battery::Battery;
+use crate::clock::Clock;
 use crate::fleet::Fleet;
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +43,8 @@ pub enum CaptainError {
     UnknownSprite(u32),
     #[error("no Pong from the captain for {0:?}")]
     Silent(Duration),
+    #[error("the captain answered a ping sent at {sent} µs, after it came back at {received} µs")]
+    BadPong { sent: u64, received: u64 },
 }
 
 /// Where the display is and its size, as the captain says.
@@ -85,9 +88,17 @@ fn micros(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Sends a ping every [`PING_INTERVAL`], with the time since `clock`, until
-/// `stop` is set or writing fails.
+/// Pings sent in quick succession after logging in, so the clock has a
+/// good estimate soon.
+pub const BURST: u32 = 5;
+
+/// The gap between the pings of a [`BURST`].
+pub const BURST_GAP: Duration = Duration::from_millis(50);
+
+/// Sends a [`BURST`] of pings, then one every [`PING_INTERVAL`], with the
+/// time since `clock`, until `stop` is set or writing fails.
 pub fn ping(out: &mut impl Write, clock: Instant, stop: &AtomicBool) -> Result<(), ProtocolError> {
+    let mut sent = 0;
     while !stop.load(Ordering::Relaxed) {
         write_frame(
             out,
@@ -96,8 +107,14 @@ pub fn ping(out: &mut impl Write, clock: Instant, stop: &AtomicBool) -> Result<(
             },
         )?;
         out.flush()?;
+        sent += 1;
+        let gap = if sent < BURST {
+            BURST_GAP
+        } else {
+            PING_INTERVAL
+        };
         // Short naps, so stopping does not wait a whole interval.
-        let next = Instant::now() + PING_INTERVAL;
+        let next = Instant::now() + gap;
         while Instant::now() < next && !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(20));
         }
@@ -241,12 +258,14 @@ impl Orders {
 /// captain that sends nothing at all is noticed as well.
 ///
 /// What the captain ordered stays in `orders`, to
-/// [`abandon`](Orders::abandon) once it is gone.
+/// [`abandon`](Orders::abandon) once it is gone. Pongs go into `clock`,
+/// whose own clock must be the one the pings were sent with.
 pub fn obey(
     input: &mut impl Read,
     orders: &mut Orders,
     battery: &mut Battery,
     fleet: &Fleet,
+    clock: &mut Clock,
     silence: Duration,
 ) -> Result<(), CaptainError> {
     let mut heard = Instant::now();
@@ -254,12 +273,33 @@ pub fn obey(
         let Some(order) = read_frame(input)? else {
             return Ok(());
         };
-        if matches!(order, Order::Pong { .. }) {
+        if let Order::Pong { sent, time } = order {
             heard = Instant::now();
+            let received = clock.own();
+            if !clock.sample(sent, time, received) {
+                return Err(CaptainError::BadPong { sent, received });
+            }
+            report(clock);
         } else if heard.elapsed() > silence {
             return Err(CaptainError::Silent(heard.elapsed()));
         }
         orders.carry_out(order, battery, fleet)?;
+    }
+}
+
+/// Says what the clock believes once the first burst is in, then about
+/// once a minute.
+fn report(clock: &Clock) {
+    let taken = clock.taken();
+    if taken != u64::from(BURST) && !taken.is_multiple_of(60) {
+        return;
+    }
+    if let Some(estimate) = clock.estimate() {
+        println!(
+            "sailor: captain's clock is {} µs ahead, ± {} µs",
+            estimate.offset,
+            estimate.round_trip / 2
+        );
     }
 }
 
@@ -370,6 +410,72 @@ mod tests {
     }
 
     #[test]
+    fn pings_come_in_a_burst_first() {
+        let stop = AtomicBool::new(false);
+        // A writer that notes when each ping goes out, and stops the
+        // pinging after the burst.
+        struct Noted<'a>(Vec<Instant>, &'a AtomicBool);
+        impl Write for Noted<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.push(Instant::now());
+                if self.0.len() == BURST as usize {
+                    self.1.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            }
+        }
+        let mut noted = Noted(Vec::new(), &stop);
+        ping(&mut noted, Instant::now(), &stop).unwrap();
+        assert_eq!(noted.0.len(), BURST as usize);
+        for gap in noted.0.windows(2).map(|w| w[1] - w[0]) {
+            assert!(gap >= BURST_GAP && gap < PING_INTERVAL / 2, "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn pongs_set_the_clock() {
+        let mut battery = battery();
+        let fleet = Fleet::new(battery.broadsides());
+        let mut clock = Clock::new(Instant::now());
+        let wire = frames(&[Order::Pong {
+            sent: 0,
+            time: 5_000_000_000,
+        }]);
+        obey(
+            &mut &wire[..],
+            &mut Orders::default(),
+            &mut battery,
+            &fleet,
+            &mut clock,
+            SILENCE,
+        )
+        .unwrap();
+        assert_eq!(clock.taken(), 1);
+        assert!(clock.captain_now().unwrap() > 5_000_000_000);
+
+        // An answer to a ping not yet sent.
+        let wire = frames(&[Order::Pong {
+            sent: u64::MAX,
+            time: 0,
+        }]);
+        assert!(matches!(
+            obey(
+                &mut &wire[..],
+                &mut Orders::default(),
+                &mut battery,
+                &fleet,
+                &mut clock,
+                SILENCE,
+            ),
+            Err(CaptainError::BadPong { sent: u64::MAX, .. })
+        ));
+        assert_eq!(clock.taken(), 1);
+    }
+
+    #[test]
     fn obeys_until_the_captain_closes() {
         // The test battery holds two sprites already; the captain's come after.
         let mut battery = battery();
@@ -393,6 +499,7 @@ mod tests {
             &mut Orders::default(),
             &mut battery,
             &fleet,
+            &mut Clock::new(Instant::now()),
             SILENCE,
         )
         .unwrap();
@@ -567,6 +674,7 @@ mod tests {
                 &mut Orders::default(),
                 &mut battery,
                 &fleet,
+                &mut Clock::new(Instant::now()),
                 SILENCE
             ),
             Err(CaptainError::Protocol(ProtocolError::Decode(_)))
@@ -588,6 +696,7 @@ mod tests {
                 &mut Orders::default(),
                 &mut battery,
                 &fleet,
+                &mut Clock::new(Instant::now()),
                 silence
             ),
             Ok(())
@@ -600,6 +709,7 @@ mod tests {
                 &mut Orders::default(),
                 &mut battery,
                 &fleet,
+                &mut Clock::new(Instant::now()),
                 silence
             ),
             Err(CaptainError::Silent(_))

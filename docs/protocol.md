@@ -41,7 +41,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | Variant | Fields | Meaning |
 | --- | --- | --- |
 | `Hello` | `version: u32`, `seed: u64` | First message. `version` is 1. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). |
-| `Ping` | `sent: u64` | Asks for the time. `sent` is the sailor's own monotonic clock, in microseconds since the sailor started. First right after `Welcome`, then at least once a second (see [Liveness](#liveness)). |
+| `Ping` | `sent: u64` | Asks for the time. `sent` is the sailor's own monotonic clock, in microseconds since the sailor started. First right after `Welcome`, then at least once a second (see [Liveness](#liveness)); the sailor sends a few in quick succession at first, for a good estimate soon. |
 
 ## Orders: captain to sailor
 
@@ -56,7 +56,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 
 | Variant | Fields | Meaning |
 | --- | --- | --- |
-| `Pong` | `sent: u64`, `time: u64` | Answer to `Ping`: `sent` echoed unchanged, `time` the captain's clock when answering. The sailor, receiving it at `received` on its own clock, estimates the captain's clock as its own plus `time − (sent + received) / 2`. May come in the middle of a batch and does not belong to it. |
+| `Pong` | `sent: u64`, `time: u64` | Answer to `Ping`: `sent` echoed unchanged, `time` the captain's clock when answering. The sailor, receiving it at `received` on its own clock, estimates the captain's clock as its own plus `time − (sent + received) / 2`, wrong by at most half the round trip; of its recent samples it trusts the one with the shortest round trip. May come in the middle of a batch and does not belong to it. |
 
 ### Images
 
