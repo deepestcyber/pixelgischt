@@ -279,7 +279,7 @@ pub fn run_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::{Color, Sprite};
+    use pixelgischt::{Color, Image};
     use rand::rngs::Xoshiro256PlusPlus;
     use rand::{RngExt, SeedableRng};
     use std::collections::HashMap;
@@ -289,7 +289,7 @@ mod tests {
     }
 
     fn broadside_at(width: u32, height: u32, x: i32, seed: u64) -> Arc<Broadside> {
-        let sprite = Sprite::new(
+        let image = Image::new(
             width,
             height,
             vec![Some(Color::from_u32(0xabcdef)); (width * height) as usize],
@@ -297,7 +297,7 @@ mod tests {
         .unwrap();
         let mut b = Broadside::new();
         b.render(
-            &sprite,
+            &image,
             x,
             0,
             (1000, 1000),

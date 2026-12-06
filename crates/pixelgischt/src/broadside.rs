@@ -5,8 +5,8 @@ use rand::seq::SliceRandom;
 use rand::{Rng, RngExt};
 
 use crate::color::Color;
+use crate::image::Image;
 use crate::poi::{Poi, Weights};
-use crate::sprite::Sprite;
 
 /// Two lowercase hex digits for every byte value.
 const HEX_PAIRS: [[u8; 2]; 256] = {
@@ -52,23 +52,23 @@ impl Digits {
     }
 }
 
-/// The `PX <x> <y> <rrggbb>\n` lines of a sprite placed on a display, one per
+/// The `PX <x> <y> <rrggbb>\n` lines of an image placed on a display, one per
 /// drawn pixel inside the display, in random order.
 ///
-/// Rendering reuses the broadside's buffers: re-rendering a sprite of the same
+/// Rendering reuses the broadside's buffers: re-rendering an image of the same
 /// size or smaller allocates nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Broadside {
     bytes: Vec<u8>,
     /// Drawn pixels inside the display, each as often as it appears: in
-    /// sprite coordinates, or in display coordinates after
+    /// image coordinates, or in display coordinates after
     /// [`render_lines`](Broadside::render_lines).
     pixels: Vec<(u32, u32, Color)>,
-    /// Per sprite column and row: its display coordinate as digits, or `None`
+    /// Per image column and row: its display coordinate as digits, or `None`
     /// when it lies outside the display.
     columns: Vec<Option<Digits>>,
     rows: Vec<Option<Digits>>,
-    /// Points of interest's weights over the sprite.
+    /// Points of interest's weights over the image.
     weights: Weights,
 }
 
@@ -77,18 +77,18 @@ impl Broadside {
         Broadside::default()
     }
 
-    /// Renders `sprite` with its top-left corner at `x`, `y` on a display of
+    /// Renders `image` with its top-left corner at `x`, `y` on a display of
     /// `width` x `height`, replacing what the broadside held. Pixels outside
     /// the display are left out; every other drawn pixel appears once.
     pub fn render(
         &mut self,
-        sprite: &Sprite,
+        image: &Image,
         x: i32,
         y: i32,
         display: (u32, u32),
         rng: &mut impl Rng,
     ) {
-        self.render_weighted(sprite, x, y, display, &[], 1, rng);
+        self.render_weighted(image, x, y, display, &[], 1, rng);
     }
 
     /// Like [`render`](Broadside::render), but weighted by points of
@@ -99,7 +99,7 @@ impl Broadside {
     #[allow(clippy::too_many_arguments)] // all of them make up one rendering
     pub fn render_weighted(
         &mut self,
-        sprite: &Sprite,
+        image: &Image,
         x: i32,
         y: i32,
         (width, height): (u32, u32),
@@ -109,11 +109,11 @@ impl Broadside {
     ) {
         // The digits of every coordinate are computed once per column and
         // row, not once per pixel.
-        fill_digits(&mut self.columns, x, sprite.width(), width);
-        fill_digits(&mut self.rows, y, sprite.height(), height);
+        fill_digits(&mut self.columns, x, image.width(), width);
+        fill_digits(&mut self.rows, y, image.height(), height);
         let (columns, rows) = (&self.columns, &self.rows);
         self.pixels.clear();
-        let visible = sprite
+        let visible = image
             .drawn()
             .filter(|&(sx, sy, _)| columns[sx as usize].is_some() && rows[sy as usize].is_some());
         if pois.is_empty() {
@@ -123,8 +123,7 @@ impl Broadside {
                 }
             }
         } else {
-            self.weights
-                .fill(pois, x, y, sprite.width(), sprite.height());
+            self.weights.fill(pois, x, y, image.width(), image.height());
             let peak = f64::from(peak);
             for pixel @ (sx, sy, _) in visible {
                 let w = self.weights.get(sx, sy);
@@ -207,7 +206,7 @@ fn push_line(bytes: &mut Vec<u8>, column: &Digits, row: &Digits, color: Color) {
     bytes.push(b'\n');
 }
 
-/// For a sprite edge of `len` pixels starting at display coordinate `start`:
+/// For an image edge of `len` pixels starting at display coordinate `start`:
 /// the digits of each display coordinate inside `0..max`, `None` outside.
 fn fill_digits(digits: &mut Vec<Option<Digits>>, start: i32, len: u32, max: u32) {
     digits.clear();
@@ -228,9 +227,9 @@ mod tests {
         Xoshiro256PlusPlus::seed_from_u64(seed)
     }
 
-    fn render(sprite: &Sprite, x: i32, y: i32, display: (u32, u32), seed: u64) -> Broadside {
+    fn render(image: &Image, x: i32, y: i32, display: (u32, u32), seed: u64) -> Broadside {
         let mut broadside = Broadside::new();
-        broadside.render(sprite, x, y, display, &mut rng(seed));
+        broadside.render(image, x, y, display, &mut rng(seed));
         broadside
     }
 
@@ -248,9 +247,9 @@ mod tests {
         lines
     }
 
-    fn solid(width: u32, height: u32, rgb: u32) -> Sprite {
+    fn solid(width: u32, height: u32, rgb: u32) -> Image {
         let pixels = vec![Some(Color::from_u32(rgb)); (width * height) as usize];
-        Sprite::new(width, height, pixels).unwrap()
+        Image::new(width, height, pixels).unwrap()
     }
 
     #[test]
@@ -272,14 +271,14 @@ mod tests {
 
     #[test]
     fn colour_is_six_lowercase_hex_digits() {
-        let sprite = Sprite::new(1, 1, vec![Some(Color::from_u32(0x0a0bcd))]).unwrap();
-        let broadside = render(&sprite, 12, 0, (100, 100), 1);
+        let image = Image::new(1, 1, vec![Some(Color::from_u32(0x0a0bcd))]).unwrap();
+        let broadside = render(&image, 12, 0, (100, 100), 1);
         assert_eq!(broadside.bytes(), b"PX 12 0 0a0bcd\n");
     }
 
     #[test]
     fn one_line_per_drawn_pixel_at_the_placed_position() {
-        let sprite = Sprite::new(
+        let image = Image::new(
             2,
             2,
             vec![
@@ -290,7 +289,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let broadside = render(&sprite, 10, 20, (100, 100), 1);
+        let broadside = render(&image, 10, 20, (100, 100), 1);
         assert_eq!(broadside.pixel_count(), 2);
         assert_eq!(
             sorted_lines(&broadside),
@@ -300,10 +299,10 @@ mod tests {
 
     #[test]
     fn leaves_out_pixels_outside_the_display() {
-        let sprite = solid(3, 3, 0xffffff);
-        // Top-left corner off the display: the sprite covers only display
+        let image = solid(3, 3, 0xffffff);
+        // Top-left corner off the display: the image covers only display
         // pixels 0..2 in both directions.
-        let broadside = render(&sprite, -1, -1, (10, 10), 1);
+        let broadside = render(&image, -1, -1, (10, 10), 1);
         assert_eq!(
             sorted_lines(&broadside),
             [
@@ -314,14 +313,14 @@ mod tests {
             ]
         );
         // Bottom-right corner off the display.
-        let broadside = render(&sprite, 8, 9, (10, 10), 1);
+        let broadside = render(&image, 8, 9, (10, 10), 1);
         assert_eq!(sorted_lines(&broadside), ["PX 8 9 ffffff", "PX 9 9 ffffff"]);
     }
 
     #[test]
     fn large_coordinates() {
-        let sprite = solid(2, 1, 0x000001);
-        let broadside = render(&sprite, i32::MAX, 0, (u32::MAX, 1), 1);
+        let image = solid(2, 1, 0x000001);
+        let broadside = render(&image, i32::MAX, 0, (u32::MAX, 1), 1);
         assert_eq!(
             sorted_lines(&broadside),
             ["PX 2147483647 0 000001", "PX 2147483648 0 000001"]
@@ -330,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_sprite_fully_outside_gives_an_empty_broadside() {
-        let sprite = solid(2, 2, 0xffffff);
+        let image = solid(2, 2, 0xffffff);
         for (x, y) in [
             (10, 0),
             (0, 10),
@@ -339,7 +338,7 @@ mod tests {
             (i32::MIN, i32::MIN),
             (i32::MAX, 0),
         ] {
-            let broadside = render(&sprite, x, y, (10, 10), 1);
+            let broadside = render(&image, x, y, (10, 10), 1);
             assert!(broadside.is_empty(), "({x}, {y})");
             assert!(broadside.bytes().is_empty());
         }
@@ -347,12 +346,12 @@ mod tests {
 
     #[test]
     fn every_pixel_once_in_random_order() {
-        let sprite = solid(20, 20, 0x123456);
-        let broadside = render(&sprite, 0, 0, (20, 20), 1);
+        let image = solid(20, 20, 0x123456);
+        let broadside = render(&image, 0, 0, (20, 20), 1);
         let lines = lines(&broadside);
         let unique: HashSet<_> = lines.iter().collect();
         assert_eq!(unique.len(), 400);
-        // Not row by row: the drawn order of a solid sprite would be sorted.
+        // Not row by row: the drawn order of a solid image would be sorted.
         let mut row_order = lines.clone();
         row_order.sort_by_key(|l| {
             let mut parts = l.split(' ').skip(1).map(|n| n.parse::<u32>().unwrap());
@@ -364,10 +363,10 @@ mod tests {
 
     #[test]
     fn order_depends_only_on_the_seed() {
-        let sprite = solid(16, 16, 0xabcdef);
-        let a = render(&sprite, 0, 0, (16, 16), 7);
-        let b = render(&sprite, 0, 0, (16, 16), 7);
-        let c = render(&sprite, 0, 0, (16, 16), 8);
+        let image = solid(16, 16, 0xabcdef);
+        let a = render(&image, 0, 0, (16, 16), 7);
+        let b = render(&image, 0, 0, (16, 16), 7);
+        let c = render(&image, 0, 0, (16, 16), 8);
         assert_eq!(a.bytes(), b.bytes());
         assert_ne!(a.bytes(), c.bytes());
     }
@@ -393,9 +392,9 @@ mod tests {
         counts
     }
 
-    fn render_weighted(sprite: &Sprite, pois: &[Poi], peak: u32, seed: u64) -> Broadside {
+    fn render_weighted(image: &Image, pois: &[Poi], peak: u32, seed: u64) -> Broadside {
         let mut broadside = Broadside::new();
-        broadside.render_weighted(sprite, 0, 0, (100, 100), pois, peak, &mut rng(seed));
+        broadside.render_weighted(image, 0, 0, (100, 100), pois, peak, &mut rng(seed));
         broadside
     }
 
@@ -429,15 +428,15 @@ mod tests {
 
     #[test]
     fn copies_follow_the_weight_on_average() {
-        // A wide sprite, a point at its left edge: near pixels must come far
+        // A wide image, a point at its left edge: near pixels must come far
         // more often than far ones, close to weight * peak.
         let poi = Poi::new(0, 0, 10.0, 1000.0).unwrap();
-        let sprite = solid(40, 1, 0xffffff);
+        let image = solid(40, 1, 0xffffff);
         let mut near = 0;
         let mut far = 0;
         let rounds = 200;
         for seed in 0..rounds {
-            let counts = copies(&render_weighted(&sprite, &[poi], 8, seed));
+            let counts = copies(&render_weighted(&image, &[poi], 8, seed));
             near += counts.get("PX 5 0 ffffff").copied().unwrap_or(0);
             far += counts.get("PX 25 0 ffffff").copied().unwrap_or(0);
         }
@@ -454,9 +453,9 @@ mod tests {
     #[test]
     fn weighted_rendering_depends_only_on_the_seed() {
         let poi = Poi::new(5, 5, 3.0, 8.0).unwrap();
-        let sprite = solid(12, 12, 0x123456);
-        let a = render_weighted(&sprite, &[poi], 8, 3);
-        let b = render_weighted(&sprite, &[poi], 8, 3);
+        let image = solid(12, 12, 0x123456);
+        let a = render_weighted(&image, &[poi], 8, 3);
+        let b = render_weighted(&image, &[poi], 8, 3);
         assert_eq!(a.bytes(), b.bytes());
     }
 

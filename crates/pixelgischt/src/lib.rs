@@ -3,11 +3,11 @@
 pub mod broadside;
 pub mod color;
 pub mod display;
+pub mod image;
 pub mod orders;
 pub mod poi;
-pub mod sprite;
 
 pub use broadside::Broadside;
 pub use color::Color;
+pub use image::{Image, ImageError};
 pub use poi::{Poi, PoiError};
-pub use sprite::{Sprite, SpriteError};

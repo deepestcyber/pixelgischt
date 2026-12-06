@@ -1,5 +1,5 @@
 //! The tracer (plan 0003, part 1): each sailor that logs in gets the display,
-//! one test sprite and one instance of it, which then moves back and forth
+//! one test image and one sprite showing it, which then moves back and forth
 //! across the display.
 //!
 //! The orders are the tracer's protocol, [`pixelgischt::orders`].
@@ -10,17 +10,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::Sprite;
+use pixelgischt::Image;
 use pixelgischt::orders::{self, HELLO, Order};
 
 /// How often the test sprite moves.
 pub const TICK: Duration = Duration::from_millis(50);
 
-/// Edge length of the test sprite, at most; smaller on small displays.
+/// Edge length of the test image, at most; smaller on small displays.
 const SPRITE_SIZE: u32 = 64;
 
+const IMAGE_ID: u32 = 1;
 const SPRITE_ID: u32 = 1;
-const INSTANCE_ID: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TracerError {
@@ -41,17 +41,17 @@ pub struct Tracer {
 }
 
 impl Tracer {
-    /// The test sprite for this display.
-    pub fn sprite(&self) -> Sprite {
+    /// The test image for this display.
+    pub fn image(&self) -> Image {
         let edge = |side: u32| SPRITE_SIZE.min(side / 4).max(1);
         orders::test_pattern(edge(self.size.0), edge(self.size.1))
     }
 
     /// Where the sprite is after `elapsed`: moving right from the left edge,
     /// back at the right edge, and so on, vertically centred.
-    pub fn position(&self, sprite: &Sprite, elapsed: Duration) -> (i32, i32) {
-        let span = u64::from(self.size.0.saturating_sub(sprite.width()));
-        let y = self.size.1.saturating_sub(sprite.height()) / 2;
+    pub fn position(&self, image: &Image, elapsed: Duration) -> (i32, i32) {
+        let span = u64::from(self.size.0.saturating_sub(image.width()));
+        let y = self.size.1.saturating_sub(image.height()) / 2;
         let y = i32::try_from(y).expect("display height fits i32");
         if span == 0 {
             return (0, y);
@@ -75,7 +75,7 @@ impl Tracer {
             return Err(TracerError::NoHello);
         }
         let mut out = io::BufWriter::new(stream);
-        let sprite = self.sprite();
+        let image = self.image();
         send(
             &mut out,
             &Order::Display {
@@ -86,22 +86,22 @@ impl Tracer {
         )?;
         send(
             &mut out,
-            &Order::Sprite {
-                id: SPRITE_ID,
-                sprite: sprite.clone(),
+            &Order::Image {
+                id: IMAGE_ID,
+                image: image.clone(),
             },
         )?;
         let start = Instant::now();
         let mut at = None;
         while !stop.load(Ordering::Relaxed) {
-            let next = self.position(&sprite, start.elapsed());
+            let next = self.position(&image, start.elapsed());
             if at != Some(next) {
                 at = Some(next);
                 send(
                     &mut out,
                     &Order::Place {
-                        instance: INSTANCE_ID,
                         sprite: SPRITE_ID,
+                        image: IMAGE_ID,
                         x: next.0,
                         y: next.1,
                     },
@@ -134,19 +134,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sprite_fits_the_display() {
-        assert_eq!(tracer(1920, 1080, 0).sprite().width(), 64);
-        let small = tracer(64, 48, 0).sprite();
+    fn the_image_fits_the_display() {
+        assert_eq!(tracer(1920, 1080, 0).image().width(), 64);
+        let small = tracer(64, 48, 0).image();
         assert_eq!((small.width(), small.height()), (16, 12));
-        assert_eq!(tracer(2, 2, 0).sprite().width(), 1);
+        assert_eq!(tracer(2, 2, 0).image().width(), 1);
     }
 
     #[test]
     fn moves_back_and_forth() {
         let t = tracer(110, 50, 100);
-        let sprite = t.sprite(); // 27 × 12: span 83, y 19
-        let at = |ms| t.position(&sprite, Duration::from_millis(ms)).0;
-        assert_eq!(t.position(&sprite, Duration::ZERO), (0, 19));
+        let image = t.image(); // 27 × 12: span 83, y 19
+        let at = |ms| t.position(&image, Duration::from_millis(ms)).0;
+        assert_eq!(t.position(&image, Duration::ZERO), (0, 19));
         assert_eq!(at(500), 50);
         assert_eq!(at(830), 83);
         assert_eq!(at(1000), 66);
@@ -157,8 +157,8 @@ mod tests {
     #[test]
     fn stands_still_without_speed_or_room() {
         let t = tracer(100, 50, 0);
-        assert_eq!(t.position(&t.sprite(), Duration::from_secs(5)).0, 0);
+        assert_eq!(t.position(&t.image(), Duration::from_secs(5)).0, 0);
         let t = tracer(1, 1, 100);
-        assert_eq!(t.position(&t.sprite(), Duration::from_secs(5)), (0, 0));
+        assert_eq!(t.position(&t.image(), Duration::from_secs(5)), (0, 0));
     }
 }

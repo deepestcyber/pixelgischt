@@ -17,7 +17,7 @@ use std::mem;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pixelgischt::{Broadside, Color, Poi, Sprite, poi};
+use pixelgischt::{Broadside, Color, Image, Poi, poi};
 use rand::rngs::Xoshiro256PlusPlus;
 
 use crate::fleet::Fleet;
@@ -35,9 +35,9 @@ pub struct Painter {
 }
 
 impl Painter {
-    fn sprite(&mut self, broadside: &mut Broadside, sprite: &Sprite, x: i32, y: i32) {
+    fn sprite(&mut self, broadside: &mut Broadside, image: &Image, x: i32, y: i32) {
         broadside.render_weighted(
-            sprite,
+            image,
             x,
             y,
             self.display,
@@ -77,7 +77,8 @@ pub struct Battery {
     painter: Painter,
     /// Colour of the wakes.
     background: Color,
-    sprites: Vec<Sprite>,
+    /// Per sprite: the image it shows.
+    images: Vec<Image>,
     /// Per sprite: where it is, `None` once removed.
     at: Vec<Option<(i32, i32)>>,
     /// The broadsides published, one per sprite.
@@ -91,18 +92,18 @@ pub struct Battery {
 }
 
 impl Battery {
-    /// Renders every sprite where it is placed, as `(sprite, x, y)`. Wakes
+    /// Renders every sprite where it is placed, as `(image, x, y)`. Wakes
     /// are drawn in `background`.
     pub fn new(
-        sprites: Vec<(Sprite, i32, i32)>,
+        sprites: Vec<(Image, i32, i32)>,
         mut painter: Painter,
         background: Color,
     ) -> Battery {
         let current = sprites
             .iter()
-            .map(|(sprite, x, y)| {
+            .map(|(image, x, y)| {
                 let mut broadside = Broadside::new();
-                painter.sprite(&mut broadside, sprite, *x, *y);
+                painter.sprite(&mut broadside, image, *x, *y);
                 Arc::new(broadside)
             })
             .collect();
@@ -111,43 +112,43 @@ impl Battery {
             background,
             at: sprites.iter().map(|&(_, x, y)| Some((x, y))).collect(),
             spares: sprites.iter().map(|_| Arc::default()).collect(),
-            sprites: sprites.into_iter().map(|(sprite, _, _)| sprite).collect(),
+            images: sprites.into_iter().map(|(image, _, _)| image).collect(),
             current,
             wake: Vec::new(),
             times: RenderTimes::default(),
         }
     }
 
-    /// Adds a sprite at `x`, `y` and renders it; returns its index. Like
+    /// Adds a sprite showing `image` at `x`, `y` and renders it; returns its index. Like
     /// [`place`](Battery::place), it is fired only after
     /// [`publish`](Battery::publish).
-    pub fn add(&mut self, sprite: Sprite, x: i32, y: i32) -> usize {
+    pub fn add(&mut self, image: Image, x: i32, y: i32) -> usize {
         let mut broadside = Broadside::new();
         let started = Instant::now();
-        self.painter.sprite(&mut broadside, &sprite, x, y);
+        self.painter.sprite(&mut broadside, &image, x, y);
         self.times.add(started.elapsed());
-        self.sprites.push(sprite);
+        self.images.push(image);
         self.at.push(Some((x, y)));
         self.current.push(Arc::new(broadside));
         self.spares.push(Arc::default());
-        self.sprites.len() - 1
+        self.images.len() - 1
     }
 
     pub fn len(&self) -> usize {
-        self.sprites.len()
+        self.images.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sprites.is_empty()
+        self.images.is_empty()
     }
 
-    /// Sprite `index` and where it is, `None` once removed.
+    /// The image of sprite `index` and where it is, `None` once removed.
     ///
     /// # Panics
     ///
     /// If there is no sprite `index`.
-    pub fn sprite(&self, index: usize) -> (&Sprite, Option<(i32, i32)>) {
-        (&self.sprites[index], self.at[index])
+    pub fn sprite(&self, index: usize) -> (&Image, Option<(i32, i32)>) {
+        (&self.images[index], self.at[index])
     }
 
     /// The current broadsides, one per sprite.
@@ -173,7 +174,7 @@ impl Battery {
         let mut next = self.spare(index);
         let broadside = Arc::get_mut(&mut next).expect("a spare has no other owner");
         let started = Instant::now();
-        self.painter.sprite(broadside, &self.sprites[index], x, y);
+        self.painter.sprite(broadside, &self.images[index], x, y);
         self.times.add(started.elapsed());
         self.put(index, next);
         true
@@ -201,12 +202,12 @@ impl Battery {
     /// Hands the current broadsides to the fleet, with the wake since the
     /// last publish as a salvo.
     pub fn publish(&mut self, fleet: &Fleet) {
-        let (sprites, at, color) = (&self.sprites, &self.at, self.background);
+        let (images, at, color) = (&self.images, &self.at, self.background);
         // A pixel left and covered again since stays the sprite's.
         let lines: Vec<(u32, u32, Color)> = self
             .wake
             .drain(..)
-            .filter(|&(i, x, y)| !covers(&sprites[i], at[i], x, y))
+            .filter(|&(i, x, y)| !covers(&images[i], at[i], x, y))
             .map(|(_, x, y)| (x, y, color))
             .collect();
         let salvo = (!lines.is_empty()).then(|| {
@@ -228,16 +229,16 @@ impl Battery {
         let Some((ox, oy)) = old else {
             return;
         };
-        let sprite = &self.sprites[index];
+        let image = &self.images[index];
         let at = self.at[index];
         let (width, height) = self.painter.display;
-        for (sx, sy, _) in sprite.drawn() {
+        for (sx, sy, _) in image.drawn() {
             let x = i64::from(ox) + i64::from(sx);
             let y = i64::from(oy) + i64::from(sy);
             let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
                 continue;
             };
-            if x >= width || y >= height || covers(sprite, at, x, y) {
+            if x >= width || y >= height || covers(image, at, x, y) {
                 continue;
             }
             // A pixel never sent needs no clearing.
@@ -264,16 +265,16 @@ impl Battery {
     }
 }
 
-/// Whether `sprite` at `at` draws the display pixel `x`, `y`.
-fn covers(sprite: &Sprite, at: Option<(i32, i32)>, x: u32, y: u32) -> bool {
+/// Whether `image` at `at` draws the display pixel `x`, `y`.
+fn covers(image: &Image, at: Option<(i32, i32)>, x: u32, y: u32) -> bool {
     let Some((ax, ay)) = at else {
         return false;
     };
     let sx = i64::from(x) - i64::from(ax);
     let sy = i64::from(y) - i64::from(ay);
     match (u32::try_from(sx), u32::try_from(sy)) {
-        (Ok(sx), Ok(sy)) if sx < sprite.width() && sy < sprite.height() => {
-            sprite.get(sx, sy).is_some()
+        (Ok(sx), Ok(sy)) if sx < image.width() && sy < image.height() => {
+            image.get(sx, sy).is_some()
         }
         _ => false,
     }
@@ -285,8 +286,8 @@ pub(crate) mod tests {
     use rand::SeedableRng;
     use std::collections::HashMap;
 
-    pub(crate) fn solid(width: u32, height: u32) -> Sprite {
-        Sprite::new(
+    pub(crate) fn solid(width: u32, height: u32) -> Image {
+        Image::new(
             width,
             height,
             vec![Some(Color::from_u32(0x123456)); (width * height) as usize],

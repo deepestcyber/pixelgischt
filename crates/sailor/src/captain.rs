@@ -2,13 +2,13 @@
 //!
 //! The tracer's protocol, [`pixelgischt::orders`]: the sailor sends
 //! [`HELLO`], the captain answers where the display is and how big, then
-//! sends sprites, places and removes instances of them, and publishes.
+//! sends images, places and removes sprites showing them, and publishes.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io::{self, BufRead, Write};
 
-use pixelgischt::Sprite;
+use pixelgischt::Image;
 use pixelgischt::orders::{HELLO, Order, OrderError};
 
 use crate::battery::Battery;
@@ -26,8 +26,8 @@ pub enum CaptainError {
     Order(#[from] OrderError),
     #[error("the captain sent DISPLAY again")]
     DisplayAgain,
-    #[error("the captain placed sprite {0}, which it never sent")]
-    UnknownSprite(u32),
+    #[error("the captain showed image {0}, which it never sent")]
+    UnknownImage(u32),
 }
 
 /// Where the display is and its size, as the captain says.
@@ -58,13 +58,13 @@ pub fn login(reader: &mut impl BufRead, writer: &mut impl Write) -> Result<Stati
     }
 }
 
-/// What the captain has sent so far: sprites by id, and which battery slot
-/// each instance is.
+/// What the captain has sent so far: images by id, and which battery slot
+/// each sprite is.
 #[derive(Debug, Default)]
 pub struct Orders {
-    sprites: HashMap<u32, Sprite>,
-    /// Instance id to its sprite id and battery index.
-    instances: HashMap<u32, (u32, usize)>,
+    images: HashMap<u32, Image>,
+    /// Sprite id to its image id and battery index.
+    sprites: HashMap<u32, (u32, usize)>,
 }
 
 impl Orders {
@@ -78,37 +78,37 @@ impl Orders {
     ) -> Result<(), CaptainError> {
         match order {
             Order::Display { .. } => return Err(CaptainError::DisplayAgain),
-            Order::Sprite { id, sprite } => {
-                self.sprites.insert(id, sprite);
+            Order::Image { id, image } => {
+                self.images.insert(id, image);
             }
             Order::Place {
-                instance,
                 sprite,
+                image,
                 x,
                 y,
             } => {
-                let image = self
-                    .sprites
-                    .get(&sprite)
-                    .ok_or(CaptainError::UnknownSprite(sprite))?;
-                match self.instances.entry(instance) {
-                    Entry::Occupied(slot) if slot.get().0 == sprite => {
+                let pixels = self
+                    .images
+                    .get(&image)
+                    .ok_or(CaptainError::UnknownImage(image))?;
+                match self.sprites.entry(sprite) {
+                    Entry::Occupied(slot) if slot.get().0 == image => {
                         battery.place(slot.get().1, x, y);
                     }
                     Entry::Occupied(mut slot) => {
-                        // Another sprite: the old slot goes, a new one
+                        // Another image: the old slot goes, a new one
                         // comes. The tracer keeps emptied slots.
                         battery.remove(slot.get().1);
-                        *slot.get_mut() = (sprite, battery.add(image.clone(), x, y));
+                        *slot.get_mut() = (image, battery.add(pixels.clone(), x, y));
                     }
                     Entry::Vacant(slot) => {
-                        slot.insert((sprite, battery.add(image.clone(), x, y)));
+                        slot.insert((image, battery.add(pixels.clone(), x, y)));
                     }
                 }
             }
-            Order::Remove { instance } => {
+            Order::Remove { sprite } => {
                 // Removing what is not there is no harm.
-                if let Some(&(_, index)) = self.instances.get(&instance) {
+                if let Some(&(_, index)) = self.sprites.get(&sprite) {
                     battery.remove(index);
                 }
             }
@@ -183,24 +183,24 @@ mod tests {
 
     #[test]
     fn obeys_until_the_captain_closes() {
-        // The test battery holds two sprites already; instances come after.
+        // The test battery holds two sprites already; the captain's come after.
         let mut battery = battery();
         let fleet = Fleet::new(battery.broadsides());
         let script = lines(&[
-            Order::Sprite {
+            Order::Image {
                 id: 1,
-                sprite: solid(2, 1),
+                image: solid(2, 1),
             },
             Order::Place {
-                instance: 7,
-                sprite: 1,
+                sprite: 7,
+                image: 1,
                 x: 10,
                 y: 0,
             },
             Order::Publish,
             Order::Place {
-                instance: 7,
-                sprite: 1,
+                sprite: 7,
+                image: 1,
                 x: 12,
                 y: 0,
             },
@@ -213,38 +213,38 @@ mod tests {
     }
 
     #[test]
-    fn instances_are_placed_changed_and_removed() {
+    fn sprites_are_placed_changed_and_removed() {
         let mut battery = battery();
         let fleet = Fleet::new(battery.broadsides());
         let mut orders = Orders::default();
         let mut run = |order, battery: &mut Battery| orders.carry_out(order, battery, &fleet);
         for id in [1, 2] {
             run(
-                Order::Sprite {
+                Order::Image {
                     id,
-                    sprite: test_pattern(id, 1),
+                    image: test_pattern(id, 1),
                 },
                 &mut battery,
             )
             .unwrap();
         }
-        let place = |instance, sprite, x| Order::Place {
-            instance,
+        let place = |sprite, image, x| Order::Place {
             sprite,
+            image,
             x,
             y: 0,
         };
         run(place(5, 1, 3), &mut battery).unwrap();
         run(place(5, 1, 4), &mut battery).unwrap();
         assert_eq!((battery.len(), battery.sprite(2).1), (3, Some((4, 0))));
-        // Another sprite for the same instance: a new slot.
+        // Another image for the same sprite: a new slot.
         run(place(5, 2, 8), &mut battery).unwrap();
         assert_eq!(battery.len(), 4);
         assert_eq!(battery.sprite(2).1, None);
         assert_eq!(battery.sprite(3).0.width(), 2);
-        run(Order::Remove { instance: 5 }, &mut battery).unwrap();
+        run(Order::Remove { sprite: 5 }, &mut battery).unwrap();
         assert_eq!(battery.sprite(3).1, None);
-        run(Order::Remove { instance: 99 }, &mut battery).unwrap();
+        run(Order::Remove { sprite: 99 }, &mut battery).unwrap();
         // Placed again after removal: the same slot.
         run(place(5, 2, 9), &mut battery).unwrap();
         assert_eq!((battery.len(), battery.sprite(3).1), (4, Some((9, 0))));
@@ -256,14 +256,14 @@ mod tests {
         let fleet = Fleet::new(battery.broadsides());
         let mut orders = Orders::default();
         let place = Order::Place {
-            instance: 1,
-            sprite: 3,
+            sprite: 1,
+            image: 3,
             x: 0,
             y: 0,
         };
         assert!(matches!(
             orders.carry_out(place, &mut battery, &fleet),
-            Err(CaptainError::UnknownSprite(3))
+            Err(CaptainError::UnknownImage(3))
         ));
         let display = Order::Display {
             address: "a:1".into(),

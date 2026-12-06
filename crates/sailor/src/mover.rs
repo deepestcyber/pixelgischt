@@ -57,10 +57,10 @@ impl Mover {
     pub fn new(battery: Battery, velocity: (f64, f64), display: (u32, u32)) -> Mover {
         let (starts, ranges) = (0..battery.len())
             .map(|i| {
-                let (sprite, start) = battery.sprite(i);
+                let (image, start) = battery.sprite(i);
                 let ranges = (
-                    range(sprite.width(), display.0),
-                    range(sprite.height(), display.1),
+                    range(image.width(), display.0),
+                    range(image.height(), display.1),
                 );
                 // A removed sprite would start at the origin; the test
                 // movement never removes one.

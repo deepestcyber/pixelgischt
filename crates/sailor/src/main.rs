@@ -34,9 +34,9 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
         .context("--display is needed without --captain")?;
     let mut sprites = Vec::with_capacity(config.sprites.len());
     for placement in &config.sprites {
-        let sprite = load::load_png(&placement.path)
-            .with_context(|| format!("loading sprite {}", placement.path.display()))?;
-        sprites.push((sprite, placement.x, placement.y));
+        let image = load::load_png(&placement.path)
+            .with_context(|| format!("loading image {}", placement.path.display()))?;
+        sprites.push((image, placement.x, placement.y));
     }
 
     // The first connection asks for the size and then streams too.

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::Stats;
-use pixelgischt::{Broadside, Color, Sprite, display};
+use pixelgischt::{Broadside, Color, Image, display};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
@@ -23,13 +23,13 @@ use sailor::output::{self, Aim};
 
 const SIZE: (u32, u32) = (64, 48);
 
-/// A sprite with a different colour in every pixel, so each pixel shows
+/// An image with a different colour in every pixel, so each pixel shows
 /// whether it arrived.
-fn sprite(width: u32, height: u32) -> Sprite {
+fn image(width: u32, height: u32) -> Image {
     let pixels = (0..width * height)
         .map(|i| Some(Color::from_u32(0x10_0000 + i)))
         .collect();
-    Sprite::new(width, height, pixels).unwrap()
+    Image::new(width, height, pixels).unwrap()
 }
 
 fn drydock(listener: TcpListener, max_per_host: Option<usize>) -> (Arc<Canvas>, Arc<Stats>) {
@@ -103,23 +103,17 @@ impl Drop for Sailor {
     }
 }
 
-fn render(sprite: &Sprite, x: i32, y: i32) -> Arc<Broadside> {
+fn render(image: &Image, x: i32, y: i32) -> Arc<Broadside> {
     let mut broadside = Broadside::new();
-    broadside.render(
-        sprite,
-        x,
-        y,
-        SIZE,
-        &mut Xoshiro256PlusPlus::seed_from_u64(1),
-    );
+    broadside.render(image, x, y, SIZE, &mut Xoshiro256PlusPlus::seed_from_u64(1));
     Arc::new(broadside)
 }
 
-/// Waits until every pixel of `sprite` at `x`, `y` shows on the canvas.
-fn wait_for(canvas: &Canvas, sprite: &Sprite, x: u32, y: u32) {
+/// Waits until every pixel of `image` at `x`, `y` shows on the canvas.
+fn wait_for(canvas: &Canvas, image: &Image, x: u32, y: u32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let missing = sprite
+        let missing = image
             .drawn()
             .filter(|&(sx, sy, c)| {
                 canvas.get(x + sx, y + sy).map(|p| p.to_u32()) != Some(c.to_u32())
@@ -147,7 +141,7 @@ fn one_connection_draws_every_pixel() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (canvas, stats) = drydock(listener, None);
-    let ship = sprite(20, 10);
+    let ship = image(20, 10);
     let sailor = Sailor::start(addr, vec![render(&ship, 5, 7)], 1);
     wait_for(&canvas, &ship, 5, 7);
     assert_clean(sailor, &stats);
@@ -158,7 +152,7 @@ fn several_sprites_and_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (canvas, stats) = drydock(listener, None);
-    let (a, b) = (sprite(16, 16), sprite(8, 30));
+    let (a, b) = (image(16, 16), image(8, 30));
     let sailor = Sailor::start(addr, vec![render(&a, 0, 0), render(&b, 40, 10)], 4);
     wait_for(&canvas, &a, 0, 0);
     wait_for(&canvas, &b, 40, 10);
@@ -171,7 +165,7 @@ fn refused_connections_lose_no_pixels() {
     let addr = listener.local_addr().unwrap();
     // One connection per host: of three, two are refused over and over.
     let (canvas, stats) = drydock(listener, Some(1));
-    let ship = sprite(30, 20);
+    let ship = image(30, 20);
     let sailor = Sailor::start(addr, vec![render(&ship, 10, 10)], 3);
     wait_for(&canvas, &ship, 10, 10);
     assert_clean(sailor, &stats);
@@ -192,7 +186,7 @@ fn reconnects_after_the_display_drops_the_connection() {
         drop(first);
         server::serve(listener, shared, counted, None);
     });
-    let ship = sprite(10, 10);
+    let ship = image(10, 10);
     let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 1);
     wait_for(&canvas, &ship, 0, 0);
     assert_clean(sailor, &stats);
@@ -203,7 +197,7 @@ fn a_moved_sprite_shows_at_its_new_place() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (canvas, stats) = drydock(listener, None);
-    let ship = sprite(10, 10);
+    let ship = image(10, 10);
     let sailor = Sailor::start(addr, vec![render(&ship, 0, 0)], 2);
     wait_for(&canvas, &ship, 0, 0);
     sailor.fleet.store(vec![render(&ship, 30, 20)], None);
@@ -216,7 +210,7 @@ fn a_moved_sprite_leaves_no_trail() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (canvas, stats) = drydock(listener, None);
-    let ship = sprite(10, 10);
+    let ship = image(10, 10);
     let painter = Painter {
         display: SIZE,
         pois: Vec::new(),
@@ -256,7 +250,7 @@ fn many_moves_of_big_sprites_send_only_valid_lines() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (canvas, stats) = drydock_sized(listener, BIG, None);
-    let ship = sprite(150, 120);
+    let ship = image(150, 120);
     let painter = Painter {
         display: BIG,
         pois: Vec::new(),

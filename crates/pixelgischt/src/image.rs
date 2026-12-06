@@ -1,7 +1,7 @@
-//! Sprites: rectangular images that games place on the display.
+//! Images: the pictures that sprites show on the display.
 //!
-//! A sprite is drawn exactly as it is, pixel for pixel; nothing in
-//! pixelgischt scales it.
+//! An image holds its pixels as they are. How a sprite draws it, such as
+//! scaled or rotated, is up to the sprite.
 
 use crate::color::Color;
 
@@ -10,7 +10,7 @@ use crate::color::Color;
 pub const ALPHA_THRESHOLD: u8 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SpriteError {
+pub enum ImageError {
     #[error("width and height must be at least 1")]
     Empty,
     #[error("expected {expected} pixel values for the size, got {actual}")]
@@ -19,36 +19,36 @@ pub enum SpriteError {
 
 /// A rectangular image whose pixels are either a colour or transparent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sprite {
+pub struct Image {
     width: u32,
     height: u32,
     /// Row by row; `None` is transparent.
     pixels: Vec<Option<Color>>,
 }
 
-impl Sprite {
-    /// A sprite from its pixels, row by row.
-    pub fn new(width: u32, height: u32, pixels: Vec<Option<Color>>) -> Result<Sprite, SpriteError> {
+impl Image {
+    /// An image from its pixels, row by row.
+    pub fn new(width: u32, height: u32, pixels: Vec<Option<Color>>) -> Result<Image, ImageError> {
         let expected = area(width, height)?;
         if pixels.len() != expected {
-            return Err(SpriteError::Length {
+            return Err(ImageError::Length {
                 expected,
                 actual: pixels.len(),
             });
         }
-        Ok(Sprite {
+        Ok(Image {
             width,
             height,
             pixels,
         })
     }
 
-    /// A sprite from 8-bit RGBA bytes, row by row. Pixels below
+    /// An image from 8-bit RGBA bytes, row by row. Pixels below
     /// [`ALPHA_THRESHOLD`] are transparent; the others are drawn opaque.
-    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Sprite, SpriteError> {
+    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Image, ImageError> {
         let expected = area(width, height)?;
         if rgba.len() != expected * 4 {
-            return Err(SpriteError::Length {
+            return Err(ImageError::Length {
                 expected: expected * 4,
                 actual: rgba.len(),
             });
@@ -59,7 +59,7 @@ impl Sprite {
             .iter()
             .map(|&[r, g, b, a]| (a >= ALPHA_THRESHOLD).then(|| Color::from_rgb(r, g, b)))
             .collect();
-        Ok(Sprite {
+        Ok(Image {
             width,
             height,
             pixels,
@@ -98,9 +98,9 @@ impl Sprite {
     }
 }
 
-fn area(width: u32, height: u32) -> Result<usize, SpriteError> {
+fn area(width: u32, height: u32) -> Result<usize, ImageError> {
     if width == 0 || height == 0 {
-        return Err(SpriteError::Empty);
+        return Err(ImageError::Empty);
     }
     Ok(width as usize * height as usize)
 }
@@ -114,19 +114,19 @@ mod tests {
 
     #[test]
     fn new_keeps_size_and_pixels() {
-        let sprite = Sprite::new(2, 1, vec![Some(RED), None]).unwrap();
-        assert_eq!((sprite.width(), sprite.height()), (2, 1));
-        assert_eq!(sprite.get(0, 0), Some(RED));
-        assert_eq!(sprite.get(1, 0), None);
+        let image = Image::new(2, 1, vec![Some(RED), None]).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 1));
+        assert_eq!(image.get(0, 0), Some(RED));
+        assert_eq!(image.get(1, 0), None);
     }
 
     #[test]
     fn new_refuses_empty_sizes_and_wrong_lengths() {
-        assert_eq!(Sprite::new(0, 1, vec![]), Err(SpriteError::Empty));
-        assert_eq!(Sprite::new(1, 0, vec![]), Err(SpriteError::Empty));
+        assert_eq!(Image::new(0, 1, vec![]), Err(ImageError::Empty));
+        assert_eq!(Image::new(1, 0, vec![]), Err(ImageError::Empty));
         assert_eq!(
-            Sprite::new(2, 2, vec![None; 3]),
-            Err(SpriteError::Length {
+            Image::new(2, 2, vec![None; 3]),
+            Err(ImageError::Length {
                 expected: 4,
                 actual: 3
             })
@@ -135,10 +135,10 @@ mod tests {
 
     #[test]
     fn get_outside_is_none() {
-        let sprite = Sprite::new(1, 1, vec![Some(RED)]).unwrap();
-        assert_eq!(sprite.get(1, 0), None);
-        assert_eq!(sprite.get(0, 1), None);
-        assert_eq!(sprite.get(u32::MAX, u32::MAX), None);
+        let image = Image::new(1, 1, vec![Some(RED)]).unwrap();
+        assert_eq!(image.get(1, 0), None);
+        assert_eq!(image.get(0, 1), None);
+        assert_eq!(image.get(u32::MAX, u32::MAX), None);
     }
 
     #[test]
@@ -149,42 +149,42 @@ mod tests {
             0, 255, 0, 127, // just below: transparent
             9, 9, 9, 0, // fully transparent
         ];
-        let sprite = Sprite::from_rgba(2, 2, &rgba).unwrap();
-        assert_eq!(sprite.get(0, 0), Some(RED));
-        assert_eq!(sprite.get(1, 0), Some(BLUE));
-        assert_eq!(sprite.get(0, 1), None);
-        assert_eq!(sprite.get(1, 1), None);
+        let image = Image::from_rgba(2, 2, &rgba).unwrap();
+        assert_eq!(image.get(0, 0), Some(RED));
+        assert_eq!(image.get(1, 0), Some(BLUE));
+        assert_eq!(image.get(0, 1), None);
+        assert_eq!(image.get(1, 1), None);
     }
 
     #[test]
     fn from_rgba_refuses_wrong_lengths() {
         assert_eq!(
-            Sprite::from_rgba(1, 1, &[0, 0, 0]),
-            Err(SpriteError::Length {
+            Image::from_rgba(1, 1, &[0, 0, 0]),
+            Err(ImageError::Length {
                 expected: 4,
                 actual: 3
             })
         );
-        assert_eq!(Sprite::from_rgba(0, 1, &[]), Err(SpriteError::Empty));
+        assert_eq!(Image::from_rgba(0, 1, &[]), Err(ImageError::Empty));
     }
 
     #[test]
     fn drawn_lists_opaque_pixels_row_by_row() {
-        let sprite = Sprite::new(
+        let image = Image::new(
             3,
             2,
             vec![None, Some(RED), None, Some(BLUE), None, Some(RED)],
         )
         .unwrap();
-        let drawn: Vec<_> = sprite.drawn().collect();
+        let drawn: Vec<_> = image.drawn().collect();
         assert_eq!(drawn, [(1, 0, RED), (0, 1, BLUE), (2, 1, RED)]);
-        assert_eq!(sprite.drawn_count(), 3);
+        assert_eq!(image.drawn_count(), 3);
     }
 
     #[test]
     fn fully_transparent_sprite_draws_nothing() {
-        let sprite = Sprite::new(4, 4, vec![None; 16]).unwrap();
-        assert_eq!(sprite.drawn().count(), 0);
-        assert_eq!(sprite.drawn_count(), 0);
+        let image = Image::new(4, 4, vec![None; 16]).unwrap();
+        assert_eq!(image.drawn().count(), 0);
+        assert_eq!(image.drawn_count(), 0);
     }
 }

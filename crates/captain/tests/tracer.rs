@@ -54,8 +54,8 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
         speed: 10,
         tick: Duration::from_millis(5),
     };
-    let sprite = tracer.sprite();
-    let start = tracer.position(&sprite, Duration::ZERO);
+    let image = tracer.image();
+    let start = tracer.position(&image, Duration::ZERO);
     let stop_captain = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&stop_captain);
     let captain_thread = thread::spawn(move || {
@@ -93,7 +93,7 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
     // stays there at 10 px/s; once the sprite has moved on, its wake turns
     // that place black again.
     let (x, y) = (start.0 as u32, start.1 as u32);
-    let corner = sprite.get(0, 0).unwrap();
+    let corner = image.get(0, 0).unwrap();
     wait_for(&canvas, x, y, corner, "the sprite");
     wait_for(&canvas, x, y, Color::BLACK, "the wake");
 

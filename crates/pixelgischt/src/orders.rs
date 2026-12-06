@@ -8,7 +8,7 @@
 //! [`Order::Display`], then sends the other orders.
 
 use crate::color::Color;
-use crate::sprite::{Sprite, SpriteError};
+use crate::image::{Image, ImageError};
 
 /// The line a sailor opens with, without its line break.
 pub const HELLO: &str = "HELLO sailor";
@@ -22,18 +22,18 @@ pub enum Order {
         width: u32,
         height: u32,
     },
-    /// A sprite to keep under `id`.
-    Sprite { id: u32, sprite: Sprite },
-    /// Puts instance `instance` of sprite `sprite` at `x`, `y`: creates it,
+    /// An image to keep under `id`.
+    Image { id: u32, image: Image },
+    /// Puts sprite `sprite`, showing image `image`, at `x`, `y`: creates it,
     /// or moves it if it exists.
     Place {
-        instance: u32,
         sprite: u32,
+        image: u32,
         x: i32,
         y: i32,
     },
-    /// Takes an instance off the display.
-    Remove { instance: u32 },
+    /// Takes a sprite off the display.
+    Remove { sprite: u32 },
     /// The end of a batch: what came before goes onto the display together.
     Publish,
 }
@@ -46,10 +46,10 @@ pub enum OrderError {
     Fields(&'static str),
     #[error("'{0}' has a field that is not a number")]
     Number(&'static str),
-    #[error("the pixels of a sprite are not 8 hex digits each")]
+    #[error("the pixels of an image are not 8 hex digits each")]
     Pixels,
-    #[error("a sprite does not fit its pixels")]
-    Sprite(#[from] SpriteError),
+    #[error("an image does not fit its pixels")]
+    Image(#[from] ImageError),
 }
 
 impl Order {
@@ -61,12 +61,12 @@ impl Order {
                 width,
                 height,
             } => format!("DISPLAY {address} {width} {height}"),
-            Order::Sprite { id, sprite } => {
-                let mut line = format!("SPRITE {id} {} {} ", sprite.width(), sprite.height());
-                line.reserve(sprite.width() as usize * sprite.height() as usize * 8);
-                for y in 0..sprite.height() {
-                    for x in 0..sprite.width() {
-                        match sprite.get(x, y) {
+            Order::Image { id, image } => {
+                let mut line = format!("IMAGE {id} {} {} ", image.width(), image.height());
+                line.reserve(image.width() as usize * image.height() as usize * 8);
+                for y in 0..image.height() {
+                    for x in 0..image.width() {
+                        match image.get(x, y) {
                             Some(color) => {
                                 let (r, g, b) = color.to_rgb();
                                 line.push_str(&format!("{r:02x}{g:02x}{b:02x}ff"));
@@ -78,12 +78,12 @@ impl Order {
                 line
             }
             Order::Place {
-                instance,
                 sprite,
+                image,
                 x,
                 y,
-            } => format!("PLACE {instance} {sprite} {x} {y}"),
-            Order::Remove { instance } => format!("REMOVE {instance}"),
+            } => format!("PLACE {sprite} {image} {x} {y}"),
+            Order::Remove { sprite } => format!("REMOVE {sprite}"),
             Order::Publish => "PUBLISH".to_string(),
         }
     }
@@ -102,33 +102,33 @@ impl Order {
                     height: number(height, "DISPLAY")?,
                 })
             }
-            "SPRITE" => {
+            "IMAGE" => {
                 let [_, id, width, height, pixels] = fields[..] else {
-                    return Err(OrderError::Fields("SPRITE"));
+                    return Err(OrderError::Fields("IMAGE"));
                 };
-                let (width, height) = (number(width, "SPRITE")?, number(height, "SPRITE")?);
-                Ok(Order::Sprite {
-                    id: number(id, "SPRITE")?,
-                    sprite: Sprite::from_rgba(width, height, &hex_bytes(pixels)?)?,
+                let (width, height) = (number(width, "IMAGE")?, number(height, "IMAGE")?);
+                Ok(Order::Image {
+                    id: number(id, "IMAGE")?,
+                    image: Image::from_rgba(width, height, &hex_bytes(pixels)?)?,
                 })
             }
             "PLACE" => {
-                let [_, instance, sprite, x, y] = fields[..] else {
+                let [_, sprite, image, x, y] = fields[..] else {
                     return Err(OrderError::Fields("PLACE"));
                 };
                 Ok(Order::Place {
-                    instance: number(instance, "PLACE")?,
                     sprite: number(sprite, "PLACE")?,
+                    image: number(image, "PLACE")?,
                     x: number(x, "PLACE")?,
                     y: number(y, "PLACE")?,
                 })
             }
             "REMOVE" => {
-                let [_, instance] = fields[..] else {
+                let [_, sprite] = fields[..] else {
                     return Err(OrderError::Fields("REMOVE"));
                 };
                 Ok(Order::Remove {
-                    instance: number(instance, "REMOVE")?,
+                    sprite: number(sprite, "REMOVE")?,
                 })
             }
             "PUBLISH" if fields.len() == 1 => Ok(Order::Publish),
@@ -158,8 +158,8 @@ fn hex_bytes(text: &str) -> Result<Vec<u8>, OrderError> {
         .collect()
 }
 
-/// A sprite of colour gradients, without holes, for the captain's tracer.
-pub fn test_pattern(width: u32, height: u32) -> Sprite {
+/// An image of colour gradients, without holes, for the captain's tracer.
+pub fn test_pattern(width: u32, height: u32) -> Image {
     let pixels = (0..height)
         .flat_map(|y| {
             (0..width).map(move |x| {
@@ -169,7 +169,7 @@ pub fn test_pattern(width: u32, height: u32) -> Sprite {
             })
         })
         .collect();
-    Sprite::new(width, height, pixels).expect("width × height pixels")
+    Image::new(width, height, pixels).expect("width × height pixels")
 }
 
 #[cfg(test)]
@@ -190,28 +190,28 @@ mod tests {
             width: 1920,
             height: 1080,
         });
-        round_trip(Order::Sprite {
+        round_trip(Order::Image {
             id: 7,
-            sprite: test_pattern(5, 3),
+            image: test_pattern(5, 3),
         });
         round_trip(Order::Place {
-            instance: 1,
-            sprite: 7,
+            sprite: 1,
+            image: 7,
             x: -20,
             y: 1079,
         });
-        round_trip(Order::Remove { instance: 1 });
+        round_trip(Order::Remove { sprite: 1 });
         round_trip(Order::Publish);
     }
 
     #[test]
     fn transparent_pixels_survive() {
-        let sprite = Sprite::new(2, 1, vec![None, Some(Color::from_u32(0x123456))]).unwrap();
-        let line = Order::Sprite { id: 1, sprite }.to_line();
-        assert_eq!(line, "SPRITE 1 2 1 00000000123456ff");
-        round_trip(Order::Sprite {
+        let image = Image::new(2, 1, vec![None, Some(Color::from_u32(0x123456))]).unwrap();
+        let line = Order::Image { id: 1, image }.to_line();
+        assert_eq!(line, "IMAGE 1 2 1 00000000123456ff");
+        round_trip(Order::Image {
             id: 1,
-            sprite: Sprite::new(2, 1, vec![None, Some(Color::from_u32(0x123456))]).unwrap(),
+            image: Image::new(2, 1, vec![None, Some(Color::from_u32(0x123456))]).unwrap(),
         });
     }
 
@@ -227,16 +227,16 @@ mod tests {
             ("PLACE -1 2 3 4", OrderError::Number("PLACE")),
             ("REMOVE", OrderError::Fields("REMOVE")),
             ("PUBLISH now", OrderError::Fields("PUBLISH")),
-            ("SPRITE 1 1 1 0000000", OrderError::Pixels),
-            ("SPRITE 1 1 1 zz000000", OrderError::Pixels),
+            ("IMAGE 1 1 1 0000000", OrderError::Pixels),
+            ("IMAGE 1 1 1 zz000000", OrderError::Pixels),
             (
-                "SPRITE 1 2 1 00000000",
-                OrderError::Sprite(SpriteError::Length {
+                "IMAGE 1 2 1 00000000",
+                OrderError::Image(ImageError::Length {
                     expected: 8,
                     actual: 4,
                 }),
             ),
-            ("SPRITE 1 0 0 ", OrderError::Sprite(SpriteError::Empty)),
+            ("IMAGE 1 0 0 ", OrderError::Image(ImageError::Empty)),
         ] {
             assert_eq!(Order::parse(line), Err(error), "{line:?}");
         }
@@ -244,8 +244,8 @@ mod tests {
 
     #[test]
     fn the_test_pattern_has_no_holes() {
-        let sprite = test_pattern(16, 8);
-        assert_eq!(sprite.drawn_count(), 16 * 8);
-        assert_ne!(sprite.get(0, 0), sprite.get(15, 7));
+        let image = test_pattern(16, 8);
+        assert_eq!(image.drawn_count(), 16 * 8);
+        assert_ne!(image.get(0, 0), image.get(15, 7));
     }
 }
