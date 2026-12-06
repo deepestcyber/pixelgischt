@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::io::BufReader;
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -21,9 +21,14 @@ use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{Orders, login, obey, ping};
+use sailor::captain::{Orders, Pace, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
+
+const PACE: Pace = Pace {
+    silence: SILENCE,
+    frame: Duration::from_millis(5),
+};
 use sailor::output::{self, Aim};
 
 const SIZE: (u32, u32) = (64, 48);
@@ -93,15 +98,17 @@ fn the_captain_moves_a_sprite_through_a_sailor() {
     };
     let obeying = {
         let fleet = Arc::clone(&fleet);
-        let mut input = BufReader::new(stream);
         thread::spawn(move || {
             obey(
-                &mut input,
+                &mut BufReader::new(&stream),
+                || {
+                    let _ = stream.shutdown(Shutdown::Both);
+                },
                 &mut Orders::default(),
                 &mut battery,
                 &fleet,
                 &mut Clock::new(sailor_clock),
-                SILENCE,
+                PACE,
             )
         })
     };

@@ -29,9 +29,12 @@ fields below are in wire order; new ones go at the end.
   `vy` pixels per second. A sailor works out the position for every frame it
   renders; velocity 0 stands still.
 - **Layer**: drawing order; higher layers cover lower ones where a sailor
-  draws both. Layer 0 is the lowest.
+  draws both. Layer 0 is the lowest. How a sailor does it is proposed in
+  [ADR 12](adr/0012-layers-by-leaving-out-covered-pixels.md); until then
+  layers are taken in but do not order the drawing.
 - **Batch**: all orders up to a `Tick`. A sailor applies a batch whole and
-  then publishes once.
+  then publishes once. It holds batches back until it knows the captain's
+  time, as everything drawn depends on it.
 
 Every field is given with its Rust type, as in the enums. `End` is an enum
 of its own: `Remove`, `Loop`, `Hold`.
@@ -62,7 +65,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 
 | Variant | Fields | Meaning |
 | --- | --- | --- |
-| `Image` | `id: u32`, `width: u32`, `height: u32`, `frames: u32`, `pixels: Vec<u8>` | `frames` frames, each row by row, 4 bytes per pixel (RGBA); `pixels` holds `width × height × frames × 4` bytes. Alpha below 128 is transparent. A known id is replaced. |
+| `Image` | `id: u32`, `width: u32`, `height: u32`, `frames: u32`, `pixels: Vec<u8>` | `frames` frames, each row by row, 4 bytes per pixel (RGBA); `pixels` holds `width × height × frames × 4` bytes. Alpha below 128 is transparent. A known id is replaced, and sprites showing it show the new one; it must have the frames they show. |
 | `Forget` | `id: u32` | The image is no longer needed. Sprites showing it must be removed first. |
 
 ### Sprites
@@ -71,15 +74,19 @@ of its own: `Remove`, `Loop`, `Hold`.
 | --- | --- | --- |
 | `Place` | `sprite: u32`, `image: u32`, `frame: u32`, `layer: u16`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | Creates the sprite, or replaces it whole if it exists. |
 | `Move` | `sprite: u32`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | A new trajectory. |
-| `Frame` | `sprite: u32`, `frame: u32` | Shows another frame. |
-| `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops. |
+| `Frame` | `sprite: u32`, `frame: u32` | Shows another frame; ends an animation. |
+| `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
 | `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
 | `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
 
-A position may lie partly or wholly off the display. Wakes are drawn in
-black. Changing or removing an unknown sprite is an error, as the captain
-knows what it sent; a sprite that has expired or ended its animation with
-`Remove` is unknown from then on, so the captain counts it gone as well.
+A position may lie partly or wholly off the display. Velocities and frame
+rates that are not finite numbers are errors. Wakes are drawn in black.
+Changing or removing an unknown sprite is an error, as the captain knows what
+it sent. A sprite that has expired or ended its animation with `Remove` is
+gone, and the captain counts it gone as well; as the sailor's clock and the
+captain's differ a little, and orders take time on the way, orders for such
+a sprite are ignored for 3 seconds after it went, and are errors only after
+that. `Place` brings it back at any time.
 
 ### Batches
 

@@ -57,6 +57,11 @@ impl Clock {
         }
     }
 
+    /// Where the sailor's own clock starts.
+    pub fn start(&self) -> Instant {
+        self.start
+    }
+
     /// The sailor's own clock, in microseconds since `start`.
     pub fn own(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)

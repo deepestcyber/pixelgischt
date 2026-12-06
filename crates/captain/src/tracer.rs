@@ -1,6 +1,7 @@
 //! The tracer (plan 0003, part 1): each sailor that logs in gets the display,
 //! one test image and one sprite showing it, which then moves back and forth
-//! across the display.
+//! across the display. The sprite gets a velocity; the tracer sends a `Move`
+//! only where it turns, and the sailor moves it in between (part 4).
 //!
 //! It speaks the protocol of [`pixelgischt::protocol`]: answers pings, and
 //! notices a sailor that falls silent.
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use pixelgischt::protocol::{Order, ProtocolError, Report, VERSION, read_frame, write_frame};
 use pixelgischt::{Image, test_pattern};
 
-/// How often the test sprite moves.
+/// How often the tracer looks whether to stop, at most.
 pub const TICK: Duration = Duration::from_millis(50);
 
 /// Edge length of the test image, at most; smaller on small displays.
@@ -51,6 +52,7 @@ pub struct Tracer {
     pub size: (u32, u32),
     /// Pixels per second.
     pub speed: u32,
+    /// How often the tracer looks whether to stop, at most.
     pub tick: Duration,
     /// The captain's clock starts here.
     pub clock: Instant,
@@ -105,6 +107,7 @@ impl Tracer {
             _ => return Err(TracerError::NoHello),
         }
         let image = self.image();
+        let t0 = self.now();
         {
             let mut out = lock(&out);
             write_frame(
@@ -119,7 +122,10 @@ impl Tracer {
                 &mut *out,
                 &Order::image(IMAGE_ID, std::slice::from_ref(&image))?,
             )?;
-            let (x, y) = self.position(&image, Duration::ZERO);
+            let ((x, y), vx) = match self.leg(&image, 0) {
+                Some((at, vx, _)) => (at, vx),
+                None => (self.position(&image, Duration::ZERO), 0.0),
+            };
             write_frame(
                 &mut *out,
                 &Order::Place {
@@ -129,18 +135,12 @@ impl Tracer {
                     layer: 0,
                     x,
                     y,
-                    vx: 0.0,
+                    vx,
                     vy: 0.0,
-                    t: self.now(),
+                    t: t0,
                 },
             )?;
-            write_frame(
-                &mut *out,
-                &Order::Tick {
-                    n: 0,
-                    t: self.now(),
-                },
-            )?;
+            write_frame(&mut *out, &Order::Tick { n: 0, t: t0 })?;
             out.flush()?;
         }
         let gone = AtomicBool::new(false);
@@ -150,7 +150,7 @@ impl Tracer {
                 gone.store(true, Ordering::Relaxed);
                 heard
             });
-            let sailed = self.sail(&image, &out, stop, &gone);
+            let sailed = self.sail(&image, t0, &out, stop, &gone);
             // Ends the listener's read, should the sailor still be there.
             let _ = stream.shutdown(Shutdown::Both);
             let heard = listener.join().expect("the listener does not panic");
@@ -194,39 +194,79 @@ impl Tracer {
         }
     }
 
-    /// Moves the sprite back and forth, one batch per move, until `stop` is
-    /// set or the sailor is `gone`.
+    /// Leg `k` of the sprite's way back and forth: where it starts, the
+    /// velocity along x, and how long it takes. Even legs go right from the
+    /// left edge, odd ones back. `None` if the sprite stands still.
+    pub fn leg(&self, image: &Image, k: u64) -> Option<((i32, i32), f32, Duration)> {
+        let span = self.size.0.saturating_sub(image.width());
+        if span == 0 || self.speed == 0 {
+            return None;
+        }
+        let (_, y) = self.position(image, Duration::ZERO);
+        let lasts = Duration::from_secs(u64::from(span)) / self.speed;
+        let speed = self.speed as f32;
+        let span = i32::try_from(span).expect("display width fits i32");
+        Some(if k.is_multiple_of(2) {
+            ((0, y), speed, lasts)
+        } else {
+            ((span, y), -speed, lasts)
+        })
+    }
+
+    /// Turns the sprite at the end of each leg, one batch per turn, until
+    /// `stop` is set or the sailor is `gone`. The first leg started at `t0`
+    /// with the sprite's `Place`; the sailor moves it in between.
     fn sail(
         &self,
         image: &Image,
+        t0: u64,
         out: &Mutex<impl Write>,
         stop: &AtomicBool,
         gone: &AtomicBool,
     ) -> Result<(), TracerError> {
-        let start = Instant::now();
-        let mut at = self.position(image, Duration::ZERO);
-        let mut n = 0;
-        while !stop.load(Ordering::Relaxed) && !gone.load(Ordering::Relaxed) {
-            let next = self.position(image, start.elapsed());
-            if next != at {
-                at = next;
-                n += 1;
-                let t = self.now();
-                let mut out = lock(out);
-                write_frame(
-                    &mut *out,
-                    &Order::Move {
-                        sprite: SPRITE_ID,
-                        x: at.0,
-                        y: at.1,
-                        vx: 0.0,
-                        vy: 0.0,
-                        t,
-                    },
-                )?;
-                write_frame(&mut *out, &Order::Tick { n, t })?;
-                out.flush()?;
+        let start = self.clock + Duration::from_micros(t0);
+        let mut since = Duration::ZERO;
+        for k in 1.. {
+            let Some((_, _, lasts)) = self.leg(image, k - 1) else {
+                break;
+            };
+            since += lasts;
+            // Naps, to notice stopping.
+            while Instant::now() < start + since {
+                if stop.load(Ordering::Relaxed) || gone.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                thread::sleep(
+                    self.tick
+                        .min((start + since).saturating_duration_since(Instant::now())),
+                );
             }
+            let ((x, y), vx, _) = self.leg(image, k).expect("legs go on");
+            // When the turn is due, even if this is late.
+            let t = t0 + u64::try_from(since.as_micros()).expect("fits u64");
+            let mut out = lock(out);
+            write_frame(
+                &mut *out,
+                &Order::Move {
+                    sprite: SPRITE_ID,
+                    x,
+                    y,
+                    vx,
+                    vy: 0.0,
+                    t,
+                },
+            )?;
+            write_frame(
+                &mut *out,
+                &Order::Tick {
+                    n: k,
+                    t: self.now(),
+                },
+            )?;
+            out.flush()?;
+        }
+        // Standing still: nothing to do until the end.
+        while !stop.load(Ordering::Relaxed) && !gone.load(Ordering::Relaxed) {
             thread::sleep(self.tick);
         }
         Ok(())
@@ -318,27 +358,55 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(
-            next(&mut sailor),
-            Order::Place {
-                sprite: SPRITE_ID,
-                image: IMAGE_ID,
-                x: 0,
-                y: 15,
-                ..
-            }
-        ));
-        assert!(matches!(next(&mut sailor), Order::Tick { n: 0, .. }));
-        assert!(matches!(
+        // 25 px wide on a display of 100: 75 px each way, 75 ms at 1000 px/s.
+        let Order::Place {
+            sprite: SPRITE_ID,
+            image: IMAGE_ID,
+            x: 0,
+            y: 15,
+            vx: 1000.0,
+            vy: 0.0,
+            t: t0,
+            ..
+        } = next(&mut sailor)
+        else {
+            panic!("no Place");
+        };
+        assert_eq!(next(&mut sailor), Order::Tick { n: 0, t: t0 });
+        assert_eq!(
             next(&mut sailor),
             Order::Move {
                 sprite: SPRITE_ID,
-                ..
+                x: 75,
+                y: 15,
+                vx: -1000.0,
+                vy: 0.0,
+                t: t0 + 75_000
             }
-        ));
+        );
         assert!(matches!(next(&mut sailor), Order::Tick { n: 1, .. }));
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Move { x: 0, vx: 1000.0, t, .. } if t == t0 + 150_000
+        ));
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn legs_go_back_and_forth() {
+        let moving = tracer(100, 40, 50);
+        let image = moving.image();
+        let lasts = Duration::from_millis(1500);
+        assert_eq!(moving.leg(&image, 0), Some(((0, 15), 50.0, lasts)));
+        assert_eq!(moving.leg(&image, 1), Some(((75, 15), -50.0, lasts)));
+        assert_eq!(moving.leg(&image, 2), Some(((0, 15), 50.0, lasts)));
+        // Where the legs meet, the bouncing position agrees.
+        assert_eq!(moving.position(&image, lasts), (75, 15));
+        assert_eq!(moving.leg(&image, 3).unwrap().0, (75, 15));
+        assert_eq!(tracer(100, 40, 0).leg(&image, 0), None);
+        let wide = tracer(1, 1, 50);
+        assert_eq!(wide.leg(&wide.image(), 0), None);
     }
 
     #[test]

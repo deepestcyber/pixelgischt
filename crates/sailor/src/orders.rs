@@ -1,0 +1,834 @@
+//! What the captain has ordered: its images, and its sprites with their
+//! trajectories, animations and expiry (`docs/protocol.md`).
+//!
+//! Orders change only this state. [`Orders::step`] brings the battery in
+//! line with it for a point in time on the captain's clock: where each
+//! sprite is, which frame it shows, and which sprites have gone by
+//! themselves. The sailor steps once per frame it renders and after each
+//! batch.
+
+use std::collections::HashMap;
+
+use pixelgischt::Image;
+use pixelgischt::protocol::{self, End, Order, SILENCE};
+
+use crate::battery::Battery;
+use crate::captain::CaptainError;
+
+/// How long a sprite that went by itself is remembered: orders the captain
+/// sent before it knew are ignored rather than counted as errors.
+const REMEMBERED: u64 = SILENCE.as_micros() as u64;
+
+/// Where a sprite is at time `t` and how fast it moves on, in pixels per
+/// second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trajectory {
+    pub x: i32,
+    pub y: i32,
+    pub vx: f32,
+    pub vy: f32,
+    pub t: u64,
+}
+
+impl Trajectory {
+    /// The top-left corner at `now`, in whole pixels.
+    pub fn at(&self, now: u64) -> (i32, i32) {
+        // Microseconds from t, negative before it.
+        let since = (i128::from(now) - i128::from(self.t)) as f64 / 1e6;
+        // Casts from float saturate: far off the display stays far off.
+        let axis = |start: i32, v: f32| (f64::from(start) + f64::from(v) * since).floor() as i32;
+        (axis(self.x, self.vx), axis(self.y, self.vy))
+    }
+}
+
+/// An animation: from frame 0 at `t`, `fps` frames a second, then `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Animation {
+    t: u64,
+    fps: f32,
+    end: End,
+}
+
+impl Animation {
+    /// The frame at `now` of an image with `frames` frames, `None` once an
+    /// animation ending in [`End::Remove`] is over.
+    fn frame(&self, now: u64, frames: u32) -> Option<u32> {
+        let since = now.saturating_sub(self.t) as f64 / 1e6;
+        let step = (since * f64::from(self.fps)).floor();
+        let last = frames.saturating_sub(1);
+        if step <= f64::from(last) {
+            // Within 0..=last, so it fits.
+            return Some(step as u32);
+        }
+        match self.end {
+            End::Remove => None,
+            End::Hold => Some(last),
+            End::Loop => Some((step % f64::from(frames.max(1))) as u32),
+        }
+    }
+}
+
+/// A sprite as the captain ordered it.
+#[derive(Clone, Debug)]
+struct Sprite {
+    image: u32,
+    frame: u32,
+    /// Not drawn by layer yet: see plan 0003, part 4.
+    #[expect(dead_code, reason = "kept for drawing by layer, still to come")]
+    layer: u16,
+    trajectory: Trajectory,
+    animation: Option<Animation>,
+    /// When it goes by itself.
+    expires: Option<u64>,
+    /// Its battery slot, once drawn.
+    slot: Option<usize>,
+    /// What its slot shows: image, frame and position. `None` to draw anew.
+    shown: Option<(u32, u32, i32, i32)>,
+}
+
+/// What the captain has sent so far: images by id and sprites by id.
+#[derive(Debug, Default)]
+pub struct Orders {
+    /// The frames of each image.
+    images: HashMap<u32, Vec<Image>>,
+    sprites: HashMap<u32, Sprite>,
+    /// Sprites gone by themselves, with when: orders for them are ignored
+    /// for a while.
+    gone: HashMap<u32, u64>,
+    /// Battery slots of removed sprites, for the next new one.
+    free: Vec<usize>,
+}
+
+impl Orders {
+    /// Takes one order of a batch in. Changes reach the battery with the next
+    /// [`step`](Orders::step), but for removals. `Pong` and `Tick` are the
+    /// caller's and change nothing here.
+    pub fn carry_out(&mut self, order: Order, battery: &mut Battery) -> Result<(), CaptainError> {
+        match order {
+            Order::Welcome { .. } => return Err(CaptainError::WelcomeAgain),
+            Order::Refused { reason } => return Err(CaptainError::Refused(reason)),
+            Order::Pong { .. } | Order::Tick { .. } => {}
+            Order::Image {
+                id,
+                width,
+                height,
+                frames,
+                pixels,
+            } => {
+                let frames = protocol::frames(width, height, frames, &pixels)?;
+                let count = frames.len() as u32;
+                if let Some(sprite) = self
+                    .sprites
+                    .values()
+                    .find(|s| s.image == id && s.frame >= count)
+                {
+                    return Err(CaptainError::UnknownFrame {
+                        image: id,
+                        frame: sprite.frame,
+                    });
+                }
+                self.images.insert(id, frames);
+                // Sprites showing an image replaced draw it anew.
+                for sprite in self.sprites.values_mut().filter(|s| s.image == id) {
+                    sprite.shown = None;
+                }
+            }
+            Order::Forget { id } => {
+                if self.sprites.values().any(|s| s.image == id) {
+                    return Err(CaptainError::ImageInUse(id));
+                }
+                self.images
+                    .remove(&id)
+                    .ok_or(CaptainError::UnknownImage(id))?;
+            }
+            Order::Place {
+                sprite,
+                image,
+                frame,
+                layer,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+            } => {
+                self.frame(image, frame)?;
+                finite(sprite, &[vx, vy])?;
+                let slot = self.sprites.get(&sprite).and_then(|s| s.slot);
+                self.gone.remove(&sprite);
+                self.sprites.insert(
+                    sprite,
+                    Sprite {
+                        image,
+                        frame,
+                        layer,
+                        trajectory: Trajectory { x, y, vx, vy, t },
+                        animation: None,
+                        expires: None,
+                        slot,
+                        shown: None,
+                    },
+                );
+            }
+            Order::Move {
+                sprite,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+            } => {
+                finite(sprite, &[vx, vy])?;
+                if let Some(s) = self.sprite(sprite)? {
+                    s.trajectory = Trajectory { x, y, vx, vy, t };
+                }
+            }
+            Order::Frame { sprite, frame } => {
+                let Some(image) = self.sprite(sprite)?.map(|s| s.image) else {
+                    return Ok(());
+                };
+                self.frame(image, frame)?;
+                let s = self.sprites.get_mut(&sprite).expect("known, just looked");
+                s.frame = frame;
+                s.animation = None;
+            }
+            Order::Animate {
+                sprite,
+                t,
+                fps,
+                end,
+            } => {
+                if !(fps.is_finite() && fps >= 0.0) {
+                    return Err(CaptainError::BadNumber(sprite));
+                }
+                if let Some(s) = self.sprite(sprite)? {
+                    if fps == 0.0 {
+                        // Stops on the frame it shows.
+                        s.animation = None;
+                    } else {
+                        s.frame = 0;
+                        s.animation = Some(Animation { t, fps, end });
+                    }
+                }
+            }
+            Order::Expire { sprite, t } => {
+                if let Some(s) = self.sprite(sprite)? {
+                    s.expires = Some(t);
+                }
+            }
+            Order::Remove { sprite } => {
+                if self.sprite(sprite)?.is_some() {
+                    self.take_off(sprite, battery);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings the battery in line with the orders at `now` on the captain's
+    /// clock: sprites gone by themselves are removed, the others drawn
+    /// where they are with the frame they show. Returns whether anything
+    /// changed.
+    pub fn step(&mut self, now: u64, battery: &mut Battery) -> bool {
+        self.gone
+            .retain(|_, &mut went| now.saturating_sub(went) < REMEMBERED);
+        let mut changed = false;
+        let mut ended = Vec::new();
+        for (&id, sprite) in &mut self.sprites {
+            let frames = self.images[&sprite.image].len() as u32;
+            if let Some(animation) = sprite.animation {
+                match animation.frame(now, frames) {
+                    Some(frame) => sprite.frame = frame,
+                    None => {
+                        ended.push(id);
+                        continue;
+                    }
+                }
+            }
+            if sprite.expires.is_some_and(|t| t <= now) {
+                ended.push(id);
+                continue;
+            }
+            let (x, y) = sprite.trajectory.at(now);
+            let wanted = (sprite.image, sprite.frame, x, y);
+            if sprite.shown == Some(wanted) {
+                continue;
+            }
+            let picture = &self.images[&sprite.image][sprite.frame as usize];
+            match (sprite.slot, sprite.shown) {
+                // Same picture, elsewhere.
+                (Some(slot), Some((image, frame, _, _)))
+                    if (image, frame) == (sprite.image, sprite.frame) =>
+                {
+                    battery.place(slot, x, y);
+                }
+                (Some(slot), _) => battery.show(slot, picture.clone(), x, y),
+                (None, _) => {
+                    sprite.slot = Some(match self.free.pop() {
+                        Some(slot) => {
+                            battery.show(slot, picture.clone(), x, y);
+                            slot
+                        }
+                        None => battery.add(picture.clone(), x, y),
+                    });
+                }
+            }
+            sprite.shown = Some(wanted);
+            changed = true;
+        }
+        for id in ended {
+            self.take_off(id, battery);
+            self.gone.insert(id, now);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Takes every sprite off the display and forgets every image, for a
+    /// captain that is gone, so the next one starts afresh. The sprites'
+    /// pixels join the wake, which goes out with the next publish. Their
+    /// battery slots stay, for the next captain's sprites.
+    pub fn abandon(&mut self, battery: &mut Battery) {
+        let ids: Vec<u32> = self.sprites.keys().copied().collect();
+        for id in ids {
+            self.take_off(id, battery);
+        }
+        self.images.clear();
+        self.gone.clear();
+    }
+
+    /// Sprites the captain has placed and that are still there.
+    pub fn len(&self) -> usize {
+        self.sprites.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sprites.is_empty()
+    }
+
+    /// Removes sprite `id`, freeing its slot.
+    fn take_off(&mut self, id: u32, battery: &mut Battery) {
+        let sprite = self.sprites.remove(&id).expect("only known sprites go");
+        if let Some(slot) = sprite.slot {
+            battery.remove(slot);
+            self.free.push(slot);
+        }
+    }
+
+    /// Sprite `id`; `None` if it went by itself a moment ago, so orders the
+    /// captain sent before it knew are ignored.
+    fn sprite(&mut self, id: u32) -> Result<Option<&mut Sprite>, CaptainError> {
+        match self.sprites.get_mut(&id) {
+            Some(sprite) => Ok(Some(sprite)),
+            None if self.gone.contains_key(&id) => Ok(None),
+            None => Err(CaptainError::UnknownSprite(id)),
+        }
+    }
+
+    fn frame(&self, image: u32, frame: u32) -> Result<&Image, CaptainError> {
+        self.images
+            .get(&image)
+            .ok_or(CaptainError::UnknownImage(image))?
+            .get(frame as usize)
+            .ok_or(CaptainError::UnknownFrame { image, frame })
+    }
+}
+
+/// Velocities must be numbers.
+fn finite(sprite: u32, values: &[f32]) -> Result<(), CaptainError> {
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(CaptainError::BadNumber(sprite))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::battery::tests::{battery, salvo, solid};
+    use crate::fleet::Fleet;
+    use pixelgischt::protocol::ProtocolError;
+    use pixelgischt::test_pattern;
+
+    /// The test battery holds two sprites of its own; the captain's start at
+    /// this slot.
+    const FIRST: usize = 2;
+
+    fn image(id: u32, frames: &[Image]) -> Order {
+        Order::image(id, frames).unwrap()
+    }
+
+    fn place(sprite: u32, image: u32, x: i32, vx: f32) -> Order {
+        Order::Place {
+            sprite,
+            image,
+            frame: 0,
+            layer: 0,
+            x,
+            y: 0,
+            vx,
+            vy: 0.0,
+            t: 0,
+        }
+    }
+
+    /// A frame 6 pixels wide, `n` of them drawn.
+    fn bar(n: usize) -> Image {
+        let mut pixels = solid(6, 1)
+            .drawn()
+            .map(|(_, _, c)| Some(c))
+            .collect::<Vec<_>>();
+        pixels[n..].fill(None);
+        Image::new(6, 1, pixels).unwrap()
+    }
+
+    /// Three frames, told apart by how many pixels they draw.
+    fn three() -> Vec<Image> {
+        vec![bar(1), bar(2), bar(3)]
+    }
+
+    struct Bridge {
+        orders: Orders,
+        battery: Battery,
+    }
+
+    impl Bridge {
+        fn new() -> Bridge {
+            Bridge {
+                orders: Orders::default(),
+                battery: battery(),
+            }
+        }
+
+        fn run(&mut self, order: Order) -> Result<(), CaptainError> {
+            self.orders.carry_out(order, &mut self.battery)
+        }
+
+        fn step(&mut self, now: u64) -> bool {
+            self.orders.step(now, &mut self.battery)
+        }
+
+        /// How many pixels what slot `slot` shows draws, and where.
+        fn shown(&self, slot: usize) -> (usize, Option<(i32, i32)>) {
+            let (image, at) = self.battery.sprite(slot);
+            (image.drawn().count(), at)
+        }
+    }
+
+    #[test]
+    fn trajectories() {
+        let still = Trajectory {
+            x: 5,
+            y: -3,
+            vx: 0.0,
+            vy: 0.0,
+            t: 1_000_000,
+        };
+        assert_eq!(still.at(0), (5, -3));
+        assert_eq!(still.at(9_000_000), (5, -3));
+        let moving = Trajectory {
+            vx: 10.0,
+            vy: -2.5,
+            ..still
+        };
+        assert_eq!(moving.at(1_000_000), (5, -3));
+        assert_eq!(moving.at(1_500_000), (10, -5));
+        // Before t it was further back; whole pixels round down.
+        assert_eq!(moving.at(950_000), (4, -3));
+        let fast = Trajectory {
+            vx: f32::MAX,
+            ..still
+        };
+        assert_eq!(fast.at(u64::MAX).0, i32::MAX);
+        assert_eq!(fast.at(0).0, i32::MIN);
+    }
+
+    #[test]
+    fn animations() {
+        let at = |end| Animation {
+            t: 1_000_000,
+            fps: 10.0,
+            end,
+        };
+        let remove = at(End::Remove);
+        assert_eq!(remove.frame(0, 3), Some(0));
+        assert_eq!(remove.frame(1_000_000, 3), Some(0));
+        assert_eq!(remove.frame(1_150_000, 3), Some(1));
+        assert_eq!(remove.frame(1_299_999, 3), Some(2));
+        assert_eq!(remove.frame(1_300_000, 3), None);
+        assert_eq!(at(End::Hold).frame(9_000_000, 3), Some(2));
+        assert_eq!(at(End::Loop).frame(1_300_000, 3), Some(0));
+        assert_eq!(at(End::Loop).frame(1_450_000, 3), Some(1));
+        // A single frame.
+        assert_eq!(at(End::Loop).frame(1_450_000, 1), Some(0));
+    }
+
+    #[test]
+    fn sprites_follow_their_trajectories() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(place(5, 1, 3, 4.0)).unwrap();
+        // Nothing drawn before the step.
+        assert_eq!(bridge.battery.len(), FIRST);
+        assert!(bridge.step(0));
+        assert_eq!(bridge.shown(FIRST), (2, Some((3, 0))));
+        assert!(!bridge.step(0));
+        // A quarter of a pixel: still there.
+        assert!(!bridge.step(60_000));
+        assert!(bridge.step(1_000_000));
+        assert_eq!(bridge.shown(FIRST).1, Some((7, 0)));
+        bridge
+            .run(Order::Move {
+                sprite: 5,
+                x: 0,
+                y: 2,
+                vx: 0.0,
+                vy: 0.0,
+                t: 1_000_000,
+            })
+            .unwrap();
+        assert!(bridge.step(2_000_000));
+        assert_eq!(bridge.shown(FIRST).1, Some((0, 2)));
+        assert_eq!(bridge.orders.len(), 1);
+    }
+
+    #[test]
+    fn frames_and_animations() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &three())).unwrap();
+        bridge.run(place(5, 1, 0, 0.0)).unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.shown(FIRST).0, 1);
+        bridge
+            .run(Order::Frame {
+                sprite: 5,
+                frame: 2,
+            })
+            .unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.shown(FIRST).0, 3);
+        let animate = |t, fps, end| Order::Animate {
+            sprite: 5,
+            t,
+            fps,
+            end,
+        };
+        bridge.run(animate(1_000_000, 10.0, End::Hold)).unwrap();
+        // From frame 0, also before it starts.
+        bridge.step(500_000);
+        assert_eq!(bridge.shown(FIRST).0, 1);
+        bridge.step(1_100_000);
+        assert_eq!(bridge.shown(FIRST).0, 2);
+        bridge.step(5_000_000);
+        assert_eq!(bridge.shown(FIRST).0, 3);
+        // A frame of its own ends the animation.
+        bridge.run(animate(5_000_000, 10.0, End::Loop)).unwrap();
+        bridge.step(5_100_000);
+        assert_eq!(bridge.shown(FIRST).0, 2);
+        bridge
+            .run(Order::Frame {
+                sprite: 5,
+                frame: 0,
+            })
+            .unwrap();
+        bridge.step(9_000_000);
+        assert_eq!(bridge.shown(FIRST).0, 1);
+        // So does a rate of 0, on the frame it shows.
+        bridge.run(animate(9_000_000, 10.0, End::Loop)).unwrap();
+        bridge.step(9_150_000);
+        bridge.run(animate(0, 0.0, End::Loop)).unwrap();
+        bridge.step(20_000_000);
+        assert_eq!(bridge.shown(FIRST).0, 2);
+    }
+
+    #[test]
+    fn sprites_that_go_by_themselves_are_ignored_for_a_while() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &three())).unwrap();
+        // One at a time, so 5 takes the first slot and 6 the next.
+        bridge.run(place(5, 1, 0, 0.0)).unwrap();
+        bridge.step(0);
+        bridge.run(place(6, 1, 9, 0.0)).unwrap();
+        bridge.step(0);
+        bridge
+            .run(Order::Animate {
+                sprite: 5,
+                t: 0,
+                fps: 10.0,
+                end: End::Remove,
+            })
+            .unwrap();
+        bridge
+            .run(Order::Expire {
+                sprite: 6,
+                t: 200_000,
+            })
+            .unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.orders.len(), 2);
+        assert!(bridge.step(250_000));
+        assert_eq!((bridge.orders.len(), bridge.shown(FIRST + 1).1), (1, None));
+        assert!(bridge.step(300_000));
+        assert!(bridge.orders.is_empty());
+        assert_eq!(bridge.shown(FIRST).1, None);
+        // The captain did not know yet.
+        let late = [
+            Order::Move {
+                sprite: 5,
+                x: 1,
+                y: 1,
+                vx: 0.0,
+                vy: 0.0,
+                t: 0,
+            },
+            Order::Frame {
+                sprite: 6,
+                frame: 1,
+            },
+            Order::Expire { sprite: 6, t: 0 },
+            Order::Remove { sprite: 5 },
+        ];
+        for order in late {
+            bridge.run(order).unwrap();
+        }
+        assert!(bridge.orders.is_empty());
+        // Placed again, it is back.
+        bridge.run(place(6, 1, 4, 0.0)).unwrap();
+        bridge.step(400_000);
+        assert_eq!(bridge.orders.len(), 1);
+        // Long after, orders for it are errors again.
+        bridge.step(300_000 + REMEMBERED);
+        assert!(matches!(
+            bridge.run(Order::Remove { sprite: 5 }),
+            Err(CaptainError::UnknownSprite(5))
+        ));
+    }
+
+    #[test]
+    fn placing_again_clears_expiry_and_animation() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &three())).unwrap();
+        bridge.run(place(5, 1, 0, 0.0)).unwrap();
+        bridge.run(Order::Expire { sprite: 5, t: 100 }).unwrap();
+        bridge
+            .run(Order::Animate {
+                sprite: 5,
+                t: 0,
+                fps: 10.0,
+                end: End::Loop,
+            })
+            .unwrap();
+        bridge.run(place(5, 1, 2, 0.0)).unwrap();
+        bridge.step(150_000);
+        assert_eq!(bridge.shown(FIRST), (1, Some((2, 0))));
+        assert_eq!(bridge.orders.len(), 1);
+        // A later Expire replaces an earlier one.
+        bridge
+            .run(Order::Expire {
+                sprite: 5,
+                t: 200_000,
+            })
+            .unwrap();
+        bridge
+            .run(Order::Expire {
+                sprite: 5,
+                t: 900_000,
+            })
+            .unwrap();
+        bridge.step(500_000);
+        assert_eq!(bridge.orders.len(), 1);
+        bridge.step(900_000);
+        assert!(bridge.orders.is_empty());
+    }
+
+    #[test]
+    fn removed_sprites_leave_their_slots_to_new_ones() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(place(5, 1, 3, 0.0)).unwrap();
+        bridge.step(0);
+        bridge.run(Order::Remove { sprite: 5 }).unwrap();
+        // Removed at once, the wake with the next publish.
+        assert_eq!(bridge.shown(FIRST).1, None);
+        assert_eq!(salvo(&mut bridge.battery, &fleet), [(3, 0), (4, 0)]);
+        bridge.run(place(6, 1, 8, 0.0)).unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.battery.len(), FIRST + 1);
+        assert_eq!(bridge.shown(FIRST).1, Some((8, 0)));
+        // Placed again with another image: the same slot.
+        bridge.run(image(2, &[test_pattern(4, 1)])).unwrap();
+        bridge.run(place(6, 2, 1, 0.0)).unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.battery.len(), FIRST + 1);
+        assert_eq!(bridge.shown(FIRST), (4, Some((1, 0))));
+    }
+
+    #[test]
+    fn replaced_images_are_drawn_anew() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &three())).unwrap();
+        bridge.run(place(5, 1, 0, 0.0)).unwrap();
+        bridge
+            .run(Order::Frame {
+                sprite: 5,
+                frame: 1,
+            })
+            .unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.shown(FIRST).0, 2);
+        bridge.run(image(1, &[bar(5), bar(6)])).unwrap();
+        assert!(bridge.step(0));
+        assert_eq!(bridge.shown(FIRST).0, 6);
+        // Not without the frame the sprite shows.
+        assert!(matches!(
+            bridge.run(image(1, &[bar(5)])),
+            Err(CaptainError::UnknownFrame { image: 1, frame: 1 })
+        ));
+    }
+
+    #[test]
+    fn abandoning_clears_the_display_for_the_next_captain() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(place(6, 1, 14, 0.0)).unwrap();
+        bridge.step(0);
+        // Placed after the last step, so never drawn.
+        bridge.run(place(7, 1, 17, 0.0)).unwrap();
+        bridge.run(Order::Expire { sprite: 6, t: 0 }).unwrap();
+
+        bridge.orders.abandon(&mut bridge.battery);
+        let mut wake = salvo(&mut bridge.battery, &fleet);
+        wake.sort_unstable();
+        assert_eq!(wake, [(10, 0), (11, 0), (14, 0), (15, 0)]);
+        assert!(bridge.orders.is_empty());
+
+        // The next captain starts afresh, in the slots left free.
+        assert!(matches!(
+            bridge.run(place(5, 1, 0, 0.0)),
+            Err(CaptainError::UnknownImage(1))
+        ));
+        bridge.run(image(1, &[solid(1, 1)])).unwrap();
+        for sprite in 0..2 {
+            bridge.run(place(sprite, 1, 0, 0.0)).unwrap();
+        }
+        bridge.step(0);
+        assert_eq!(bridge.battery.len(), FIRST + 2);
+    }
+
+    #[test]
+    fn bad_orders() {
+        let mut bridge = Bridge::new();
+        assert!(matches!(
+            bridge.run(place(1, 3, 0, 0.0)),
+            Err(CaptainError::UnknownImage(3))
+        ));
+        bridge.run(image(3, &[solid(1, 1)])).unwrap();
+        let mut second = place(1, 3, 0, 0.0);
+        if let Order::Place { frame, .. } = &mut second {
+            *frame = 1;
+        }
+        assert!(matches!(
+            bridge.run(second),
+            Err(CaptainError::UnknownFrame { image: 3, frame: 1 })
+        ));
+        assert!(matches!(
+            bridge.run(place(1, 3, 0, f32::NAN)),
+            Err(CaptainError::BadNumber(1))
+        ));
+        bridge.run(place(1, 3, 0, 0.0)).unwrap();
+        assert!(matches!(
+            bridge.run(Order::Frame {
+                sprite: 1,
+                frame: 1
+            }),
+            Err(CaptainError::UnknownFrame { image: 3, frame: 1 })
+        ));
+        for fps in [-1.0, f32::INFINITY, f32::NAN] {
+            assert!(matches!(
+                bridge.run(Order::Animate {
+                    sprite: 1,
+                    t: 0,
+                    fps,
+                    end: End::Hold
+                }),
+                Err(CaptainError::BadNumber(1))
+            ));
+        }
+        assert!(matches!(
+            bridge.run(Order::Move {
+                sprite: 1,
+                x: 0,
+                y: 0,
+                vx: 0.0,
+                vy: f32::NEG_INFINITY,
+                t: 0
+            }),
+            Err(CaptainError::BadNumber(1))
+        ));
+        assert!(matches!(
+            bridge.run(Order::Forget { id: 3 }),
+            Err(CaptainError::ImageInUse(3))
+        ));
+        assert!(matches!(
+            bridge.run(Order::Forget { id: 4 }),
+            Err(CaptainError::UnknownImage(4))
+        ));
+        for order in [
+            Order::Remove { sprite: 9 },
+            Order::Frame {
+                sprite: 9,
+                frame: 0,
+            },
+            Order::Expire { sprite: 9, t: 0 },
+            Order::Animate {
+                sprite: 9,
+                t: 0,
+                fps: 1.0,
+                end: End::Hold,
+            },
+            Order::Move {
+                sprite: 9,
+                x: 0,
+                y: 0,
+                vx: 0.0,
+                vy: 0.0,
+                t: 0,
+            },
+        ] {
+            assert!(matches!(
+                bridge.run(order),
+                Err(CaptainError::UnknownSprite(9))
+            ));
+        }
+        assert!(matches!(
+            bridge.run(Order::Welcome {
+                display: "x:1".into(),
+                width: 1,
+                height: 1
+            }),
+            Err(CaptainError::WelcomeAgain)
+        ));
+        let wrong = Order::Image {
+            id: 5,
+            width: 2,
+            height: 2,
+            frames: 1,
+            pixels: vec![0; 3],
+        };
+        assert!(matches!(
+            bridge.run(wrong),
+            Err(CaptainError::Protocol(ProtocolError::Image(_)))
+        ));
+        // A removed sprite is gone, and its image free to forget.
+        bridge.run(Order::Remove { sprite: 1 }).unwrap();
+        assert!(matches!(
+            bridge.run(Order::Remove { sprite: 1 }),
+            Err(CaptainError::UnknownSprite(1))
+        ));
+        bridge.run(Order::Forget { id: 3 }).unwrap();
+    }
+}

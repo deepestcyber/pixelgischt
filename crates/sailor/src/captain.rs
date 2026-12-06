@@ -1,25 +1,28 @@
 //! Following the captain: logging in, then carrying out its orders, in the
 //! protocol of [`pixelgischt::protocol`] (`docs/protocol.md`).
 //!
-//! Trajectories, layers, animations and expiry are taken in but not carried
-//! out yet: sprites stand where they are placed or moved (plan 0003,
-//! part 4). Pongs show that the captain is still there and set the
-//! sailor's [`Clock`].
+//! What the orders mean for the sprites is kept in [`Orders`]; this module
+//! reads them, holds batches back until they are whole, steps the sprites
+//! frame by frame on the captain's clock and publishes. Pongs show that the
+//! captain is still there and set the sailor's [`Clock`]. Layers are taken
+//! in but do not order the drawing yet.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::Image;
 use pixelgischt::protocol::{
-    self, Order, PING_INTERVAL, ProtocolError, Report, VERSION, read_frame, write_frame,
+    Order, PING_INTERVAL, ProtocolError, Report, VERSION, read_frame, write_frame,
 };
 
 use crate::battery::Battery;
 use crate::clock::Clock;
 use crate::fleet::Fleet;
+pub use crate::orders::Orders;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptainError {
@@ -43,6 +46,8 @@ pub enum CaptainError {
     UnknownSprite(u32),
     #[error("no Pong from the captain for {0:?}")]
     Silent(Duration),
+    #[error("the captain gave sprite {0} a velocity or frame rate that is no number, or negative")]
+    BadNumber(u32),
     #[error("the captain answered a ping sent at {sent} µs, after it came back at {received} µs")]
     BadPong { sent: u64, received: u64 },
 }
@@ -122,168 +127,123 @@ pub fn ping(out: &mut impl Write, clock: Instant, stop: &AtomicBool) -> Result<(
     Ok(())
 }
 
-/// A sprite as the captain placed it.
+/// How the sailor keeps pace with the captain.
 #[derive(Clone, Copy, Debug)]
-struct Placed {
-    image: u32,
-    /// Its battery index.
-    slot: usize,
+pub struct Pace {
+    /// The captain counts as gone after this long without a `Pong`:
+    /// [`SILENCE`](pixelgischt::protocol::SILENCE) but in tests.
+    pub silence: Duration,
+    /// How often moving and animated sprites are drawn anew.
+    pub frame: Duration,
 }
 
-/// What the captain has sent so far: images by id, and which battery slot
-/// each sprite is.
-#[derive(Debug, Default)]
-pub struct Orders {
-    /// The frames of each image.
-    images: HashMap<u32, Vec<Image>>,
-    sprites: HashMap<u32, Placed>,
-    /// Battery slots of removed sprites, for the next new one.
-    free: Vec<usize>,
-}
+/// An order as it came in, and when, on the sailor's clock.
+type Incoming = Result<Option<(Order, u64)>, ProtocolError>;
 
-impl Orders {
-    /// Carries out one order. Changes reach the display only with
-    /// [`Order::Tick`].
-    pub fn carry_out(
-        &mut self,
-        order: Order,
-        battery: &mut Battery,
-        fleet: &Fleet,
-    ) -> Result<(), CaptainError> {
-        match order {
-            Order::Welcome { .. } => return Err(CaptainError::WelcomeAgain),
-            Order::Refused { reason } => return Err(CaptainError::Refused(reason)),
-            // Answers to pings: see `obey`.
-            Order::Pong { .. } => {}
-            Order::Image {
-                id,
-                width,
-                height,
-                frames,
-                pixels,
-            } => {
-                let frames = protocol::frames(width, height, frames, &pixels)?;
-                self.images.insert(id, frames);
-            }
-            Order::Forget { id } => {
-                if self.sprites.values().any(|p| p.image == id) {
-                    return Err(CaptainError::ImageInUse(id));
-                }
-                self.images
-                    .remove(&id)
-                    .ok_or(CaptainError::UnknownImage(id))?;
-            }
-            // Layer, velocity and time: part 4.
-            Order::Place {
-                sprite,
-                image,
-                frame,
-                x,
-                y,
-                ..
-            } => {
-                let picture = self.frame(image, frame)?.clone();
-                let reused = self
-                    .sprites
-                    .get(&sprite)
-                    .map(|placed| placed.slot)
-                    .or_else(|| self.free.pop());
-                let slot = match reused {
-                    Some(slot) => {
-                        battery.show(slot, picture, x, y);
-                        slot
-                    }
-                    None => battery.add(picture, x, y),
-                };
-                self.sprites.insert(sprite, Placed { image, slot });
-            }
-            Order::Move { sprite, x, y, .. } => {
-                let placed = self.sprite(sprite)?;
-                battery.place(placed.slot, x, y);
-            }
-            Order::Frame { sprite, frame } => {
-                let placed = self.sprite(sprite)?;
-                let picture = self.frame(placed.image, frame)?.clone();
-                let (_, at) = battery.sprite(placed.slot);
-                let (x, y) = at.expect("a placed sprite is on the display");
-                battery.show(placed.slot, picture, x, y);
-            }
-            // Part 4.
-            Order::Animate { sprite, .. } | Order::Expire { sprite, .. } => {
-                self.sprite(sprite)?;
-            }
-            Order::Remove { sprite } => {
-                let placed = self.sprite(sprite)?;
-                battery.remove(placed.slot);
-                self.sprites.remove(&sprite);
-                self.free.push(placed.slot);
-            }
-            Order::Tick { .. } => battery.publish(fleet),
-        }
-        Ok(())
-    }
-
-    /// Takes every sprite off the display and forgets every image, for a
-    /// captain that is gone, so the next one starts afresh. The sprites'
-    /// pixels join the wake, which goes out with the next publish. Their
-    /// battery slots stay, for the next captain's sprites.
-    pub fn abandon(&mut self, battery: &mut Battery) {
-        for (_, placed) in self.sprites.drain() {
-            battery.remove(placed.slot);
-            self.free.push(placed.slot);
-        }
-        self.images.clear();
-    }
-
-    fn sprite(&self, sprite: u32) -> Result<Placed, CaptainError> {
-        self.sprites
-            .get(&sprite)
-            .copied()
-            .ok_or(CaptainError::UnknownSprite(sprite))
-    }
-
-    fn frame(&self, image: u32, frame: u32) -> Result<&Image, CaptainError> {
-        self.images
-            .get(&image)
-            .ok_or(CaptainError::UnknownImage(image))?
-            .get(frame as usize)
-            .ok_or(CaptainError::UnknownFrame { image, frame })
-    }
-}
-
-/// Carries out the captain's orders until it closes the connection, or
-/// sends no [`Order::Pong`] for longer than `silence`
-/// ([`SILENCE`](pixelgischt::protocol::SILENCE) but in
-/// tests). `input` should time out reading after `silence` too, so a
-/// captain that sends nothing at all is noticed as well.
+/// Carries out the captain's orders until it closes the connection, falls
+/// silent or sends something wrong.
+///
+/// A thread reads the orders from `input`; batches are held back until
+/// their `Tick` and until the clock knows the captain's time, then carried
+/// out whole and published once. In between, sprites are stepped once a
+/// [`Pace::frame`]. On the way out `close` is called, which must end any
+/// read on `input` still waiting, such as by shutting the connection down.
 ///
 /// What the captain ordered stays in `orders`, to
 /// [`abandon`](Orders::abandon) once it is gone. Pongs go into `clock`,
 /// whose own clock must be the one the pings were sent with.
 pub fn obey(
-    input: &mut impl Read,
+    input: &mut (impl Read + Send),
+    close: impl FnOnce(),
     orders: &mut Orders,
     battery: &mut Battery,
     fleet: &Fleet,
     clock: &mut Clock,
-    silence: Duration,
+    pace: Pace,
+) -> Result<(), CaptainError> {
+    let (send, incoming) = mpsc::channel::<Incoming>();
+    let own = clock.start();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            loop {
+                let read =
+                    read_frame::<Order>(input).map(|order| order.map(|order| (order, micros(own))));
+                let ended = !matches!(read, Ok(Some(_)));
+                if send.send(read).is_err() || ended {
+                    return;
+                }
+            }
+        });
+        let helmed = helm(&incoming, orders, battery, fleet, clock, pace);
+        close();
+        helmed
+    })
+}
+
+/// The loop of [`obey`], on orders from `incoming`.
+fn helm(
+    incoming: &mpsc::Receiver<Incoming>,
+    orders: &mut Orders,
+    battery: &mut Battery,
+    fleet: &Fleet,
+    clock: &mut Clock,
+    pace: Pace,
 ) -> Result<(), CaptainError> {
     let mut heard = Instant::now();
+    // Complete batches not carried out yet, and the one coming in.
+    let mut batches: VecDeque<Vec<Order>> = VecDeque::new();
+    let mut batch = Vec::new();
+    // The captain's time never runs back here, even when the estimate does.
+    let mut now = 0;
+    let mut next_frame = Instant::now();
     loop {
-        let Some(order) = read_frame(input)? else {
-            return Ok(());
-        };
-        if let Order::Pong { sent, time } = order {
-            heard = Instant::now();
-            let received = clock.own();
-            if !clock.sample(sent, time, received) {
-                return Err(CaptainError::BadPong { sent, received });
+        let wait = next_frame.saturating_duration_since(Instant::now());
+        match incoming.recv_timeout(wait) {
+            Ok(Ok(Some((Order::Pong { sent, time }, received)))) => {
+                heard = Instant::now();
+                if !clock.sample(sent, time, received) {
+                    return Err(CaptainError::BadPong { sent, received });
+                }
+                report(clock);
             }
-            report(clock);
-        } else if heard.elapsed() > silence {
+            Ok(Ok(Some((Order::Tick { .. }, _)))) => batches.push_back(mem::take(&mut batch)),
+            Ok(Ok(Some((order, _)))) => batch.push(order),
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Err(e)) => return Err(e.into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // The reader says why it stops before it does; this is not
+            // reached, but would mean the same.
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        if heard.elapsed() > pace.silence {
             return Err(CaptainError::Silent(heard.elapsed()));
         }
-        orders.carry_out(order, battery, fleet)?;
+        // Nothing depends on time before the captain's time is known.
+        let Some(time) = clock.captain_now() else {
+            continue;
+        };
+        now = now.max(time);
+        let mut changed = false;
+        while let Some(batch) = batches.pop_front() {
+            for order in batch {
+                orders.carry_out(order, battery)?;
+            }
+            changed = true;
+        }
+        let frame_due = Instant::now() >= next_frame;
+        if changed || frame_due {
+            changed |= orders.step(now, battery);
+        }
+        if changed {
+            battery.publish(fleet);
+        }
+        if frame_due {
+            next_frame += pace.frame;
+            // Behind: no catching up, the next frame comes a frame from now.
+            if next_frame < Instant::now() {
+                next_frame = Instant::now() + pace.frame;
+            }
+        }
     }
 }
 
@@ -306,9 +266,9 @@ fn report(clock: &Clock) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::battery::tests::{battery, columns, salvo, solid};
-    use pixelgischt::protocol::{End, SILENCE};
-    use pixelgischt::test_pattern;
+    use crate::battery::tests::{battery, columns, solid};
+    use pixelgischt::Image;
+    use pixelgischt::protocol::SILENCE;
 
     fn frames(orders: &[Order]) -> Vec<u8> {
         let mut wire = Vec::new();
@@ -435,24 +395,45 @@ mod tests {
         }
     }
 
+    const PACE: Pace = Pace {
+        silence: SILENCE,
+        frame: Duration::from_millis(10),
+    };
+
+    /// Obeys the orders in `input` on the test battery, which holds two
+    /// sprites of its own.
+    fn obey_on(
+        input: &mut (impl Read + Send),
+        battery: &mut Battery,
+        clock: &mut Clock,
+        pace: Pace,
+    ) -> Result<(), CaptainError> {
+        let fleet = Fleet::new(battery.broadsides());
+        obey(
+            input,
+            || {},
+            &mut Orders::default(),
+            battery,
+            &fleet,
+            clock,
+            pace,
+        )
+    }
+
+    fn pong(time: u64) -> Order {
+        Order::Pong { sent: 0, time }
+    }
+
+    fn tick() -> Order {
+        Order::Tick { n: 1, t: 0 }
+    }
+
     #[test]
     fn pongs_set_the_clock() {
         let mut battery = battery();
-        let fleet = Fleet::new(battery.broadsides());
         let mut clock = Clock::new(Instant::now());
-        let wire = frames(&[Order::Pong {
-            sent: 0,
-            time: 5_000_000_000,
-        }]);
-        obey(
-            &mut &wire[..],
-            &mut Orders::default(),
-            &mut battery,
-            &fleet,
-            &mut clock,
-            SILENCE,
-        )
-        .unwrap();
+        let wire = frames(&[pong(5_000_000_000)]);
+        obey_on(&mut &wire[..], &mut battery, &mut clock, PACE).unwrap();
         assert_eq!(clock.taken(), 1);
         assert!(clock.captain_now().unwrap() > 5_000_000_000);
 
@@ -462,221 +443,144 @@ mod tests {
             time: 0,
         }]);
         assert!(matches!(
-            obey(
-                &mut &wire[..],
-                &mut Orders::default(),
-                &mut battery,
-                &fleet,
-                &mut clock,
-                SILENCE,
-            ),
+            obey_on(&mut &wire[..], &mut battery, &mut clock, PACE),
             Err(CaptainError::BadPong { sent: u64::MAX, .. })
         ));
         assert_eq!(clock.taken(), 1);
     }
 
     #[test]
-    fn obeys_until_the_captain_closes() {
-        // The test battery holds two sprites already; the captain's come after.
+    fn batches_wait_for_their_tick_and_the_clock() {
+        let batch = || vec![image(1, &[solid(2, 1)]), place(7, 1, 0, 10), tick()];
+        // No pong: the captain's time is not known, nothing is drawn.
+        let mut waiting = battery();
+        let wire = frames(&batch());
+        let mut clock = Clock::new(Instant::now());
+        obey_on(&mut &wire[..], &mut waiting, &mut clock, PACE).unwrap();
+        assert_eq!(waiting.len(), 2);
+
+        // A batch before the pong waits for it; one without its tick waits
+        // for that.
+        let mut battery = battery();
+        let mut orders = batch();
+        orders.push(pong(0));
+        orders.push(place(8, 1, 0, 14));
+        let wire = frames(&orders);
+        obey_on(&mut &wire[..], &mut battery, &mut clock, PACE).unwrap();
+        assert_eq!(battery.len(), 3);
+        assert_eq!(battery.sprite(2).1, Some((10, 0)));
+    }
+
+    #[test]
+    fn published_once_per_batch() {
         let mut battery = battery();
         let fleet = Fleet::new(battery.broadsides());
+        let before = fleet.generation();
         let wire = frames(&[
+            pong(0),
             image(1, &[solid(2, 1)]),
             place(7, 1, 0, 10),
-            Order::Tick { n: 1, t: 0 },
-            Order::Pong { sent: 0, time: 0 },
-            Order::Move {
-                sprite: 7,
-                x: 12,
-                y: 0,
-                vx: 0.0,
-                vy: 0.0,
-                t: 0,
-            },
+            place(8, 1, 0, 14),
+            tick(),
         ]);
         obey(
             &mut &wire[..],
+            || {},
             &mut Orders::default(),
             &mut battery,
             &fleet,
             &mut Clock::new(Instant::now()),
-            SILENCE,
+            PACE,
         )
         .unwrap();
-        assert_eq!(battery.len(), 3);
-        assert_eq!(battery.sprite(2).1, Some((12, 0)));
-        // The move came after the last tick: not published.
-        assert_eq!(columns(&fleet.load().1[2]), [10, 11]);
+        let (generation, broadsides) = fleet.load();
+        assert_eq!(generation, before + 1);
+        assert_eq!(
+            columns(&broadsides[2]).len() + columns(&broadsides[3]).len(),
+            4
+        );
     }
 
     #[test]
-    fn sprites_are_placed_changed_and_removed() {
+    fn sprites_move_between_orders() {
         let mut battery = battery();
-        let fleet = Fleet::new(battery.broadsides());
-        let mut orders = Orders::default();
-        let mut run = |order, battery: &mut Battery| orders.carry_out(order, battery, &fleet);
-        run(image(1, &[test_pattern(1, 1)]), &mut battery).unwrap();
-        run(
-            image(2, &[test_pattern(2, 1), test_pattern(2, 1), solid(2, 1)]),
-            &mut battery,
-        )
-        .unwrap();
-        run(place(5, 1, 0, 3), &mut battery).unwrap();
-        assert_eq!((battery.len(), battery.sprite(2).1), (3, Some((3, 0))));
-        // Placed again, with another image: the same slot.
-        run(place(5, 2, 0, 8), &mut battery).unwrap();
-        assert_eq!(battery.len(), 3);
-        assert_eq!(battery.sprite(2), (&test_pattern(2, 1), Some((8, 0))));
-        run(
-            Order::Frame {
-                sprite: 5,
-                frame: 2,
-            },
-            &mut battery,
-        )
-        .unwrap();
-        assert_eq!(battery.sprite(2), (&solid(2, 1), Some((8, 0))));
-        // Taken in, carried out in part 4.
-        run(
-            Order::Animate {
-                sprite: 5,
-                t: 0,
-                fps: 10.0,
-                end: End::Hold,
-            },
-            &mut battery,
-        )
-        .unwrap();
-        run(Order::Expire { sprite: 5, t: 0 }, &mut battery).unwrap();
-        run(Order::Remove { sprite: 5 }, &mut battery).unwrap();
-        assert_eq!(battery.sprite(2).1, None);
-        // A new sprite takes the free slot.
-        run(place(6, 1, 0, 9), &mut battery).unwrap();
-        assert_eq!((battery.len(), battery.sprite(2).1), (3, Some((9, 0))));
-        // Forgetting an image no sprite shows.
-        run(Order::Forget { id: 2 }, &mut battery).unwrap();
-        assert!(matches!(
-            run(place(7, 2, 0, 0), &mut battery),
-            Err(CaptainError::UnknownImage(2))
-        ));
-    }
-
-    #[test]
-    fn abandoning_clears_the_display_for_the_next_captain() {
-        let mut battery = battery();
-        let fleet = Fleet::new(battery.broadsides());
-        let mut orders = Orders::default();
-        let run = |order, orders: &mut Orders, battery: &mut Battery| {
-            orders.carry_out(order, battery, &fleet)
+        let mut clock = Clock::new(Instant::now());
+        // The captain's clock reads 0 at the pong; the sprite moves at 20
+        // px/s from 0, and the captain says nothing more for 300 ms.
+        let moving = Order::Place {
+            sprite: 7,
+            image: 1,
+            frame: 0,
+            layer: 0,
+            x: 0,
+            y: 0,
+            vx: 20.0,
+            vy: 0.0,
+            t: 0,
         };
-        run(image(1, &[solid(2, 1)]), &mut orders, &mut battery).unwrap();
-        run(place(5, 1, 0, 10), &mut orders, &mut battery).unwrap();
-        run(place(6, 1, 0, 14), &mut orders, &mut battery).unwrap();
-        run(Order::Tick { n: 1, t: 0 }, &mut orders, &mut battery).unwrap();
-        // Placed after the last tick, so never on the display; cleared all
-        // the same.
-        run(place(7, 1, 0, 17), &mut orders, &mut battery).unwrap();
-
-        orders.abandon(&mut battery);
-        let mut wake = salvo(&mut battery, &fleet);
-        wake.sort_unstable();
-        assert_eq!(wake, [(10, 0), (11, 0), (14, 0), (15, 0), (17, 0), (18, 0)]);
-        for slot in 2..5 {
-            assert_eq!(battery.sprite(slot).1, None);
-            assert!(columns(&fleet.load().1[slot]).is_empty());
-        }
-
-        // The next captain starts afresh, in the slots left free.
-        assert!(matches!(
-            run(Order::Remove { sprite: 5 }, &mut orders, &mut battery),
-            Err(CaptainError::UnknownSprite(5))
-        ));
-        assert!(matches!(
-            run(place(5, 1, 0, 0), &mut orders, &mut battery),
-            Err(CaptainError::UnknownImage(1))
-        ));
-        run(image(1, &[solid(1, 1)]), &mut orders, &mut battery).unwrap();
-        for sprite in 0..3 {
-            run(place(sprite, 1, 0, 0), &mut orders, &mut battery).unwrap();
-        }
-        assert_eq!(battery.len(), 5);
+        let wire = frames(&[pong(0), image(1, &[solid(1, 1)]), moving, tick()]);
+        let started = Instant::now();
+        obey_on(
+            &mut Pause(&wire[..], Duration::from_millis(300)),
+            &mut battery,
+            &mut clock,
+            PACE,
+        )
+        .unwrap();
+        let seconds = started.elapsed().as_secs_f64();
+        let (x, _) = battery.sprite(2).1.unwrap();
+        // Within a frame or two of where it should be.
+        let expected = 20.0 * seconds;
+        assert!(
+            (f64::from(x) - expected).abs() <= 1.5,
+            "at {x}, expected {expected:.1}"
+        );
+        assert!(x >= 4, "{x}");
     }
 
     #[test]
-    fn bad_orders() {
+    fn close_is_called_on_the_way_out() {
         let mut battery = battery();
         let fleet = Fleet::new(battery.broadsides());
-        let mut orders = Orders::default();
-        let mut run = |order| orders.carry_out(order, &mut battery, &fleet);
+        let mut closed = false;
+        let wire = frames(&[welcome()]);
+        let obeyed = obey(
+            &mut &wire[..],
+            || closed = true,
+            &mut Orders::default(),
+            &mut battery,
+            &fleet,
+            &mut Clock::new(Instant::now()),
+            PACE,
+        );
+        // The batch is never carried out without a clock: Welcome is held
+        // back with it, and the connection ends first.
+        assert!(obeyed.is_ok());
+        assert!(closed);
+    }
+
+    #[test]
+    fn wrong_orders_end_obeying() {
+        let mut battery = battery();
+        let mut clock = Clock::new(Instant::now());
+        let wire = frames(&[pong(0), welcome(), tick()]);
         assert!(matches!(
-            run(place(1, 3, 0, 0)),
-            Err(CaptainError::UnknownImage(3))
+            obey_on(&mut &wire[..], &mut battery, &mut clock, PACE),
+            Err(CaptainError::WelcomeAgain)
         ));
-        run(image(3, &[solid(1, 1)])).unwrap();
+        let wire = frames(&[pong(0), Order::Remove { sprite: 3 }, tick()]);
         assert!(matches!(
-            run(place(1, 3, 1, 0)),
-            Err(CaptainError::UnknownFrame { image: 3, frame: 1 })
-        ));
-        run(place(1, 3, 0, 0)).unwrap();
-        assert!(matches!(
-            run(Order::Forget { id: 3 }),
-            Err(CaptainError::ImageInUse(3))
-        ));
-        assert!(matches!(
-            run(Order::Forget { id: 4 }),
-            Err(CaptainError::UnknownImage(4))
-        ));
-        for order in [
-            Order::Remove { sprite: 9 },
-            Order::Frame {
-                sprite: 9,
-                frame: 0,
-            },
-            Order::Expire { sprite: 9, t: 0 },
-            Order::Move {
-                sprite: 9,
-                x: 0,
-                y: 0,
-                vx: 0.0,
-                vy: 0.0,
-                t: 0,
-            },
-        ] {
-            assert!(matches!(run(order), Err(CaptainError::UnknownSprite(9))));
-        }
-        assert!(matches!(run(welcome()), Err(CaptainError::WelcomeAgain)));
-        let wrong = Order::Image {
-            id: 5,
-            width: 2,
-            height: 2,
-            frames: 1,
-            pixels: vec![0; 3],
-        };
-        assert!(matches!(
-            run(wrong),
-            Err(CaptainError::Protocol(ProtocolError::Image(_)))
-        ));
-        // A removed sprite is gone.
-        run(Order::Remove { sprite: 1 }).unwrap();
-        assert!(matches!(
-            run(Order::Remove { sprite: 1 }),
-            Err(CaptainError::UnknownSprite(1))
+            obey_on(&mut &wire[..], &mut battery, &mut clock, PACE),
+            Err(CaptainError::UnknownSprite(3))
         ));
     }
 
     #[test]
     fn malformed_frames_end_obeying() {
         let mut battery = battery();
-        let fleet = Fleet::new(battery.broadsides());
+        let mut clock = Clock::new(Instant::now());
         assert!(matches!(
-            obey(
-                &mut &[1, 0, 0, 0, 200][..],
-                &mut Orders::default(),
-                &mut battery,
-                &fleet,
-                &mut Clock::new(Instant::now()),
-                SILENCE
-            ),
+            obey_on(&mut &[1, 0, 0, 0, 200][..], &mut battery, &mut clock, PACE),
             Err(CaptainError::Protocol(ProtocolError::Decode(_)))
         ));
     }
@@ -684,33 +588,31 @@ mod tests {
     #[test]
     fn a_captain_without_pongs_counts_as_gone() {
         let mut battery = battery();
-        let fleet = Fleet::new(battery.broadsides());
-        // Each frame takes two reads, 60 ms; silence counts after 90 ms.
-        let silence = Duration::from_millis(90);
-        let tick = || Order::Tick { n: 1, t: 0 };
-        let pong = || Order::Pong { sent: 0, time: 0 };
-        let wire = frames(&[pong(), tick(), pong(), tick()]);
+        let mut clock = Clock::new(Instant::now());
+        // Each frame takes two reads, 60 ms: pongs come 120 ms apart, and
+        // silence counts after 150 ms.
+        let pace = Pace {
+            silence: Duration::from_millis(150),
+            ..PACE
+        };
+        let wire = frames(&[pong(0), tick(), pong(0), tick(), pong(0)]);
         assert!(matches!(
-            obey(
-                &mut Slow(&wire[..]),
-                &mut Orders::default(),
-                &mut battery,
-                &fleet,
-                &mut Clock::new(Instant::now()),
-                silence
-            ),
+            obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
             Ok(())
         ));
         // Orders keep coming, but no pong.
-        let wire = frames(&[tick(), tick()]);
+        let wire = frames(&[tick(), tick(), tick()]);
         assert!(matches!(
-            obey(
-                &mut Slow(&wire[..]),
-                &mut Orders::default(),
+            obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
+            Err(CaptainError::Silent(_))
+        ));
+        // Nothing at all comes: noticed all the same.
+        assert!(matches!(
+            obey_on(
+                &mut Pause(&[], Duration::from_millis(300)),
                 &mut battery,
-                &fleet,
-                &mut Clock::new(Instant::now()),
-                silence
+                &mut clock,
+                pace
             ),
             Err(CaptainError::Silent(_))
         ));
@@ -722,6 +624,18 @@ mod tests {
     impl Read for Slow<'_> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             thread::sleep(Duration::from_millis(30));
+            self.0.read(buf)
+        }
+    }
+
+    /// A reader that gives its bytes at once, then waits before it ends.
+    struct Pause<'a>(&'a [u8], Duration);
+
+    impl Read for Pause<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                thread::sleep(self.1);
+            }
             self.0.read(buf)
         }
     }

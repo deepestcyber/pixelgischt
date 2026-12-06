@@ -5,7 +5,7 @@
 //! known: the estimate must lie within half a round trip of it.
 
 use std::io::BufReader;
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -17,9 +17,14 @@ use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{BURST, Orders, login, obey, ping};
+use sailor::captain::{BURST, Orders, Pace, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
+
+const PACE: Pace = Pace {
+    silence: SILENCE,
+    frame: Duration::from_millis(5),
+};
 
 #[test]
 fn the_sailor_knows_the_captains_clock() {
@@ -63,12 +68,15 @@ fn the_sailor_knows_the_captains_clock() {
         let fleet = Fleet::new(Vec::new());
         let mut clock = Clock::new(sailor_clock);
         let obeyed = obey(
-            &mut BufReader::new(stream),
+            &mut BufReader::new(&stream),
+            || {
+                let _ = stream.shutdown(Shutdown::Both);
+            },
             &mut Orders::default(),
             &mut battery,
             &fleet,
             &mut clock,
-            SILENCE,
+            PACE,
         );
         (obeyed, clock)
     });

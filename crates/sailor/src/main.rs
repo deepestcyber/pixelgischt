@@ -3,7 +3,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::Parser;
@@ -13,7 +13,7 @@ use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{self, Orders, Station};
+use sailor::captain::{self, Orders, Pace, Station};
 use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
@@ -115,6 +115,8 @@ struct Crew {
     battery: Battery,
     fleet: Arc<Fleet>,
     orders: Orders,
+    /// Sprites drawn anew per second, as they move or animate.
+    frame_rate: u32,
     stop: Arc<AtomicBool>,
     handles: Vec<JoinHandle<()>>,
 }
@@ -133,6 +135,7 @@ impl Crew {
             battery,
             fleet,
             orders: Orders::default(),
+            frame_rate: config.frame_rate,
             stop,
             handles,
         })
@@ -155,17 +158,23 @@ impl Crew {
         stream
             .set_read_timeout(Some(SILENCE))
             .context("setting a read timeout")?;
+        let pace = Pace {
+            silence: SILENCE,
+            frame: Duration::from_secs(1) / self.frame_rate,
+        };
         let obeyed = captain::obey(
             &mut BufReader::new(stream),
+            // Ends the reading of orders, and the ping thread's writes too.
+            || {
+                let _ = stream.shutdown(Shutdown::Both);
+            },
             &mut self.orders,
             &mut self.battery,
             &self.fleet,
             &mut Clock::new(clock),
-            SILENCE,
+            pace,
         );
         stop.store(true, Ordering::Relaxed);
-        // Ends the ping thread's writes too.
-        let _ = stream.shutdown(Shutdown::Both);
         join(vec![pinger])?;
         obeyed.context("following the captain")
     }

@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Tracer: a captain makes one sailor draw one sprite | done |
 | 2 | Protocol: the full set of messages, format decided in an ADR | done |
 | 3 | Common clock: sailors keep the captain's time | done |
-| 4 | Sailor follows the captain: velocities, animations, layers | open |
+| 4 | Sailor follows the captain: velocities, animations, layers | in progress |
 | 5 | Game host: tick loop, game interface, development input | open |
 | 6 | Pioneer game Pixel Pirates on drydock | open |
 | 7 | Several sailors: logging in and out, spreading the sprites | open |
@@ -168,11 +168,11 @@ Done:
   500 px/s moves a pixel in 2 ms, so the clock is some 40 times finer than
   needed. Between processes on drydock the round trip is about 200 µs as
   well.
-
 - Measuring on a LAN moved to part 9.
-- Left for part 4: when the best sample leaves the window, the estimate may step by up to
-  half a round trip, also backwards. At these sizes that is far below a
-  pixel; part 4 sees whether positions need a clock that never runs back.
+- Left for part 4: when the best sample leaves the window, the estimate
+  may step by up to half a round trip, also backwards. At these sizes that
+  is far below a pixel; part 4 sees whether positions need a clock that
+  never runs back.
 
 ## 4. Sailor follows the captain
 
@@ -186,8 +186,42 @@ captain sends changes only.
 - Animations step through their frames on their own and remove themselves at
   the end.
 - Layers: where a sailor draws overlapping sprites, the higher layer is
-  written last.
+  seen.
 - A batch is applied whole, then published once.
+
+Done so far:
+
+- `sailor::orders::Orders` keeps what the captain ordered: images, and
+  sprites with trajectory, frame, animation and expiry. `step(now)` brings
+  the battery in line for a time on the captain's clock: positions from
+  the trajectories, frames from the animations, sprites gone by expiry or
+  at the end of an animation removed. Battery slots are taken when a
+  sprite is first drawn and freed when it goes.
+- `obey` reads orders on a thread of its own. Batches are held back until
+  their `Tick` and until the clock knows the captain's time, then carried
+  out whole and published once; in between, the sprites are stepped every
+  frame (`--frame-rate`, 60 by default) and published when something
+  changed. The captain's time used never runs back, even when the estimate
+  steps back (the question left from part 3). Silence is noticed on time,
+  not only when an order comes.
+- Orders for a sprite that went by itself a moment ago are ignored for 3
+  seconds rather than errors: the captain may have sent them before it
+  knew. Velocities and frame rates that are no numbers are errors, and so
+  is an image replaced without the frame a sprite shows. In
+  [protocol.md](../protocol.md).
+- The tracer gives its sprite a velocity and sends a `Move` only where it
+  turns. On drydock at 300 px/s across 1920 pixels: `Place` and one
+  `Move` in 8 seconds, where it sent a `Move` per pixel before; the sprite
+  crosses the display smoothly and without a trail.
+- The standalone test movement (`--velocity`) stays for testing without a
+  captain.
+
+Left:
+
+- Layers: the output is interleaved, so no sprite is written last, and
+  overlapping sprites of one sailor flicker into each other.
+  [ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md), proposed:
+  only the topmost sprite at a pixel sends it.
 
 ## 5. Game host
 
