@@ -40,6 +40,15 @@ current colour), but PG never reads from the display and never measures the fog.
 is part of the game: game design and engine work with it, not around it
 ([ADR 5](adr/0005-no-back-channel-from-the-display.md)).
 
+## Sprites and images
+
+A **sprite** is something on the display: a figure, a projectile, an explosion, the background.
+It shows an **image**, has a position, perhaps a velocity, and moves, changes or disappears as the
+game says. An image is the picture itself: pixels that are a colour or transparent, perhaps with
+several frames of an animation. Images go to the sailors once; any number of sprites can show the
+same image. A sprite may draw its image transformed, such as scaled or rotated, so one image
+serves many sizes and directions ([ADR 10](adr/0010-sprites-and-images.md)).
+
 ## Throughput
 
 PG competes with heavily optimised PF clients, so it needs very high throughput.
@@ -57,6 +66,9 @@ Idea: **points of interest** (POI) on the field (players, projectiles, ...). Pix
 are sent with a normal distribution, or a cheaper approximation or a precomputed one. Visibility
 is strongest at the point and falls off with distance. Beyond a certain distance the probability
 is a hard zero, since sprites are bounded anyway.
+
+Points of interest acting on all sprites turned out not to fit games with several figures. Being
+thought through again as views of a world; see the [pioneer games](games/pioneers.md#labyrinth).
 
 ## Erasing
 
@@ -81,8 +93,11 @@ PG is a distributed system:
   captain. The more people support the project, the more powerful the system gets.
 - The **crew** is all sailors registered with a captain.
 
-How to distribute sprites across the crew sensibly is an open question. What latencies look like
-with this technique will probably only show in the field.
+A sprite can be drawn by several sailors at once, each sending all its pixels in its own random
+order, so they complement each other and some pixels come twice, as the fog would overwrite them
+anyway. How many sailors draw a sprite is how the captain weights it
+([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). Which sprites go to which sailors is still
+open. What latencies look like with this technique will probably only show in the field.
 
 ### Wired LAN only
 
@@ -100,7 +115,7 @@ How games are written is open. Games should not have to be written in Rust, to k
 barrier low; Python, JavaScript and Lua are candidates. Still to define: how a game written in
 such a language connects to the engine.
 
-Two [pioneer games](games/pioneers.md), a labyrinth and a duel, sketch what games will ask of the
+Two [pioneer games](games/pioneers.md), a labyrinth and Pixel Pirates, sketch what games will ask of the
 engine and of the protocol between captain and sailors.
 
 ## Players and controllers

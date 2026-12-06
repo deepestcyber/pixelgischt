@@ -1,0 +1,115 @@
+# Protocol between captain and sailors
+
+Version 1. Format and reasoning:
+[ADR 9](adr/0009-binary-protocol-with-postcard.md). The requirements come
+from the [pioneer games](games/pioneers.md); this version serves the sprite
+model, without points of interest or background.
+
+Messages are the Rust enums `Order` (captain to sailor) and `Report` (sailor
+to captain) in `pixelgischt`, each sent as a frame: a 4-byte little-endian
+length, then the message in postcard, at most 64 MiB. The variants and their
+fields below are in wire order; new ones go at the end.
+
+## Terms
+
+- **Image**: a picture with one or more frames of the same size, sent once
+  and referred to by its id.
+- **Sprite**: something on the display, showing a frame of an image, with
+  its own id. Any number of sprites can show the same image. The captain
+  picks the ids of images and sprites
+  ([concept](concept.md#sprites-and-images)).
+- **Time**: microseconds since the captain started, on its monotonic clock
+  (`u64`, enough for some 584,000 years). Not wall-clock time: that can jump
+  with clock corrections, and no one needs the time of day, only a common
+  point in time. Sailors estimate their offset to it with `Ping` and `Pong`.
+  A restarted captain starts again at 0; its sailors lose their connection
+  anyway, log in again and estimate the offset anew before drawing anything
+  that depends on time.
+- **Trajectory**: a sprite is at `x`, `y` at time `t` and moves on at `vx`,
+  `vy` pixels per second. A sailor works out the position for every frame it
+  renders; velocity 0 stands still.
+- **Layer**: drawing order; higher layers cover lower ones where a sailor
+  draws both. Layer 0 is the lowest.
+- **Batch**: all orders up to a `Tick`. A sailor applies a batch whole and
+  then publishes once.
+
+Every field is given with its Rust type, as in the enums. `End` is an enum
+of its own: `Remove`, `Loop`, `Hold`.
+
+## Reports: sailor to captain
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Hello` | `version: u32`, `seed: u64` | First message. `version` is 1. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). |
+| `Ping` | `sent: u64` | Asks for the time. `sent` is the sailor's own monotonic clock, in microseconds since the sailor started. First right after `Welcome`, then at least once a second (see [Liveness](#liveness)). |
+
+## Orders: captain to sailor
+
+### Logging in
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Welcome` | `display: String`, `width: u32`, `height: u32` | Answer to `Hello`: where the display is (`HOST:PORT`) and its size. Then the captain sends the images and sprites the sailor draws, ended by a `Tick`. |
+| `Refused` | `reason: String` | The captain does not take this sailor, such as for its version, and closes. |
+
+### Clock
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Pong` | `sent: u64`, `time: u64` | Answer to `Ping`: `sent` echoed unchanged, `time` the captain's clock when answering. The sailor, receiving it at `received` on its own clock, estimates the captain's clock as its own plus `time − (sent + received) / 2`. May come in the middle of a batch and does not belong to it. |
+
+### Images
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Image` | `id: u32`, `width: u32`, `height: u32`, `frames: u32`, `pixels: Vec<u8>` | `frames` frames, each row by row, 4 bytes per pixel (RGBA); `pixels` holds `width × height × frames × 4` bytes. Alpha below 128 is transparent. A known id is replaced. |
+| `Forget` | `id: u32` | The image is no longer needed. Sprites showing it must be removed first. |
+
+### Sprites
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Place` | `sprite: u32`, `image: u32`, `frame: u32`, `layer: u16`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | Creates the sprite, or replaces it whole if it exists. |
+| `Move` | `sprite: u32`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | A new trajectory. |
+| `Frame` | `sprite: u32`, `frame: u32` | Shows another frame. |
+| `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops. |
+| `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
+| `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
+
+A position may lie partly or wholly off the display. Wakes are drawn in
+black. Changing or removing an unknown sprite is an error, as the captain
+knows what it sent; a sprite that has expired or ended its animation with
+`Remove` is unknown from then on, so the captain counts it gone as well.
+
+### Batches
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Tick` | `n: u64`, `t: u64` | Ends batch `n`, the captain's tick counter, made at time `t`. |
+
+The captain sends a `Tick` only for ticks that changed something; a tick
+without orders sends nothing, so `n` may skip. Whether the captain is still
+there, the sailor learns from `Ping` and `Pong`.
+
+## Liveness
+
+A peer that ends its process closes the connection, which the other side
+sees at once. A host that fails or loses its cable sends nothing, so both
+sides watch for silence:
+
+- The sailor sends `Ping` at least once a second: it needs the samples for
+  its clock anyway.
+- The captain counts a sailor gone when no `Report` came for 3 seconds, and
+  closes the connection.
+- The sailor counts the captain gone when no `Pong` came for 3 seconds,
+  closes the connection and logs in again.
+
+Both values are constants, to be adjusted once latency and clock have been
+measured in practice.
+
+## Errors
+
+A frame over 64 MiB, a frame that does not decode, an `Image` whose pixels
+do not fit its size, an order before `Welcome` or a `Welcome` again, or a
+reference to an unknown image or sprite ends the connection with a logged
+error. The sailor logs in again and gets everything anew.

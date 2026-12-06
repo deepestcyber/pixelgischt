@@ -4,12 +4,12 @@ pixelgischt is a distributed game engine for games that run on a contested Pixel
 where the fog caused by other clients is the central game mechanic.
 
 Read [concept.md](concept.md) before designing or changing any part of the system. It defines the
-project's vocabulary: fog, captain, sailor, crew, pre-rendered sprites, points of interest, development
-display, wired LAN only.
+project's vocabulary: fog, captain, sailor, crew, sprites and images, pre-rendering, points of
+interest, development display, wired LAN only.
 
 Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crates/`:
 
-- `pixelgischt`: shared library (colours, sprites)
+- `pixelgischt`: shared library (colours, images, broadsides, protocol)
 - `captain`: binary, the central process
 - `sailor`: binary, writes sprites to the display
 - `drydock`: simulated, contested PF display for development (library plus binary)
@@ -28,6 +28,7 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   area before changing it. A new or changed structural decision gets its own ADR, following
   [ADR 1](adr/0001-record-architecture-decisions.md); write it as `Proposed` and let the user
   accept it.
+- [protocol.md](protocol.md) specifies the messages between captain and sailors.
 - [games/](games/) holds sketches of games, such as the [pioneer games](games/pioneers.md) that
   set the engine's requirements.
 - [development/](development/) holds the plans. Before starting work, check for `active` plans and
