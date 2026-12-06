@@ -100,6 +100,13 @@ The captain sends a `Tick` only for ticks that changed something; a tick
 without orders sends nothing, so `n` may skip. Whether the captain is still
 there, the sailor learns from `Ping` and `Pong`.
 
+A sailor gets only the orders for the sprites it draws, and images all of
+them ([ADR 17](adr/0017-spreading-sprites-over-the-crew.md)); a batch with
+nothing for it does not come at all. When a sailor logs in or goes, the
+captain hands sprites to sailors that did not draw them: it sends them a
+batch with the sprites' state, ended by a `Tick` with the number of the last
+tick sent, so `n` may also repeat.
+
 ## Liveness
 
 A peer that ends its process closes the connection, which the other side

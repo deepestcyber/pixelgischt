@@ -1,0 +1,37 @@
+//! Several sailors end to end: they log in and out while the game runs,
+//! and the sprites stay drawn by those left.
+
+mod common;
+
+use common::{Captain, Display, Sailor, game};
+
+const SIZE: (u32, u32) = (64, 48);
+
+#[test]
+fn sailors_come_and_go_while_the_game_runs() {
+    let display = Display::new(SIZE);
+    let captain = Captain::new(game("tracer"), &display, SIZE);
+    let first = Sailor::new(captain.addr, 1);
+    display.wait_until("the pattern", |d| d.lit() > 0);
+
+    // A second sailor joins and gets the pattern as well.
+    let second = Sailor::new(captain.addr, 2);
+    captain.wait_for_sailors(2);
+    assert_eq!(captain.crew.sprites(), 1);
+
+    // The first goes down; the second draws on.
+    first.sink();
+    captain.wait_for_sailors(1);
+    let before = display.picture();
+    display.wait_until("a move after the loss", |d| d.picture() != before);
+
+    // And a third joins late.
+    let third = Sailor::new(captain.addr, 3);
+    captain.wait_for_sailors(2);
+
+    captain.stop();
+    second.finish().unwrap();
+    third.finish().unwrap();
+    let report = display.closed();
+    assert_eq!(report.counts.invalid, 0, "invalid lines");
+}

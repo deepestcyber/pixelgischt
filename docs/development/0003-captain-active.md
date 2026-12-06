@@ -29,7 +29,7 @@ Status values: `open`, `in progress`, `done`.
 | 4 | Sailor follows the captain: velocities, animations, layers | done |
 | 5 | Game host: Luau sandbox, tick loop, game interface, development input | done |
 | 6 | Pioneer game Pixel Pirates on drydock | done |
-| 7 | Several sailors: logging in and out, spreading the sprites | open |
+| 7 | Several sailors: logging in and out, spreading the sprites | done |
 | 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
 | 9 | Measurements: latency, messages, load, visibility | open |
 
@@ -328,7 +328,7 @@ Done:
 
 ## 7. Several sailors
 
-Status: open
+Status: done
 
 Goal: the crew shares the work.
 
@@ -342,6 +342,27 @@ Goal: the crew shares the work.
   the same seed (a test seed given twice) and warns.
 - A lost sailor's sprites go to others where too few sailors are left
   drawing them.
+
+Done, by [ADR 17](../adr/0017-spreading-sprites-over-the-crew.md):
+
+- A sprite's weight is the share of the crew that draws it, set by the game
+  with `pg.sprite{weight = ...}` (default 1, every sailor). The helm hands
+  the weights to the captain beside the orders; sailors never see them.
+- The crew hands a new sprite to the sailors with the least load, the
+  opaque pixels of their sprites. Images go to every sailor, sprite orders
+  only to the sailors drawing the sprite, and a sailor gets a batch only
+  when there is something for it.
+- A sailor that logs in, or goes, makes the crew hand sprites that want
+  more sailors to more; those get the sprites' state in a batch of their
+  own. Nothing else moves.
+- Two sailors with the same seed: the captain warns.
+- Pixel Pirates draws cannonballs by a quarter of the crew, splashes and
+  blasts by half.
+- End to end in `crates/captain/tests/crew.rs`: sailors log in and out
+  while the tracer runs, and the pattern stays drawn. The test pieces
+  (display, captain, sailor) are shared in `tests/common`.
+- On drydock with fog: three sailors at about 17 Mpx/s each; one killed,
+  the two left go on at 21 Mpx/s each and draw everything.
 
 ## 8. World model
 
@@ -390,7 +411,8 @@ Goal: numbers for what the design costs, recorded in this plan.
 
 - Protocol format and framing: for the ADR in part 2.
 - How the sailor tells the captain what it can take, for spreading the
-  sprites (part 7): pixels per second measured, or only counts.
+  sprites: pixels per second measured, or only counts. Part 7 counts all
+  sailors as equal (ADR 17); part 9 measures.
 - Scaling and rotating: sprites draw their images transformed, which
   overturns plan 0002's "no scaling in the sailor". Which part brings it,
   how it appears in the protocol (with `PLACE`, or its own message), and

@@ -48,6 +48,7 @@ local function burst(image, x, y, fps)
 		layer = if image == "splash" then SEA else FIRE,
 		x = x - info.width // 2,
 		y = y - info.height // 2,
+		weight = rules.weights[image],
 	})
 	s:animate(fps, "remove")
 end
@@ -103,6 +104,7 @@ local function fire(ship, side, now)
 			y = by - BALL // 2,
 			vx = vx,
 			vy = vy,
+			weight = rules.weights.ball,
 		})
 		sprite:expire(life)
 		table.insert(balls, {

@@ -172,7 +172,11 @@ fn the_rudder_turns_a_ship_frame_by_frame() {
 #[test]
 fn guns_fire_from_either_side_and_reload() {
     let mut sea = Sea::new(&pirates("guns", unchanged), (1920, 1080));
-    assert_eq!(placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL).len(), 3);
+    let balls = placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL);
+    assert_eq!(balls.len(), 3);
+    // Drawn by a quarter of the crew.
+    let weights: Vec<(u32, f32)> = balls.iter().map(|&b| (b, 0.25)).collect();
+    assert_eq!(sea.game.weights(), weights);
     assert_eq!(placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL).len(), 0);
     assert_eq!(placed(&sea.tick(&[(1, "port", 1.0)]), BALL).len(), 3);
     assert_eq!(placed(&sea.tick(&[(2, "port", 0.0)]), BALL).len(), 0);

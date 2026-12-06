@@ -1,8 +1,14 @@
-//! The crew as the captain sees it: every sailor gets every batch, and a
-//! sailor that logs in late gets the state so far first. Spreading sprites
-//! over the sailors comes with plan 0003, part 7; until then every sailor
-//! draws everything.
+//! The crew as the captain sees it, and how the sprites are spread over it
+//! (ADR 11, ADR 17).
+//!
+//! Every sailor gets every image. A sprite is drawn by a share of the crew,
+//! its weight: by `ceil(weight * sailors)` of them, at least one. A new
+//! sprite goes to the sailors with the least load, the opaque pixels of the
+//! sprites they draw. When a sailor logs in or goes, sprites drawn by fewer
+//! sailors than their weight asks for are handed to more; nothing else
+//! moves. A sailor gets a batch only when there is something for it.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -11,8 +17,14 @@ use pixelgischt::protocol::Order;
 
 use crate::chart::Chart;
 
-/// A batch for the sailors, ended by its `Tick`.
+/// A batch for a sailor, ended by its `Tick`.
 pub type Batch = Arc<Vec<Order>>;
+
+/// A sailor, as long as it is logged in.
+pub type SailorId = u64;
+
+/// The weight of a sprite the game gave none: drawn by every sailor.
+pub const FULL: f32 = 1.0;
 
 #[derive(Debug)]
 pub struct Crew {
@@ -21,12 +33,41 @@ pub struct Crew {
     inner: Mutex<Inner>,
 }
 
+/// A sailor that has joined.
+#[derive(Debug)]
+pub struct Joined {
+    pub id: SailorId,
+    /// The batches from now on.
+    pub batches: Receiver<Batch>,
+    /// The batch that brings it to the state so far.
+    pub state: Batch,
+    /// Another sailor has the same seed: the two send their pixels in the
+    /// same order (ADR 11).
+    pub twin: bool,
+}
+
+#[derive(Debug)]
+struct Member {
+    send: Sender<Batch>,
+    seed: u64,
+    /// Opaque pixels of the sprites it draws.
+    load: u64,
+    sprites: BTreeSet<u32>,
+}
+
 #[derive(Debug, Default)]
 struct Inner {
     chart: Chart,
     /// The last tick sent.
     n: u64,
-    sailors: Vec<Sender<Batch>>,
+    next: SailorId,
+    sailors: BTreeMap<SailorId, Member>,
+    /// Who draws each sprite.
+    holders: HashMap<u32, Vec<SailorId>>,
+    /// Weights other than [`FULL`].
+    weights: HashMap<u32, f32>,
+    /// Opaque pixels in a frame of each image, on average.
+    pixels: HashMap<u32, u64>,
 }
 
 impl Crew {
@@ -46,37 +87,104 @@ impl Crew {
         self.clock
     }
 
-    /// A sailor joins: the batches from now on, and one that brings it to
-    /// the state so far.
-    pub fn join(&self) -> (Receiver<Batch>, Batch) {
-        let mut inner = self.lock();
-        let (send, receive) = mpsc::channel();
-        inner.sailors.push(send);
+    /// A sailor with `seed` joins. Sprites that want more sailors than they
+    /// have are handed to it, or to others with less load.
+    pub fn join(&self, seed: u64) -> Joined {
         let now = self.now();
-        inner.chart.prune(now);
-        let mut orders = inner.chart.replay();
-        orders.push(Order::Tick { n: inner.n, t: now });
-        (receive, Arc::new(orders))
-    }
-
-    /// Sends `orders` as tick `n` to every sailor.
-    pub fn order(&self, n: u64, mut orders: Vec<Order>) {
         let mut inner = self.lock();
-        for order in &orders {
-            inner.chart.apply(order);
+        let twin = inner.sailors.values().any(|m| m.seed == seed);
+        let id = inner.next;
+        inner.next += 1;
+        let (send, batches) = mpsc::channel();
+        inner.sailors.insert(
+            id,
+            Member {
+                send,
+                seed,
+                load: 0,
+                sprites: BTreeSet::new(),
+            },
+        );
+        inner.prune(now);
+        let mut out = inner.rebalance();
+        let mut state = inner.chart.images();
+        state.extend(out.remove(&id).unwrap_or_default());
+        state.push(Order::Tick { n: inner.n, t: now });
+        inner.send(out, now);
+        Joined {
+            id,
+            batches,
+            state: Arc::new(state),
+            twin,
         }
-        let now = self.now();
-        inner.chart.prune(now);
-        inner.n = n;
-        orders.push(Order::Tick { n, t: now });
-        let batch = Arc::new(orders);
-        // A sailor gone has dropped its end.
-        inner
-            .sailors
-            .retain(|sailor| sailor.send(Arc::clone(&batch)).is_ok());
     }
 
-    /// Sailors joined and not yet gone, as far as is known.
+    /// Sailor `id` is gone; its sprites go to others where too few are left
+    /// drawing them.
+    pub fn leave(&self, id: SailorId) {
+        let now = self.now();
+        let mut inner = self.lock();
+        inner.leave(id, now);
+    }
+
+    /// Sends `orders` as tick `n` to the sailors they concern. `weights`
+    /// gives sprites placed in them a weight other than [`FULL`].
+    pub fn order(&self, n: u64, orders: Vec<Order>, weights: &[(u32, f32)]) {
+        let now = self.now();
+        let mut inner = self.lock();
+        inner.n = n;
+        for &(sprite, weight) in weights {
+            inner.weights.insert(sprite, weight);
+        }
+        let mut out: BTreeMap<SailorId, Vec<Order>> = BTreeMap::new();
+        for order in orders {
+            inner.chart.apply(&order);
+            let to: Vec<SailorId> = match &order {
+                Order::Image { id, .. } => {
+                    inner.pixels.insert(*id, opaque(&order));
+                    inner.sailors.keys().copied().collect()
+                }
+                Order::Forget { id } => {
+                    inner.pixels.remove(id);
+                    inner.sailors.keys().copied().collect()
+                }
+                Order::Clear => {
+                    inner.holders.clear();
+                    inner.weights.clear();
+                    for member in inner.sailors.values_mut() {
+                        member.load = 0;
+                        member.sprites.clear();
+                    }
+                    inner.sailors.keys().copied().collect()
+                }
+                &Order::Place { sprite, .. } => {
+                    if !inner.holders.contains_key(&sprite) {
+                        inner.assign(sprite);
+                    }
+                    inner.holders.get(&sprite).cloned().unwrap_or_default()
+                }
+                &Order::Move { sprite, .. }
+                | &Order::Frame { sprite, .. }
+                | &Order::Animate { sprite, .. }
+                | &Order::Expire { sprite, .. } => {
+                    inner.holders.get(&sprite).cloned().unwrap_or_default()
+                }
+                &Order::Remove { sprite } => inner.release(sprite),
+                // Not the game's to give.
+                Order::Welcome { .. }
+                | Order::Refused { .. }
+                | Order::Pong { .. }
+                | Order::Tick { .. } => Vec::new(),
+            };
+            for sailor in to {
+                out.entry(sailor).or_default().push(order.clone());
+            }
+        }
+        inner.prune(now);
+        inner.send(out, now);
+    }
+
+    /// Sailors logged in.
     pub fn sailors(&self) -> usize {
         self.lock().sailors.len()
     }
@@ -86,24 +194,162 @@ impl Crew {
         self.lock().chart.len()
     }
 
+    /// The sprites sailor `id` draws.
+    pub fn drawn_by(&self, id: SailorId) -> Vec<u32> {
+        self.lock()
+            .sailors
+            .get(&id)
+            .map(|m| m.sprites.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // A panic elsewhere leaves the state as it was: still usable.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+impl Inner {
+    /// How many sailors sprite `sprite` wants.
+    fn wanted(&self, sprite: u32) -> usize {
+        let n = self.sailors.len();
+        let weight = self.weights.get(&sprite).copied().unwrap_or(FULL);
+        let share = (f64::from(weight) * n as f64).ceil() as usize;
+        share.clamp(1, n.max(1)).min(n)
+    }
+
+    fn cost(&self, sprite: u32) -> u64 {
+        self.chart
+            .image_of(sprite)
+            .and_then(|image| self.pixels.get(&image))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Hands `sprite` to the sailors with the least load until it has as
+    /// many as it wants; returns those it was handed to.
+    fn assign(&mut self, sprite: u32) -> Vec<SailorId> {
+        let wanted = self.wanted(sprite);
+        let cost = self.cost(sprite);
+        let mut added = Vec::new();
+        let holders = self.holders.entry(sprite).or_default();
+        while holders.len() < wanted {
+            let Some((&id, member)) = self
+                .sailors
+                .iter_mut()
+                .filter(|(id, _)| !holders.contains(id))
+                .min_by_key(|(id, m)| (m.load, **id))
+            else {
+                break;
+            };
+            member.load += cost;
+            member.sprites.insert(sprite);
+            holders.push(id);
+            added.push(id);
+        }
+        added
+    }
+
+    /// Forgets who draws `sprite`; returns who did.
+    fn release(&mut self, sprite: u32) -> Vec<SailorId> {
+        let cost = self.cost(sprite);
+        self.weights.remove(&sprite);
+        let holders = self.holders.remove(&sprite).unwrap_or_default();
+        for id in &holders {
+            if let Some(member) = self.sailors.get_mut(id) {
+                member.load = member.load.saturating_sub(cost);
+                member.sprites.remove(&sprite);
+            }
+        }
+        holders
+    }
+
+    /// Forgets sprites gone by themselves; the sailors drop them alone.
+    fn prune(&mut self, now: u64) {
+        for sprite in self.chart.prune(now) {
+            self.release(sprite);
+        }
+    }
+
+    /// Hands sprites with too few sailors to more; returns the orders that
+    /// bring each sailor to the sprites it was handed.
+    fn rebalance(&mut self) -> BTreeMap<SailorId, Vec<Order>> {
+        let mut out: BTreeMap<SailorId, Vec<Order>> = BTreeMap::new();
+        let sprites: Vec<u32> = self.chart.sprites().collect();
+        for sprite in sprites {
+            for id in self.assign(sprite) {
+                out.entry(id)
+                    .or_default()
+                    .extend(self.chart.replay_sprite(sprite));
+            }
+        }
+        out
+    }
+
+    fn leave(&mut self, id: SailorId, now: u64) {
+        let Some(member) = self.sailors.remove(&id) else {
+            return;
+        };
+        for sprite in member.sprites {
+            if let Some(holders) = self.holders.get_mut(&sprite) {
+                holders.retain(|&h| h != id);
+            }
+        }
+        self.prune(now);
+        let out = self.rebalance();
+        self.send(out, now);
+    }
+
+    /// Sends each sailor its orders, ended by a `Tick`. A sailor that is
+    /// gone has dropped its end, and leaves.
+    fn send(&mut self, out: BTreeMap<SailorId, Vec<Order>>, now: u64) {
+        let mut gone = Vec::new();
+        for (id, mut orders) in out {
+            if orders.is_empty() {
+                continue;
+            }
+            let Some(member) = self.sailors.get(&id) else {
+                continue;
+            };
+            orders.push(Order::Tick { n: self.n, t: now });
+            if member.send.send(Arc::new(orders)).is_err() {
+                gone.push(id);
+            }
+        }
+        for id in gone {
+            self.leave(id, now);
+        }
+    }
+}
+
+/// Opaque pixels in a frame of an `Image` order, on average.
+fn opaque(image: &Order) -> u64 {
+    match image {
+        Order::Image { frames, pixels, .. } => {
+            let (rgba, _) = pixels.as_chunks::<4>();
+            let count = rgba.iter().filter(|p| p[3] != 0).count() as u64;
+            count / u64::from((*frames).max(1))
+        }
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pixelgischt::Image;
+    use pixelgischt::color::Color;
 
-    #[test]
-    fn every_sailor_gets_every_batch_and_late_ones_the_state() {
-        let crew = Crew::new(Instant::now());
-        let (early, first) = crew.join();
-        assert!(matches!(first[..], [Order::Tick { n: 0, .. }]));
-        let place = Order::Place {
-            sprite: 1,
-            image: 1,
+    /// An image of `opaque` opaque pixels in a row.
+    fn image(id: u32, opaque: u32) -> Order {
+        let pixels = vec![Some(Color::from_rgb(1, 2, 3)); opaque as usize];
+        Order::image(id, &[Image::new(opaque, 1, pixels).unwrap()]).unwrap()
+    }
+
+    fn place(sprite: u32, image: u32) -> Order {
+        Order::Place {
+            sprite,
+            image,
             frame: 0,
             layer: 0,
             x: 0,
@@ -111,22 +357,137 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             t: 0,
-        };
-        crew.order(4, vec![place.clone()]);
-        let batch = early.recv().unwrap();
-        assert_eq!(batch[0], place);
-        assert!(matches!(batch[1], Order::Tick { n: 4, .. }));
-        let (late, state) = crew.join();
-        assert_eq!(state[0], place);
-        assert!(matches!(state[1], Order::Tick { n: 4, .. }));
-        crew.order(5, vec![Order::Remove { sprite: 1 }]);
-        assert_eq!(early.recv().unwrap()[0], Order::Remove { sprite: 1 });
-        assert_eq!(late.recv().unwrap()[0], Order::Remove { sprite: 1 });
+        }
+    }
+
+    /// The orders other than `Tick` in every batch waiting.
+    fn take(batches: &Receiver<Batch>) -> Vec<Order> {
+        batches
+            .try_iter()
+            .flat_map(|b| b.to_vec())
+            .filter(|o| !matches!(o, Order::Tick { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn a_full_weight_sprite_goes_to_every_sailor_and_late_ones_get_the_state() {
+        let crew = Crew::new(Instant::now());
+        let early = crew.join(1);
+        assert!(matches!(early.state[..], [Order::Tick { n: 0, .. }]));
+        crew.order(4, vec![image(1, 5), place(7, 1)], &[]);
+        let batch = early.batches.recv().unwrap();
+        assert_eq!(batch[..2], [image(1, 5), place(7, 1)]);
+        assert!(matches!(batch[2], Order::Tick { n: 4, .. }));
+        let late = crew.join(2);
+        assert_eq!(late.state[..2], [image(1, 5), place(7, 1)]);
+        assert!(matches!(late.state[2], Order::Tick { n: 4, .. }));
+        assert!(!late.twin);
+        crew.order(5, vec![Order::Remove { sprite: 7 }], &[]);
+        assert_eq!(take(&early.batches), [Order::Remove { sprite: 7 }]);
+        assert_eq!(take(&late.batches), [Order::Remove { sprite: 7 }]);
         assert_eq!(crew.sprites(), 0);
-        // A sailor gone is dropped with the next batch.
-        drop(early);
-        assert_eq!(crew.sailors(), 2);
-        crew.order(6, vec![]);
+        // A sailor gone is noticed with the next batch for it.
+        drop(early.batches);
+        crew.order(6, vec![image(2, 1)], &[]);
         assert_eq!(crew.sailors(), 1);
+    }
+
+    #[test]
+    fn light_sprites_go_to_a_share_with_the_least_load() {
+        let crew = Crew::new(Instant::now());
+        let sailors: Vec<Joined> = (0..4).map(|seed| crew.join(seed)).collect();
+        crew.order(1, vec![image(1, 10), image(2, 1)], &[]);
+        // A quarter of four: one sailor each, the least loaded first.
+        crew.order(
+            2,
+            vec![place(1, 1), place(2, 1), place(3, 2), place(4, 2)],
+            &[(1, 0.25), (2, 0.25), (3, 0.25), (4, 0.25)],
+        );
+        let drawn: Vec<Vec<u32>> = sailors.iter().map(|s| crew.drawn_by(s.id)).collect();
+        assert_eq!(drawn, [vec![1], vec![2], vec![3], vec![4]]);
+        // Half: two sailors, those with the small sprites.
+        crew.order(3, vec![place(5, 2)], &[(5, 0.5)]);
+        assert_eq!(crew.drawn_by(sailors[2].id), [3, 5]);
+        assert_eq!(crew.drawn_by(sailors[3].id), [4, 5]);
+        // Orders for a sprite go to its sailors only; images to all.
+        for s in &sailors {
+            take(&s.batches);
+        }
+        crew.order(
+            4,
+            vec![Order::Frame {
+                sprite: 1,
+                frame: 0,
+            }],
+            &[],
+        );
+        assert_eq!(take(&sailors[0].batches).len(), 1);
+        assert!(sailors[1].batches.try_recv().is_err(), "no batch at all");
+        // Sprites gone by expiry leave the load.
+        crew.order(5, vec![Order::Expire { sprite: 1, t: 0 }], &[]);
+        assert_eq!(crew.drawn_by(sailors[0].id), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn a_lost_sailors_sprites_go_to_others() {
+        let crew = Crew::new(Instant::now());
+        let a = crew.join(1);
+        let b = crew.join(2);
+        crew.order(
+            1,
+            vec![image(1, 3), place(1, 1), place(2, 1)],
+            &[(1, 0.1), (2, 0.1)],
+        );
+        assert_eq!(crew.drawn_by(a.id), [1]);
+        assert_eq!(crew.drawn_by(b.id), [2]);
+        take(&a.batches);
+        crew.leave(b.id);
+        assert_eq!(crew.drawn_by(a.id), [1, 2]);
+        assert_eq!(take(&a.batches), [place(2, 1)]);
+        // Leaving twice, or a sailor never there, changes nothing.
+        crew.leave(b.id);
+        crew.leave(99);
+        assert_eq!(crew.sailors(), 1);
+    }
+
+    #[test]
+    fn a_new_sailor_takes_what_wants_more_sailors() {
+        let crew = Crew::new(Instant::now());
+        let a = crew.join(1);
+        crew.order(1, vec![image(1, 3), place(1, 1), place(2, 1)], &[(2, 0.5)]);
+        let b = crew.join(2);
+        // Full weight: both. Half of two: one, already drawn by a.
+        assert_eq!(crew.drawn_by(b.id), [1]);
+        assert_eq!(b.state[..2], [image(1, 3), place(1, 1)]);
+        let c = crew.join(3);
+        // Full weight: c as well. Half of three: two, a and the one of b
+        // and c with the lower id, both drawing sprite 1.
+        assert_eq!(crew.drawn_by(c.id), [1]);
+        assert_eq!(crew.drawn_by(b.id), [1, 2]);
+        assert_eq!(crew.drawn_by(a.id), [1, 2]);
+    }
+
+    #[test]
+    fn sprites_wait_for_a_sailor() {
+        let crew = Crew::new(Instant::now());
+        crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
+        let a = crew.join(1);
+        assert_eq!(a.state[..2], [image(1, 3), place(1, 1)]);
+        assert_eq!(crew.drawn_by(a.id), [1]);
+    }
+
+    #[test]
+    fn clear_reaches_everyone_and_frees_the_load() {
+        let crew = Crew::new(Instant::now());
+        let a = crew.join(1);
+        let b = crew.join(1);
+        assert!(b.twin);
+        crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
+        take(&a.batches);
+        take(&b.batches);
+        crew.order(2, vec![Order::Clear], &[]);
+        assert_eq!(take(&a.batches), [Order::Clear]);
+        assert_eq!(take(&b.batches), [Order::Clear]);
+        assert_eq!(crew.drawn_by(a.id), Vec::<u32>::new());
     }
 }

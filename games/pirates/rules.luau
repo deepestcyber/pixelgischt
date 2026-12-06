@@ -14,4 +14,7 @@ return {
 	respawn = 4,
 	wind_every = 30, -- the wind turns now and then, by up to
 	wind_turn = math.rad(60),
+	-- The share of the sailors drawing a sprite: ships, their bars and the wind
+	-- by all of them, the many short-lived sprites by fewer.
+	weights = { ball = 0.25, splash = 0.5, blast = 0.5, sink = 1 },
 }

@@ -107,52 +107,81 @@ impl Chart {
         }
     }
 
-    /// Forgets sprites that have gone by themselves by `now`.
-    pub fn prune(&mut self, now: u64) {
+    /// Forgets sprites that have gone by themselves by `now`; returns them.
+    pub fn prune(&mut self, now: u64) -> Vec<u32> {
         let images = &self.images;
-        self.sprites.retain(|_, s| {
-            if s.expires.is_some_and(|t| t <= now) {
-                return false;
+        let mut gone = Vec::new();
+        self.sprites.retain(|&id, s| {
+            let ended = s.expires.is_some_and(|t| t <= now)
+                || match (s.animation, images.get(&s.image)) {
+                    (Some((t, fps, End::Remove)), Some(Order::Image { frames, .. })) => {
+                        let lasts = f64::from(*frames) / f64::from(fps) * 1e6;
+                        t as f64 + lasts <= now as f64
+                    }
+                    _ => false,
+                };
+            if ended {
+                gone.push(id);
             }
-            match (s.animation, images.get(&s.image)) {
-                (Some((t, fps, End::Remove)), Some(Order::Image { frames, .. })) => {
-                    let lasts = f64::from(*frames) / f64::from(fps) * 1e6;
-                    (t as f64 + lasts) > now as f64
-                }
-                _ => true,
-            }
+            !ended
         });
+        gone
     }
 
     /// Orders that bring a new sailor to the state ordered so far.
     pub fn replay(&self) -> Vec<Order> {
-        let mut orders: Vec<Order> = self.images.values().cloned().collect();
-        for (&sprite, s) in &self.sprites {
-            let Trajectory { x, y, vx, vy, t } = s.trajectory;
-            orders.push(Order::Place {
-                sprite,
-                image: s.image,
-                frame: s.frame,
-                layer: s.layer,
-                x,
-                y,
-                vx,
-                vy,
-                t,
-            });
-            if let Some((t, fps, end)) = s.animation {
-                orders.push(Order::Animate {
-                    sprite,
-                    t,
-                    fps,
-                    end,
-                });
-            }
-            if let Some(t) = s.expires {
-                orders.push(Order::Expire { sprite, t });
-            }
+        let mut orders = self.images();
+        for &sprite in self.sprites.keys() {
+            orders.extend(self.replay_sprite(sprite));
         }
         orders
+    }
+
+    /// The `Image` orders of the images known now.
+    pub fn images(&self) -> Vec<Order> {
+        self.images.values().cloned().collect()
+    }
+
+    /// Orders that bring a sailor to sprite `sprite` as ordered so far;
+    /// none for a sprite not on the chart.
+    pub fn replay_sprite(&self, sprite: u32) -> Vec<Order> {
+        let Some(s) = self.sprites.get(&sprite) else {
+            return Vec::new();
+        };
+        let Trajectory { x, y, vx, vy, t } = s.trajectory;
+        let mut orders = vec![Order::Place {
+            sprite,
+            image: s.image,
+            frame: s.frame,
+            layer: s.layer,
+            x,
+            y,
+            vx,
+            vy,
+            t,
+        }];
+        if let Some((t, fps, end)) = s.animation {
+            orders.push(Order::Animate {
+                sprite,
+                t,
+                fps,
+                end,
+            });
+        }
+        if let Some(t) = s.expires {
+            orders.push(Order::Expire { sprite, t });
+        }
+        orders
+    }
+
+    /// The sprites on the chart, by id.
+    pub fn sprites(&self) -> impl Iterator<Item = u32> + '_ {
+        self.sprites.keys().copied()
+    }
+
+    /// The image sprite `sprite` shows.
+    pub fn image_of(&self, sprite: u32) -> Option<u32> {
+        self.sprites.get(&sprite).map(|s| s.image)
     }
 
     /// Sprites on the chart.
@@ -279,11 +308,15 @@ mod tests {
             fps: 2.0,
             end: End::Remove,
         });
-        chart.prune(999);
+        assert_eq!(chart.prune(999), []);
         assert_eq!(chart.len(), 3);
-        chart.prune(1_000);
+        assert_eq!(chart.prune(1_000), [1]);
         assert_eq!(chart.len(), 2);
-        chart.prune(2_000_000);
+        assert_eq!(chart.prune(2_000_000), [2]);
         assert_eq!(chart.len(), 1);
+        assert_eq!(chart.sprites().collect::<Vec<_>>(), [3]);
+        assert_eq!(chart.image_of(3), Some(1));
+        assert_eq!(chart.image_of(2), None);
+        assert_eq!(chart.replay_sprite(2), []);
     }
 }

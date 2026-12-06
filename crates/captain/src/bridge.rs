@@ -106,7 +106,7 @@ pub fn command(
         }
         // Whatever the game left goes.
         n += 1;
-        crew.order(n, vec![Order::Clear]);
+        crew.order(n, vec![Order::Clear], &[]);
         let until = Instant::now() + pace.restart;
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(20));
@@ -171,12 +171,17 @@ fn sail(
         height: size.1,
         t: crew.now(),
     };
-    let Answer::Ready { name, orders } = ask(to, &start, pace.start)? else {
+    let Answer::Ready {
+        name,
+        orders,
+        weights,
+    } = ask(to, &start, pace.start)?
+    else {
         return Err(Over::OutOfTurn);
     };
     println!("captain: the game {name:?} starts");
     *n += 1;
-    crew.order(*n, orders);
+    crew.order(*n, orders, &weights);
     // Input from before the game is not for it.
     while input.try_recv().is_ok() {}
     let mut next = Instant::now() + pace.tick;
@@ -199,10 +204,11 @@ fn sail(
             Answer::Orders {
                 n: answered,
                 orders,
+                weights,
             } if answered == *n => {
                 // A tick without orders sends nothing.
                 if !orders.is_empty() {
-                    crew.order(*n, orders);
+                    crew.order(*n, orders, &weights);
                 }
             }
             _ => return Err(Over::OutOfTurn),
@@ -276,7 +282,7 @@ mod tests {
     /// the sailor's batches, the input sender, the stop flag and the thread.
     fn run(dir: PathBuf) -> Running {
         let crew = Arc::new(Crew::new(Instant::now()));
-        let (batches, _) = crew.join();
+        let batches = crew.join(1).batches;
         let (send, input) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let handle = {
@@ -377,6 +383,7 @@ mod tests {
                     let ready = Answer::Ready {
                         name: "Mute".into(),
                         orders: vec![],
+                        weights: vec![],
                     };
                     write_frame(&mut to_captain, &ready).unwrap();
                 }
@@ -392,7 +399,7 @@ mod tests {
     #[test]
     fn a_game_that_does_not_answer_in_time_is_over() {
         let crew = Crew::new(Instant::now());
-        let (batches, _) = crew.join();
+        let batches = crew.join(1).batches;
         let (_send, input) = mpsc::channel();
         let stop = AtomicBool::new(false);
         let pace = Pace {
@@ -403,11 +410,12 @@ mod tests {
         thread::scope(|scope| {
             let (crew, halt) = (&crew, &stop);
             scope.spawn(move || command(&mute, crew, (10, 10), &input, pace, halt));
-            // Ready, with nothing in it.
-            assert_eq!(next(&batches).len(), 1);
-            assert_eq!(next(&batches)[0], Order::Clear);
-            assert!(started.elapsed() >= pace.answer);
+            // Ready, with nothing in it, sends nothing; then the game is
+            // over.
+            let cleared = batches.recv_timeout(Duration::from_secs(5));
             stop.store(true, Ordering::Relaxed);
+            assert_eq!(cleared.expect("a batch")[0], Order::Clear);
+            assert!(started.elapsed() >= pace.answer);
         });
     }
 

@@ -62,8 +62,14 @@ the display together.
 
 `pg.sprite` takes `image` (a name from the manifest; required), `frame`
 (from 0), `layer` (0 to 65535, higher is drawn over lower), `x`, `y` (top
-left corner, in pixels, may lie beyond the display) and `vx`, `vy` (pixels a
-second). All but `image` are 0 when left out.
+left corner, in pixels, may lie beyond the display), `vx`, `vy` (pixels a
+second) and `weight`. All but `image` and `weight` are 0 when left out.
+
+`weight` is the share of the sailors that draw the sprite, greater than 0
+and at most 1, which is the default: every sailor draws it. A sprite drawn by
+more sailors is renewed more often against the fog. Many short-lived
+sprites, such as cannonballs, can take a smaller share, so that each sailor
+has fewer sprites to draw; at least one sailor draws every sprite.
 
 ### Sprites
 

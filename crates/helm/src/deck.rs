@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use pixelgischt::Trajectory;
+use pixelgischt::game::Weights;
 use pixelgischt::protocol::{End, Order};
 
 /// What a game may do at most.
@@ -59,6 +60,8 @@ pub struct Spec {
     pub y: f64,
     pub vx: f64,
     pub vy: f64,
+    /// The share of the crew that draws it; all of it when `None`.
+    pub weight: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +95,7 @@ pub struct Deck {
     ships: HashMap<u32, Ship>,
     next: u32,
     orders: Vec<Order>,
+    weights: Weights,
 }
 
 impl Deck {
@@ -106,6 +110,7 @@ impl Deck {
             ships: HashMap::new(),
             next: 1,
             orders: Vec::new(),
+            weights: Vec::new(),
         }
     }
 
@@ -132,6 +137,11 @@ impl Deck {
         std::mem::take(&mut self.orders)
     }
 
+    /// The weights of sprites created since the last call, where not 1.
+    pub fn take_weights(&mut self) -> Weights {
+        std::mem::take(&mut self.weights)
+    }
+
     /// Sprites there now.
     pub fn len(&self) -> usize {
         self.ships.len()
@@ -151,6 +161,11 @@ impl Deck {
         let layer = u16::try_from(spec.layer)
             .map_err(|_| DeckError::NotANumber(format!("layer {}", spec.layer)))?;
         let trajectory = self.trajectory(spec.x, spec.y, spec.vx, spec.vy)?;
+        let weight = match spec.weight {
+            None => 1.0,
+            Some(w) if w > 0.0 && w <= 1.0 => w as f32,
+            Some(w) => return Err(DeckError::NotANumber(format!("weight {w}"))),
+        };
         let id = self.next;
         self.next += 1;
         self.order(Order::Place {
@@ -164,6 +179,9 @@ impl Deck {
             vy: trajectory.vy,
             t: trajectory.t,
         })?;
+        if weight < 1.0 {
+            self.weights.push((id, weight));
+        }
         self.ships.insert(
             id,
             Ship {
@@ -401,6 +419,37 @@ mod tests {
         assert_eq!(deck.take_orders(), [Order::Remove { sprite: id }]);
         assert!(!deck.alive(id));
         assert_eq!(deck.position(id), None);
+    }
+
+    #[test]
+    fn weights_other_than_one_are_kept_for_the_captain() {
+        let mut deck = deck(Limits::default());
+        let full = deck.sprite(&ship(0.0, 0.0)).unwrap();
+        let light = deck
+            .sprite(&Spec {
+                weight: Some(0.25),
+                ..ship(0.0, 0.0)
+            })
+            .unwrap();
+        deck.sprite(&Spec {
+            weight: Some(1.0),
+            ..ship(0.0, 0.0)
+        })
+        .unwrap();
+        assert_ne!(full, light);
+        assert_eq!(deck.take_weights(), [(light, 0.25)]);
+        assert_eq!(deck.take_weights(), []);
+        for wrong in [0.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
+            let spec = Spec {
+                weight: Some(wrong),
+                ..ship(0.0, 0.0)
+            };
+            assert!(
+                matches!(deck.sprite(&spec), Err(DeckError::NotANumber(_))),
+                "{wrong}"
+            );
+        }
+        assert_eq!(deck.len(), 3);
     }
 
     #[test]

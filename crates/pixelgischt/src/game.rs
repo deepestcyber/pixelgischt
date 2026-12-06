@@ -20,14 +20,26 @@ pub enum Command {
     Tick { n: u64, t: u64, input: Vec<Input> },
 }
 
+/// The weights of sprites placed in an answer, where not 1: the share of
+/// the crew that draws each, greater than 0 and at most 1 (ADR 17).
+pub type Weights = Vec<(u32, f32)>;
+
 /// From helm to captain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Answer {
     /// Answer to `Start`: the game's name, and its first orders, images
     /// included.
-    Ready { name: String, orders: Vec<Order> },
+    Ready {
+        name: String,
+        orders: Vec<Order>,
+        weights: Weights,
+    },
     /// Answer to `Tick` `n`: the orders the game gave, perhaps none.
-    Orders { n: u64, orders: Vec<Order> },
+    Orders {
+        n: u64,
+        orders: Vec<Order>,
+        weights: Weights,
+    },
     /// The game failed or broke a limit, and ends; the helm exits.
     Failed { reason: String },
 }
@@ -68,10 +80,12 @@ mod tests {
             Answer::Ready {
                 name: "Tracer".into(),
                 orders: vec![Order::Clear],
+                weights: vec![],
             },
             Answer::Orders {
                 n: 3,
                 orders: vec![Order::Remove { sprite: 1 }],
+                weights: vec![(1, 0.25)],
             },
             Answer::Failed {
                 reason: "out of time".into(),

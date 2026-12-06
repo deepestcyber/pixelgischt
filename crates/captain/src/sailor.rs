@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use pixelgischt::protocol::{Order, ProtocolError, Report, VERSION, read_frame, write_frame};
 
-use crate::crew::Crew;
+use crate::crew::{Crew, Joined};
 
 /// How often the batch writer looks whether to stop.
 const LOOK: Duration = Duration::from_millis(50);
@@ -61,8 +61,8 @@ pub fn serve(
     stream.set_nodelay(true)?;
     let mut input = BufReader::new(stream.try_clone()?);
     let out = Mutex::new(BufWriter::new(stream.try_clone()?));
-    match read_frame::<Report>(&mut input).map_err(silence)? {
-        Some(Report::Hello { version, .. }) if version == VERSION => {}
+    let seed = match read_frame::<Report>(&mut input).map_err(silence)? {
+        Some(Report::Hello { version, seed }) if version == VERSION => seed,
         Some(Report::Hello { version, .. }) => {
             let reason = format!("protocol version {VERSION} only");
             let mut out = lock(&out);
@@ -71,7 +71,7 @@ pub fn serve(
             return Err(SailorError::Version(version));
         }
         _ => return Err(SailorError::NoHello),
-    }
+    };
     {
         let mut out = lock(&out);
         write_frame(
@@ -84,14 +84,21 @@ pub fn serve(
         )?;
         out.flush()?;
     }
+    let joined = crew.join(seed);
+    if joined.twin {
+        eprintln!(
+            "captain: another sailor has seed {seed}: the two send their pixels in the same order"
+        );
+    }
+    let id = joined.id;
     let gone = AtomicBool::new(false);
-    thread::scope(|scope| {
+    let served = thread::scope(|scope| {
         let listener = scope.spawn(|| {
             let heard = listen(&mut input, &out, crew);
             gone.store(true, Ordering::Relaxed);
             heard
         });
-        let sailed = sail(&out, crew, stop, &gone);
+        let sailed = sail(&out, joined, stop, &gone);
         // Ends the listener's read, should the sailor still be there.
         let _ = stream.shutdown(Shutdown::Both);
         let heard = listener.join().expect("the listener does not panic");
@@ -101,7 +108,9 @@ pub fn serve(
             Err(_) if stop.load(Ordering::Relaxed) => Ok(()),
             heard => heard,
         }
-    })
+    });
+    crew.leave(id);
+    served
 }
 
 /// Answers the sailor's pings until it closes the connection or falls
@@ -134,11 +143,11 @@ fn listen(
 /// sailor is `gone`.
 fn sail(
     out: &Mutex<impl Write>,
-    crew: &Crew,
+    joined: Joined,
     stop: &AtomicBool,
     gone: &AtomicBool,
 ) -> Result<(), SailorError> {
-    let (batches, state) = crew.join();
+    let Joined { batches, state, .. } = joined;
     let mut batch = state;
     loop {
         {
@@ -226,7 +235,7 @@ mod tests {
     #[test]
     fn welcomes_a_sailor_and_sends_the_crews_batches() {
         let crew = Arc::new(Crew::new(Instant::now()));
-        crew.order(3, vec![Order::Remove { sprite: 1 }]);
+        crew.order(3, vec![Order::Remove { sprite: 1 }], &[]);
         let stop = Arc::new(AtomicBool::new(false));
         let (mut sailor, handle) = harbour(Arc::clone(&crew), Arc::clone(&stop));
         hello(&mut sailor, VERSION);
@@ -243,7 +252,7 @@ mod tests {
         while crew.sailors() == 0 {
             thread::sleep(Duration::from_millis(1));
         }
-        crew.order(4, vec![Order::Clear]);
+        crew.order(4, vec![Order::Clear], &[]);
         assert_eq!(next(&mut sailor), Order::Clear);
         assert!(matches!(next(&mut sailor), Order::Tick { n: 4, .. }));
         stop.store(true, Ordering::Relaxed);

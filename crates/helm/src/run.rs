@@ -37,12 +37,23 @@ pub fn run(
         Ok(loaded) => loaded,
         Err(e) => return fail(out, e.to_string()),
     };
-    answer(out, &Answer::Ready { name, orders })?;
+    let weights = game.weights();
+    answer(
+        out,
+        &Answer::Ready {
+            name,
+            orders,
+            weights,
+        },
+    )?;
     while let Some(command) = read_frame(input)? {
         match command {
             Command::Start { .. } => return Err(HelmError::StartAgain),
             Command::Tick { n, t, input } => match game.tick(t, &input) {
-                Ok(orders) => answer(out, &Answer::Orders { n, orders })?,
+                Ok(orders) => {
+                    let weights = game.weights();
+                    answer(out, &Answer::Orders { n, orders, weights })?
+                }
                 Err(e) => return fail(out, e.to_string()),
             },
         }
@@ -122,11 +133,13 @@ mod tests {
             [
                 Answer::Ready {
                     name: "Run".into(),
-                    orders: vec![]
+                    orders: vec![],
+                    weights: vec![],
                 },
                 Answer::Orders {
                     n: 1,
-                    orders: vec![]
+                    orders: vec![],
+                    weights: vec![],
                 },
             ]
         );

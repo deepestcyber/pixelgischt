@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value, VmState};
-use pixelgischt::game::Input;
+use pixelgischt::game::{Input, Weights};
 use pixelgischt::protocol::{End, Order};
 
 use crate::deck::{Deck, Limits, Picture, Spec};
@@ -122,6 +122,8 @@ pub struct Game {
     deadline: Rc<Cell<Instant>>,
     module: Table,
     budget: Budget,
+    /// Weights of the sprites created in the last call.
+    weights: Weights,
 }
 
 impl Game {
@@ -196,7 +198,9 @@ impl Game {
             start.call::<()>(())?;
         }
         orders.extend(deck.borrow_mut().take_orders());
+        let weights = deck.borrow_mut().take_weights();
         let game = Game {
+            weights,
             lua,
             deck,
             deadline,
@@ -204,6 +208,12 @@ impl Game {
             budget,
         };
         Ok((game, manifest.name, orders))
+    }
+
+    /// The weights of the sprites created by the start or the last tick,
+    /// where not 1 (ADR 17).
+    pub fn weights(&mut self) -> Weights {
+        std::mem::take(&mut self.weights)
     }
 
     /// Runs a tick at `t` on the captain's clock with `input`; returns the
@@ -222,8 +232,12 @@ impl Game {
         let tick: Function = self.module.get("tick")?;
         let called = tick.call::<()>(events);
         // Orders of a failed tick are not sent.
-        let orders = self.deck.borrow_mut().take_orders();
+        let (orders, weights) = {
+            let mut deck = self.deck.borrow_mut();
+            (deck.take_orders(), deck.take_weights())
+        };
         called?;
+        self.weights = weights;
         Ok(orders)
     }
 }
@@ -260,6 +274,7 @@ fn interface(lua: &Lua, deck: &Rc<RefCell<Deck>>, size: (u32, u32)) -> mlua::Res
                 y: number("y")?,
                 vx: number("vx")?,
                 vy: number("vy")?,
+                weight: spec.get("weight")?,
             };
             let id = d
                 .borrow_mut()
@@ -425,6 +440,29 @@ mod tests {
         .unwrap();
         let orders = game.tick(START + 250_000, &[]).unwrap();
         assert_eq!(orders.len(), 4, "{orders:?}");
+    }
+
+    #[test]
+    fn weights_reach_the_captain_and_not_from_a_failed_tick() {
+        let (mut game, _, _) = load(
+            r#"
+            local n = 0
+            return {
+                start = function() pg.sprite{image = "ship", weight = 0.5} end,
+                tick = function()
+                    n += 1
+                    pg.sprite{image = "ship", weight = 0.1}
+                    if n == 2 then error("sunk") end
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(game.weights(), [(1, 0.5)]);
+        game.tick(START, &[]).unwrap();
+        assert_eq!(game.weights(), [(2, 0.1)]);
+        assert!(game.tick(START, &[]).is_err());
+        assert_eq!(game.weights(), []);
     }
 
     #[test]
