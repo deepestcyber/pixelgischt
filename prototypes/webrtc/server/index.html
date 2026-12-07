@@ -164,19 +164,37 @@ async function connect() {
   ctl.onmessage = pong;
   input.onmessage = pong;
 
-  // The pad: positions at most every 16 ms on the unreliable channel.
-  let seq = 0, last = 0;
+  // The pad. With ?rate=N (default 60) the stick goes out N times a second,
+  // moved or not, the way a game controller would send it; the finger lifted
+  // means the centre. With ?rate=0 it goes out only on moves, at most every
+  // 16 ms.
+  const param = new URLSearchParams(location.search).get("rate");
+  const rate = param === null ? 60 : Math.max(0, Math.min(120, parseInt(param, 10) || 0));
+  report("stick " + (rate ? "at " + rate + " Hz" : "on moves only"));
+  let seq = 0, last = 0, x = 0, y = 0;
   const pad = $("pad");
-  pad.addEventListener("pointermove", (e) => {
-    const r = pad.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * 2 - 1, y = ((e.clientY - r.top) / r.height) * 2 - 1;
+  const send = () => {
+    if (input.readyState !== "open") return;
+    input.send("stick " + x.toFixed(3) + " " + y.toFixed(3) + " " + (seq++));
+  };
+  const show = () => {
     $("dot").style.left = ((x + 1) * 50) + "%";
     $("dot").style.top = ((y + 1) * 50) + "%";
+  };
+  pad.addEventListener("pointermove", (e) => {
+    const r = pad.getBoundingClientRect();
+    x = ((e.clientX - r.left) / r.width) * 2 - 1;
+    y = ((e.clientY - r.top) / r.height) * 2 - 1;
+    show();
     const now = performance.now();
-    if (now - last < 16 || input.readyState !== "open") return;
+    if (rate || now - last < 16) return;
     last = now;
-    input.send("stick " + x.toFixed(3) + " " + y.toFixed(3) + " " + (seq++));
+    send();
   });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) {
+    pad.addEventListener(type, () => { x = 0; y = 0; show(); });
+  }
+  if (rate) setInterval(send, 1000 / rate);
 }
 
 async function path(pc) {

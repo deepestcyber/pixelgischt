@@ -69,7 +69,11 @@ the phones come over WLAN.
 Open `https://deck.example.org/?d=test` and tap "Connect and test". The page
 tests tilt, wake lock and vibration, connects, and pings every 250 ms on both
 channels: `ctl` (reliable, ordered) and `input` (unreliable, unordered).
-Drag on the pad to send stick positions on `input`.
+The stick goes out on `input` 60 times a second, moved or not, the way a
+game controller would send it; drag on the pad to move it, lift the finger
+to centre it. `?rate=N` sets another rate (up to 120), `?rate=0` sends only
+on moves, at most every 16 ms. Comparing the two shows whether steady
+traffic keeps the phone's radio from dozing.
 
 Every 10 s the page reports a window line per channel: count, median, 90 %,
 99 % and max round trip in ms, and lost pings (on `input`, no pong within
