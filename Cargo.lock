@@ -261,7 +261,9 @@ dependencies = [
  "pixelgischt",
  "rand 0.10.4",
  "sailor",
+ "serde",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

@@ -130,7 +130,18 @@ captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
 The captain may have several displays, `--display NAME=HOST:PORT` each, the
 first `drydock=127.0.0.1:1337` by default; the crew draws on one at a time,
 the first at start. `display NAME` on port 1341 moves it, which ends the
-game and starts it anew there.
+game and starts it anew there. The displays can come from a file instead,
+`--config captain.toml`:
+
+```toml
+[[displays]]
+name = "hall"
+address = "10.0.0.5:1337"
+
+[[displays]]
+name = "foyer"
+address = "10.0.0.6:1337"
+```
 
 With phones, harbour and gangway join in (the controller is still the
 tracer's single button). The phone has to reach this host in the LAN, and

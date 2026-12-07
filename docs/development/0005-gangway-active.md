@@ -31,7 +31,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | State from the game to the controller | open |
 | 6 | Pixel Pirates controller | open |
 | 7 | Sailor statistics, live and summed | open |
-| 8 | Idle game that advertises the display | open |
+| 8 | Figurehead: the display shows itself and how to join | open |
 | 9 | Field tests: Android, several phones, event networks | open |
 | 10 | One installation, several displays | done |
 
@@ -155,7 +155,7 @@ Goal: players start, join, leave and end games themselves, as ADR 20 says.
 The state belongs to the installation; which display a game is played on
 comes with part 10.
 
-- The captain's configuration lists the games on offer and the idle game.
+- The captain's configuration lists the games on offer and the figurehead.
 - States free, lobby, running, over; seats; queue with priority for the
   next game; rematch.
 - Manifest: number of players (minimum, maximum), late joining.
@@ -212,12 +212,12 @@ Goal: sailor operators see what their sailors sent, as ADR 21 says.
   public page for the installation shows them, with the game being played
   and the active display.
 
-## 8. Idle game
+## 8. Figurehead
 
 Status: open
 
-Goal: when no game runs, the active display advertises itself and how to
-join.
+Goal: when no game runs, the active display shows the figurehead, a game
+that shows the display and how to join.
 Details to be worked out; perhaps a QR code drawn from sprites, readable
 when the fog allows.
 
@@ -263,6 +263,10 @@ Built:
   before that. One queue. `/api/answer/ID`. `check_name` now lives in
   `pixelgischt::display`, which harbour uses.
 - NixOS module: `tokenFile` instead of `displays.NAME.tokenFile`.
+- captain: `--config FILE`, a TOML file with the displays in order
+  (`[[displays]]` with `name` and `address`), in place of `--display`. The
+  games on offer, the figurehead and the operator's token join it with
+  part 4.
 
 Tests: the crew's move, the sailor told and let go, the bridge's shift
 (and what does not shift), the development port's `display`, captain and
@@ -309,4 +313,4 @@ Notes:
 
 - str0m's DTLS pulls in aws-lc-rs (C code) even with `rust-crypto`; check
   whether a pure Rust build is possible, or accept it.
-- What the idle game shows (part 8).
+- What the figurehead shows (part 8).

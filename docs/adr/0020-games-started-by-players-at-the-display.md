@@ -27,9 +27,9 @@ passes the players' requests and the state over the reliable channel. The
 crew plays on the **active** display; a phone belongs to the display whose
 QR code opened it.
 
-- **Free**: no game is played. The active display runs an idle game from
-  the captain's configuration that advertises the display and how to join
-  (its details come later). Phones show the games on offer with their
+- **Free**: no game is played. The active display runs the **figurehead**,
+  a game from the captain's configuration that shows the display and how to
+  join (its details come later). Phones show the games on offer with their
   number of players, and can open one. Opening a game from another display
   makes that display the active one.
 - **Lobby**: whoever opens a game has chosen it and takes seat 1. Others
@@ -66,7 +66,7 @@ QR code opened it.
 - Anyone at a display can start a game when the installation is free, and
   nobody can take it away from those playing.
 - No sailor stays behind on an empty display, and every game gets the whole
-  crew. Displays without a game get nothing; the idle game is only on the
+  crew. Displays without a game get nothing; the figurehead is only on the
   active display.
 - Waiting players get their turn; a group that keeps playing yields to the
   queue. The queue is shared: players at one display may wait for a game at

@@ -1,9 +1,22 @@
-//! Command line options.
+//! Command line options, and the configuration file they may name:
+//!
+//! ```toml
+//! # The displays, the first active at start; names as on their QR codes.
+//! [[displays]]
+//! name = "hall"
+//! address = "10.0.0.5:1337"
+//!
+//! [[displays]]
+//! name = "foyer"
+//! address = "10.0.0.6:1337"
+//! ```
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use pixelgischt::display::check_name;
+use serde::Deserialize;
 
 /// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
@@ -17,9 +30,14 @@ pub struct Config {
         long = "display",
         value_name = "NAME=HOST:PORT",
         default_value = "drydock=127.0.0.1:1337",
-        value_parser = display
+        value_parser = display,
+        conflicts_with = "config"
     )]
     pub displays: Vec<(String, String)>,
+
+    /// A TOML file with the displays, in place of `--display`.
+    #[arg(long, value_name = "FILE")]
+    pub config: Option<PathBuf>,
 
     /// Where sailors log in, as HOST:PORT.
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1339")]
@@ -52,24 +70,80 @@ fn display(text: &str) -> Result<(String, String), String> {
     let (name, address) = text
         .split_once('=')
         .ok_or_else(|| "expected NAME=HOST:PORT".to_string())?;
-    pixelgischt::display::check_name(name)?;
+    check_name(name)?;
     if address.is_empty() {
         return Err("expected NAME=HOST:PORT".into());
     }
     Ok((name.to_string(), address.to_string()))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("reading {0}: {1}")]
+    Read(PathBuf, std::io::Error),
+    #[error("{0}: {1}")]
+    Parse(PathBuf, toml::de::Error),
+    #[error("{0}")]
+    Displays(String),
+}
+
+/// A display as the file gives it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Display {
+    name: String,
+    address: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    displays: Vec<Display>,
+}
+
 impl Config {
-    /// The displays, checked for names given twice.
-    pub fn displays(&self) -> Result<BTreeMap<String, String>, String> {
-        let mut displays = BTreeMap::new();
-        for (name, address) in &self.displays {
-            if displays.insert(name.clone(), address.clone()).is_some() {
-                return Err(format!("display {name:?} is given twice"));
+    /// The displays as NAME and HOST:PORT, the first active at start: from
+    /// the file if one is given, else from `--display`. Checked: at least
+    /// one, proper names, none twice.
+    pub fn displays(&self) -> Result<Vec<(String, String)>, ConfigError> {
+        let displays = match &self.config {
+            Some(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| ConfigError::Read(path.clone(), e))?;
+                read(&text, path)?
             }
-        }
+            None => self.displays.clone(),
+        };
+        check(&displays).map_err(ConfigError::Displays)?;
         Ok(displays)
     }
+}
+
+/// The displays in a file's text; `path` names it in errors.
+fn read(text: &str, path: &Path) -> Result<Vec<(String, String)>, ConfigError> {
+    let file: File = toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))?;
+    Ok(file
+        .displays
+        .into_iter()
+        .map(|d| (d.name, d.address))
+        .collect())
+}
+
+fn check(displays: &[(String, String)]) -> Result<(), String> {
+    if displays.is_empty() {
+        return Err("no displays".into());
+    }
+    let mut names = BTreeSet::new();
+    for (name, address) in displays {
+        check_name(name)?;
+        if address.is_empty() {
+            return Err(format!("display {name:?} has no address"));
+        }
+        if !names.insert(name) {
+            return Err(format!("display {name:?} is given twice"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -96,6 +170,7 @@ mod tests {
         assert_eq!(config.listen, "127.0.0.1:1339");
         assert_eq!(config.game, PathBuf::from("games/tracer"));
         assert_eq!(config.helm, None);
+        assert_eq!(config.config, None);
         assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
         assert_eq!(config.gangway, "127.0.0.1:1342");
@@ -132,6 +207,7 @@ mod tests {
                 listen: "0.0.0.0:2".into(),
                 game: "pirates".into(),
                 helm: Some("/opt/helm".into()),
+                config: None,
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
                 gangway: "0.0.0.0:4".into(),
@@ -141,14 +217,77 @@ mod tests {
         assert!(parse(&["--tick-rate", "1001"]).is_err());
     }
 
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(n, a)| (n.to_string(), a.to_string()))
+            .collect()
+    }
+
     #[test]
-    fn displays() {
+    fn displays_on_the_command_line() {
         assert!(parse(&["--display", "wall:1"]).is_err());
         assert!(parse(&["--display", "Wall=wall:1"]).is_err());
         assert!(parse(&["--display", "wall="]).is_err());
-        let config = parse(&["--display", "a=x:1", "--display", "b=y:1"]).unwrap();
-        assert_eq!(config.displays().unwrap().len(), 2);
+        let config = parse(&["--display", "b=y:1", "--display", "a=x:1"]).unwrap();
+        // In the order given: the first is active.
+        assert_eq!(
+            config.displays().unwrap(),
+            pairs(&[("b", "y:1"), ("a", "x:1")])
+        );
         let twice = parse(&["--display", "a=x:1", "--display", "a=y:1"]).unwrap();
-        assert!(twice.displays().is_err());
+        assert!(matches!(twice.displays(), Err(ConfigError::Displays(_))));
+        assert!(parse(&["--display", "a=x:1", "--config", "c.toml"]).is_err());
+    }
+
+    #[test]
+    fn displays_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("captain-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("captain.toml");
+        std::fs::write(
+            &path,
+            "[[displays]]\nname = \"hall\"\naddress = \"10.0.0.5:1337\"\n\
+             [[displays]]\nname = \"foyer\"\naddress = \"10.0.0.6:1337\"\n",
+        )
+        .unwrap();
+        let config = parse(&["--config", path.to_str().unwrap()]).unwrap();
+        let displays = config.displays().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            displays,
+            pairs(&[("hall", "10.0.0.5:1337"), ("foyer", "10.0.0.6:1337")])
+        );
+        // Gone now.
+        assert!(matches!(config.displays(), Err(ConfigError::Read(..))));
+    }
+
+    #[test]
+    fn bad_files() {
+        let file = |text: &str| {
+            read(text, Path::new("captain.toml")).and_then(|displays| {
+                check(&displays).map_err(ConfigError::Displays)?;
+                Ok(displays)
+            })
+        };
+        let parse_error = |text: &str| matches!(file(text), Err(ConfigError::Parse(..)));
+        let bad_displays = |text: &str| matches!(file(text), Err(ConfigError::Displays(_)));
+        assert!(parse_error("nonsense"));
+        assert!(parse_error(""));
+        assert!(parse_error("[[displays]]\nname = \"a\""));
+        assert!(parse_error(
+            "[[displays]]\nname = \"a\"\naddress = \"x:1\"\nport = 1"
+        ));
+        assert!(parse_error(
+            "game = \"x\"\n[[displays]]\nname = \"a\"\naddress = \"x:1\""
+        ));
+        assert!(bad_displays("displays = []"));
+        assert!(bad_displays(
+            "[[displays]]\nname = \"A\"\naddress = \"x:1\""
+        ));
+        assert!(bad_displays("[[displays]]\nname = \"a\"\naddress = \"\""));
+        assert!(bad_displays(
+            "[[displays]]\nname = \"a\"\naddress = \"x:1\"\n\
+             [[displays]]\nname = \"a\"\naddress = \"y:1\""
+        ));
     }
 }

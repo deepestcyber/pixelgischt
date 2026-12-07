@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use clap::Parser;
 use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
@@ -28,11 +28,12 @@ fn main() -> anyhow::Result<()> {
             .context("finding the captain's own path, to find the helm")?
             .with_file_name("helm"),
     };
+    let list = config.displays()?;
+    let (name, address) = list[0].clone();
     let displays = Displays {
-        addresses: config.displays().map_err(|e| anyhow!(e))?,
+        addresses: list.into_iter().collect(),
         survey: |display| display::survey(display).map_err(|e| e.to_string()),
     };
-    let (name, address) = config.displays[0].clone();
     let size = query_size(&address);
     let muster = TcpListener::bind(&config.listen)
         .with_context(|| format!("listening for sailors on {}", config.listen))?;
