@@ -67,18 +67,31 @@ the phones come over WLAN.
 ## Phone
 
 Open `https://deck.example.org/?d=test` and tap "Connect and test". The page
-tests tilt, wake lock and vibration, connects, pings every 250 ms and shows
-the round trip time. Drag on the pad to send stick positions on the
-unreliable channel.
+tests tilt, wake lock and vibration, connects, and pings every 250 ms on both
+channels: `ctl` (reliable, ordered) and `input` (unreliable, unordered).
+Drag on the pad to send stick positions on `input`.
+
+Every 10 s the page reports a window line per channel: count, median, 90 %,
+99 % and max round trip in ms, and lost pings (on `input`, no pong within
+2 s; on `ctl` nothing is lost, a lost packet shows as a late pong). Pongs
+over 100 ms are reported one by one with the phone's clock time, at most 10
+per window and channel. The page also reports when it is hidden or visible
+again, because hidden pages pause their timers.
 
 What to look for:
 
 - State `connected`, and the `path:` line: the remote side should be the LAN
   address of the host, not the server's.
-- RTT median and 90 % over WLAN.
+- The window lines: are the slow pongs on both channels at the same time
+  (the radio slept) or only on `ctl` (a lost packet, sent again)?
 - On the host, stderr of `rtc-prototype`: `packets from ...`, ICE state,
-  stick rate, lost and out of order.
+  and every 5 s the stick count, lost, out of order and the count of the
+  last 5 s.
 - On the server, `phones.log` collects every phone's report.
+
+The host must reach the phones through its wired interface. A host with WLAN
+and cable in the same subnet may route through WLAN; check with
+`ip route get <phone ip> from <--ip>`.
 
 Test at least iOS Safari and Android Chrome.
 

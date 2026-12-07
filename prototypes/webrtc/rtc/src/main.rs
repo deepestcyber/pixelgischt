@@ -6,7 +6,7 @@
 //! Reads offers on stdin, one per line: `ID<TAB>SDP` with line breaks in the
 //! SDP written as `\n`. Writes answers to stdout the same way. Logs to stderr.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, BufRead, ErrorKind, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
@@ -62,13 +62,13 @@ fn session(ip: IpAddr, id: &str, sdp: &str, out: &Mutex<io::Stdout>) -> Result<(
 
     let started = Instant::now();
     let mut sources: BTreeSet<SocketAddr> = BTreeSet::new();
-    let mut ctl: Option<ChannelId> = None;
     let mut input = Stick::default();
-    let mut replies: Vec<String> = Vec::new();
+    // Pongs go back on the channel the ping came on, oldest first.
+    let mut replies: VecDeque<(ChannelId, String)> = VecDeque::new();
     let mut buf = vec![0; 2000];
     loop {
         // Replies to send, one mutation each, then drain.
-        if let (Some(ch), Some(reply)) = (ctl, replies.pop())
+        if let Some((ch, reply)) = replies.pop_front()
             && let Some(mut channel) = rtc.channel(ch)
         {
             let _ = channel.write(false, reply.as_bytes());
@@ -91,15 +91,12 @@ fn session(ip: IpAddr, id: &str, sdp: &str, out: &Mutex<io::Stdout>) -> Result<(
                         eprintln!("rtc {id}: connected after {:?}", started.elapsed());
                     }
                     Event::ChannelOpen(ch, label) => {
-                        eprintln!("rtc {id}: channel {label:?} open");
-                        if label == "ctl" {
-                            ctl = Some(ch);
-                        }
+                        eprintln!("rtc {id}: channel {label:?} open ({ch:?})");
                     }
                     Event::ChannelData(data) => {
                         let text = String::from_utf8_lossy(&data.data);
                         if let Some(rest) = text.strip_prefix("ping ") {
-                            replies.push(format!("pong {rest}"));
+                            replies.push_back((data.id, format!("pong {rest}")));
                         } else if let Some(rest) = text.strip_prefix("stick ") {
                             input.take(rest);
                         } else if let Some(rest) = text.strip_prefix("report ") {
@@ -119,7 +116,12 @@ fn session(ip: IpAddr, id: &str, sdp: &str, out: &Mutex<io::Stdout>) -> Result<(
             continue;
         }
         if input.due() {
-            eprintln!("rtc {id}: {}", input.summary());
+            eprintln!(
+                "rtc {id}: {}; {} in the last 5 s",
+                input.summary(),
+                input.received - input.reported
+            );
+            input.reported = input.received;
         }
         let wait = timeout
             .saturating_duration_since(Instant::now())
@@ -161,6 +163,8 @@ fn session(ip: IpAddr, id: &str, sdp: &str, out: &Mutex<io::Stdout>) -> Result<(
 #[derive(Default)]
 struct Stick {
     received: u64,
+    /// `received` at the last report.
+    reported: u64,
     highest: u64,
     late: u64,
     since: Option<Instant>,

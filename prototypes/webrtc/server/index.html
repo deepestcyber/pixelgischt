@@ -15,7 +15,7 @@
 </head>
 <body>
 <div class="big" id="state">not connected</div>
-<div id="rtt">RTT: -</div>
+<pre id="rtt">RTT: -</pre>
 <button id="go">Connect and test</button>
 <div id="pad"><div id="dot"></div></div>
 <pre id="log"></pre>
@@ -57,6 +57,65 @@ async function features() {
   catch (e) { report("vibrate error " + e); }
 }
 
+const WINDOW_MS = 10000, SLOW_MS = 100, SLOW_PER_WINDOW = 10;
+
+// Local wall clock with milliseconds, to match the server's log.
+function clock() {
+  const d = new Date();
+  return d.toLocaleTimeString("en-GB") + "." + String(d.getMilliseconds()).padStart(3, "0");
+}
+
+function describe(values) {
+  if (!values.length) return "n 0";
+  const s = [...values].sort((a, b) => a - b);
+  const at = (p) => s[Math.round((s.length - 1) * p)].toFixed(0);
+  return "n " + s.length + ", median " + at(0.5) + ", 90% " + at(0.9) + ", 99% " + at(0.99) + ", max " + at(1);
+}
+
+// Round trips on one channel: per window and in total. A ping without a pong
+// after `expiry` ms counts as lost; a pong after that is ignored.
+class Probe {
+  constructor(name, channel, expiry) {
+    Object.assign(this, { name, channel, expiry, seq: 0, pending: new Map(), all: [], win: [], lost: 0, winLost: 0, slow: 0 });
+  }
+  ping() {
+    if (this.channel.readyState !== "open") return;
+    const seq = this.seq++;
+    this.pending.set(seq, performance.now());
+    this.channel.send("ping " + this.name + " " + seq);
+  }
+  pong(seq) {
+    const sent = this.pending.get(seq);
+    if (sent === undefined) return;
+    this.pending.delete(seq);
+    const rtt = performance.now() - sent;
+    this.all.push(rtt);
+    this.win.push(rtt);
+    if (rtt > SLOW_MS && this.slow++ < SLOW_PER_WINDOW) {
+      report("slow " + this.name + " #" + seq + " " + rtt.toFixed(0) + " ms, pong at " + clock());
+    }
+  }
+  expire() {
+    const now = performance.now();
+    for (const [seq, sent] of this.pending) {
+      if (now - sent > this.expiry) { this.pending.delete(seq); this.lost++; this.winLost++; }
+    }
+  }
+  window() {
+    this.expire();
+    const text = this.name + ": " + describe(this.win) + ", lost " + this.winLost +
+      (this.slow > SLOW_PER_WINDOW ? ", slow not shown " + (this.slow - SLOW_PER_WINDOW) : "");
+    Object.assign(this, { win: [], winLost: 0, slow: 0 });
+    return text;
+  }
+  total() {
+    return this.name + " total: " + describe(this.all) + ", lost " + this.lost;
+  }
+}
+
+// Hidden pages pause timers, which makes round trips look long.
+document.addEventListener("visibilitychange", () => report("page " + document.visibilityState + " at " + clock()));
+
 async function connect() {
   const started = performance.now();
   const pc = new RTCPeerConnection({ iceServers: [] });
@@ -86,21 +145,24 @@ async function connect() {
   await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
   report("answer in " + Math.round(performance.now() - started) + " ms");
 
-  const rtts = [];
-  let n = 0;
+  // Pings every 250 ms on both channels: ctl is reliable and ordered, so a
+  // lost packet shows up as a late pong; input is unreliable, so it shows up
+  // as a lost one. The captain answers on the channel the ping came on.
+  const probes = { ctl: new Probe("ctl", ctl, Infinity), in: new Probe("in", input, 2000) };
   ctl.onopen = () => {
     report("ctl open");
-    setInterval(() => ctl.send("ping " + (n++) + " " + performance.now()), 250);
+    setInterval(() => { for (const p of Object.values(probes)) p.ping(); }, 250);
+    setInterval(() => {
+      report("window " + Object.values(probes).map((p) => p.window()).join(" | "));
+      $("rtt").textContent = Object.values(probes).map((p) => p.total()).join("\n");
+    }, WINDOW_MS);
   };
-  ctl.onmessage = (e) => {
+  const pong = (e) => {
     const parts = String(e.data).split(" ");
-    if (parts[0] !== "pong") return;
-    rtts.push(performance.now() - parseFloat(parts[2]));
-    const s = [...rtts].sort((a, b) => a - b);
-    const at = (p) => s[Math.round((s.length - 1) * p)].toFixed(1);
-    $("rtt").textContent = "RTT ms: median " + at(0.5) + ", 90% " + at(0.9) + ", max " + at(1) + " (" + s.length + ")";
-    if (s.length % 40 === 0) report($("rtt").textContent);
+    if (parts[0] === "pong" && probes[parts[1]]) probes[parts[1]].pong(parseInt(parts[2], 10));
   };
+  ctl.onmessage = pong;
+  input.onmessage = pong;
 
   // The pad: positions at most every 16 ms on the unreliable channel.
   let seq = 0, last = 0;
