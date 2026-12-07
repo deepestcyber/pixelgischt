@@ -32,9 +32,19 @@ str0m answering on the host: connected in about 300 ms, round trips of
 - **harbour** is a server on the internet, reachable over HTTPS with a
   public certificate. It serves the web app (controllers and statistics),
   passes the WebRTC offers and answers between phones and gangways, and
-  takes the statistics of the displays. Game traffic never goes through it.
-  It serves any number of displays; each display has a name in the URL and
-  a token its gangway logs in with.
+  takes the statistics of the installation. Game traffic never goes through
+  it.
+- An **installation** is one captain, one gangway and the crew. A game
+  needs all the sailors there are, so an installation plays on one display
+  at a time, with every sailor; there may be several displays to choose
+  from ([ADR 20](0020-games-started-by-players-at-the-display.md)).
+  harbour serves one installation, and its configuration holds the one
+  token gangway logs in with. The captain's configuration lists the
+  displays, each with a name and its Pixelflut address; it is the only
+  list, and gangway tells harbour the names when it docks.
+- Each display has a QR code of its own, to `/d/NAME`. harbour passes the
+  name with the phone's offer, and gangway passes it to the captain with
+  the player.
 - **gangway** is a process next to the captain, in the LAN. It keeps an
   outgoing connection to harbour, answers the phones' offers with str0m,
   holds their DataChannels, and talks to the captain over TCP with postcard
@@ -62,10 +72,16 @@ str0m answering on the host: connected in about 300 ms, round trips of
 
 - Players scan a QR code and play on a real HTTPS page; nothing to accept,
   nothing to set up at the event. Tilt and wake lock work.
-- Only phones in the display's network can play or start games; someone
+- Only phones in the installation's network can play or start games; someone
   with just the URL can watch the state but not act.
 - One more server to run, on the internet. It is small and carries no game
-  traffic; a NixOS module comes with it.
+  traffic; a NixOS module comes with it. A second installation needs a
+  harbour of its own.
+- Before gangway has docked, harbour knows no display names, and offers
+  fail as when gangway is away.
+- Every display has to be reachable from the crew's wired LAN
+  ([ADR 6](0006-wired-lan-for-bulk-traffic.md)), and the phones at every
+  display have to reach gangway.
 - WebRTC needs a crate (str0m) in gangway, pinned exactly while it is before
   1.0. Its DTLS currently pulls in C code (aws-lc-rs) even with the
   `rust-crypto` feature.

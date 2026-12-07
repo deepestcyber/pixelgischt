@@ -4,7 +4,7 @@ Status: active
 
 Players play on their smartphones. This plan builds the way there: harbour,
 a server on the internet that serves the web app and brings phones and
-displays together; gangway, a process next to the captain that holds the
+the installation together; gangway, a process next to the captain that holds the
 phones' connections; the controllers drawn from the game's manifest; how
 games are started and ended by the players; and a public page with the
 sailors' statistics.
@@ -33,6 +33,7 @@ Status values: `open`, `in progress`, `done`.
 | 7 | Sailor statistics, live and summed | open |
 | 8 | Idle game that advertises the display | open |
 | 9 | Field tests: Android, several phones, event networks | open |
+| 10 | One installation, several displays | open |
 
 ## 1. Tracer
 
@@ -151,6 +152,8 @@ its state as ADR 19 says.
 Status: open
 
 Goal: players start, join, leave and end games themselves, as ADR 20 says.
+The state belongs to the installation; which display a game is played on
+comes with part 10.
 
 - The captain's configuration lists the games on offer and the idle game.
 - States free, lobby, running, over; seats; queue with priority for the
@@ -201,13 +204,15 @@ Goal: sailor operators see what their sailors sent, as ADR 21 says.
 - The captain sums per name and stores the totals in a file from its
   configuration; a restart carries on.
 - The captain sends live values and totals through gangway to harbour; a
-  public page per display shows them, with the game being played.
+  public page for the installation shows them, with the game being played
+  and the active display.
 
 ## 8. Idle game
 
 Status: open
 
-Goal: when no game runs, the display advertises itself and how to join.
+Goal: when no game runs, the active display advertises itself and how to
+join.
 Details to be worked out; perhaps a QR code drawn from sprites, readable
 when the fog allows.
 
@@ -222,6 +227,26 @@ Goal: what the prototype did not cover.
 - A checklist for event networks: WLAN clients reach the wired LAN over
   UDP, no client isolation in the way.
 
+## 10. One installation, several displays
+
+Status: open
+
+Goal: one captain, gangway and crew play on one display at a time, chosen
+by the QR code a player scans, as ADRs 18 and 20 say.
+
+- The captain's configuration lists the displays, each with a name and its
+  Pixelflut address; one of them is active.
+- harbour serves one installation: one token for gangway instead of one per
+  display; gangway tells harbour the display names when it docks.
+  `/d/NAME` stays; harbour passes the name with the offer, gangway passes
+  it to the captain with the player. The NixOS module follows.
+- A message from captain to sailors changes the display (address and
+  size); sailors leave the old display and draw on the new one. Sailors
+  that log in later get the active display in `Welcome`.
+- The lifecycle (part 4) with displays: opening a game from another
+  display makes it active; the queue is shared, the next lobby is on the
+  display of the first player queued; rematch only on the same display.
+
 ## Decided
 
 - harbour on the internet, gangway in the LAN next to the captain, WebRTC
@@ -231,6 +256,10 @@ Goal: what the prototype did not cover.
 - Input as state at a fixed rate on the unreliable channel (ADR 19).
 - Players start games through their phones; the opener chooses the game;
   the queue has priority over the last players (ADR 20).
+- One installation (captain, gangway, crew) plays on one display at a
+  time with all its sailors; each display has its own QR code, and
+  scanning it chooses the display; the queue is shared (ADRs 18, 20).
+  harbour serves one installation.
 - Statistics public, with names the operators choose; totals kept by the
   captain (ADR 21). The protocol stays at version 1.
 - The captain keeps its development input port next to gangway, for

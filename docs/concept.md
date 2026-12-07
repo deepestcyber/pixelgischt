@@ -85,13 +85,17 @@ See plan [0002](development/0002-sailor-completed.md), part 6.
 
 PG is a distributed system:
 
-- The **captain** is the central process. The display is configured there, sailors register
+- The **captain** is the central process. The displays are configured there, sailors register
   there, the game is chosen and started there, and players deliver their input there. The game
   runs on the captain: it creates and moves the sprites.
 - **Sailors** take sprites from the captain and write them to the display. There can be any
   number of them: anyone can add a computer by starting a sailor process that logs in to the
   captain. The more people support the project, the more powerful the system gets.
 - The **crew** is all sailors registered with a captain.
+- An **installation** is one captain with its crew and its gangway (see below). A game needs all
+  the sailors there are, so an installation plays on one display at a time, the active one, with
+  the whole crew. There may be several displays to choose from; the active display changes only
+  between games ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)).
 
 A sprite can be drawn by several sailors at once, each sending all its pixels in its own random
 order, so they complement each other and some pixels come twice, as the fog would overwrite them
@@ -124,7 +128,7 @@ trusted, so it must not be able to bring the system down:
 - A game is a public GitHub repository with a manifest. Anyone at the display can load one from
   their phone; nothing is built, only the game's Luau runs
   ([ADR 14](adr/0014-games-loaded-from-github-by-anyone.md)).
-- One game runs on a display at a time.
+- One game runs at a time per installation, on its active display.
 
 Two [pioneer games](games/pioneers.md), a labyrinth and Pixel Pirates, sketch what games will ask of the
 engine and of the protocol between captain and sailors.
@@ -135,7 +139,7 @@ The system runs on LAN servers, so controllers have to be made available to the 
 location of the display.
 
 - Players play on their smartphones, in the browser, so nobody has to install an app. Access is
-  through a QR code posted next to the display.
+  through a QR code posted next to each display; scanning it chooses that display.
 - The page comes over HTTPS from **harbour**, a server on the internet. Through harbour the phone
   finds **gangway**, a process next to the captain, and then talks to it directly over the WLAN,
   with WebRTC; game traffic never leaves the venue. Without internet there is no game
@@ -149,8 +153,8 @@ location of the display.
 - Players start games themselves from their phones: whoever opens a game chooses it, others
   join, waiting players get the next turn, and inactive players lose their seat
   ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)).
-- harbour also shows a public page per display with what its sailors sent, as told by the
-  sailors and summed by the captain ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)).
+- harbour also shows a public page for the installation with what its sailors sent, as told
+  by the sailors and summed by the captain ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)).
 
 ## Development display
 

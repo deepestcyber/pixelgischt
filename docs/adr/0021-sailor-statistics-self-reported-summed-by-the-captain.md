@@ -13,7 +13,7 @@ They want to see what their sailor did: how many pixels it sent, live and
 over the whole event. Nothing reads from the display
 ([ADR 5](0005-no-back-channel-from-the-display.md)), so only the sailor
 knows what it wrote. The captain is the one place that sees all its
-sailors and lives as long as the display does.
+sailors and lives as long as the installation does.
 
 ## Decision
 
@@ -29,8 +29,8 @@ sailors and lives as long as the display does.
   restarted captain carries on with the stored totals.
 - The captain sends live values (per sailor: connected since, pixels and
   bytes per second, sprites held) and the totals to harbour through gangway.
-  harbour shows them on a public page per display, together with the game
-  being played.
+  harbour shows them on one public page for the installation, together
+  with the game being played and the display it is played on.
 - The numbers are what the sailors say. Nobody checks them; a sailor using
   another's name adds to that name's totals.
 
