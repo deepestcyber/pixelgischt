@@ -496,7 +496,8 @@ them.
 - **Batches per tick**, applied whole and published once.
 - **Display size from the display** (`SIZE`), handed to the game; wakes in
   black.
-- **Controllers later**: smartphones in the browser are their own plan.
+- **Controllers later**: smartphones in the browser are their own plan,
+  [plan 0005](0005-gangway-planned.md).
 - **One game at a time** on a display.
 - **Development input** as lines of text to a port of the captain, shaped
   like the controls of ADR 15.

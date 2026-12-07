@@ -4,7 +4,7 @@ Date: 2026-12-06
 
 ## Status
 
-Accepted
+Superseded by [0018](0018-controllers-over-webrtc-through-harbour-and-gangway.md)
 
 ## Context
 

@@ -134,18 +134,23 @@ engine and of the protocol between captain and sailors.
 The system runs on LAN servers, so controllers have to be made available to the players at the
 location of the display.
 
-- Players play on their smartphones, which connect to the captain over WLAN.
-- It runs in the browser, so nobody has to install an app. Access is probably through a QR code
-  posted next to the display.
-- From there players choose the display and the game. For multiplayer games, players have to find
-  each other.
+- Players play on their smartphones, in the browser, so nobody has to install an app. Access is
+  through a QR code posted next to the display.
+- The page comes over HTTPS from **harbour**, a server on the internet. Through harbour the phone
+  finds **gangway**, a process next to the captain, and then talks to it directly over the WLAN,
+  with WebRTC; game traffic never leaves the venue. Without internet there is no game
+  ([ADR 18](adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md)).
 - The game's author shapes the controller by describing it from a fixed set of controls; our web
-  app draws it, and no code of the author runs on the phones
-  ([ADR 15](adr/0015-declarative-controllers.md)). Controllers of the author's own making, in a
-  sandboxed frame, may come later.
-
-Late in development, once the concept works: inactive players get kicked after some time, and
-waiting players get their turn, so nobody can block a game.
+  app draws it, and no code of the author runs on the phones. The game can show values on it,
+  such as damage or a reload. Controllers of the author's own making, in a sandboxed frame, may
+  come later.
+- The phone sends the state of its controls at a fixed rate, which keeps its radio awake
+  ([ADR 19](adr/0019-controller-input-as-state-at-a-fixed-rate.md)).
+- Players start games themselves from their phones: whoever opens a game chooses it, others
+  join, waiting players get the next turn, and inactive players lose their seat
+  ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)).
+- harbour also shows a public page per display with what its sailors sent, as told by the
+  sailors and summed by the captain ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)).
 
 ## Development display
 
