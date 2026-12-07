@@ -29,10 +29,14 @@ pub struct Config {
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=1000))]
     pub tick_rate: u32,
 
-    /// Where players' input comes in as lines of text, as HOST:PORT, until
-    /// phones can play.
+    /// Where players' input comes in as lines of text, as HOST:PORT, for
+    /// playing without phones.
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1341")]
     pub input: String,
+
+    /// Where gangway logs in, which holds the players' phones, as HOST:PORT.
+    #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1342")]
+    pub gangway: String,
 }
 
 #[cfg(test)]
@@ -58,6 +62,7 @@ mod tests {
         assert_eq!(config.helm, None);
         assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
+        assert_eq!(config.gangway, "127.0.0.1:1342");
     }
 
     #[test]
@@ -75,6 +80,8 @@ mod tests {
             "1",
             "--input",
             "0.0.0.0:3",
+            "--gangway",
+            "0.0.0.0:4",
         ])
         .unwrap();
         assert_eq!(
@@ -86,6 +93,7 @@ mod tests {
                 helm: Some("/opt/helm".into()),
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
+                gangway: "0.0.0.0:4".into(),
             }
         );
         assert!(parse(&["--tick-rate", "0"]).is_err());

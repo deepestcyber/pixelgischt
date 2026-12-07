@@ -1,6 +1,6 @@
 # Gangway
 
-Status: planned
+Status: active
 
 Players play on their smartphones. This plan builds the way there: harbour,
 a server on the internet that serves the web app and brings phones and
@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Tracer: a tap on a phone reaches a game on drydock | open |
+| 1 | Tracer: a tap on a phone reaches a game on drydock | done |
 | 2 | harbour: displays, tokens, versions, limits, NixOS module | open |
 | 3 | Controller from the manifest, input at a fixed rate | open |
 | 4 | Game lifecycle: free, lobby, running, over, queue | open |
@@ -36,22 +36,56 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Tracer
 
-Status: open
+Status: done
 
 Goal: the thinnest path through every new part. A phone opens the page on
 harbour, connects to gangway over WebRTC, taps one button, and the press
 arrives as input in a game running on drydock.
 
-- New crates `harbour` and `gangway` in the workspace. Crates asked for
-  first: an HTTP server for harbour, `str0m` for gangway.
-- harbour: serves one page, passes offers and answers between phones and
-  one gangway (as the prototype does).
-- gangway: logs in to harbour, answers offers, holds the DataChannels,
-  connects to the captain.
-- captain: a link for gangway (TCP, postcard frames), carrying input into
-  the tick in place of the development input port. The messages are
-  specified in [protocol.md](../protocol.md).
-- A test runs harbour, gangway, captain and a headless browser on one host.
+Built:
+
+- Crates `str0m` (exactly 0.26.0, `rust-crypto`), `tiny_http`, `ureq` and
+  `serde_json` in the workspace.
+- `pixelgischt::gangway`: `Hail` (gangway to captain: `Hello`, `Input`) and
+  `Signal` (`Welcome`, `Refused`), frames as between captain and sailors.
+  Specified in [protocol.md](../protocol.md#gangway-and-captain), with the
+  JSON messages between page and gangway.
+- captain: `--gangway` (port 1342) takes gangways; their input joins the
+  development input on its way to the tick. The development port stays,
+  for playing and testing without phones. The captain's thread for sailors
+  is now called `muster`, so that "harbour" means one thing.
+- harbour (library plus binary): one display (`--display`), its gangway's
+  token from `HARBOUR_TOKEN`. Serves the tracer's page at `/d/DISPLAY`,
+  queues offers (at most 32 waiting), lets the phone wait 15 s for the
+  answer and the gangway 25 s for an offer. A thread per request.
+- gangway (library plus binary): `link` drives one str0m connection on a
+  UDP socket of its own; `phone` greets a page, checks its version and turns
+  its button counters into presses; `dock` fetches offers from harbour and
+  serves each phone in a thread; `captain` keeps the link to the captain
+  and reconnects. Players are numbered as they come, until seats arrive
+  (part 4).
+- The page: connects on load, one button "Turn" for the tracer game, sends
+  the state on `requestAnimationFrame`.
+
+Tests: harbour over HTTP (page, offer and answer, token, time-outs, limits);
+gangway's controls (presses, stale messages, limits) and a phone made of
+str0m that connects to gangway, is greeted, refused or ignored as it
+should; and the whole chain in one test: a str0m phone posts its offer to
+harbour, gangway answers, the press arrives at the captain's end.
+
+By hand: drydock, captain with the tracer game, sailor, harbour, gangway
+and headless Chromium on one host. A tap on the page's button turned the
+pattern mid-field (both directions reversed).
+
+Notes:
+
+- A long poll of a gangway that was stopped stays waiting in harbour, and
+  took the next offer into a closed connection. Now each new request for
+  offers ends the older ones waiting; only the newest takes an offer.
+- gangway still hands presses on as they come, not once per tick as ADR 19
+  says; that comes with axes in part 3.
+- Two str0m peers on 127.0.0.1 connect without trouble. Chromium on the
+  same host needs gangway on the LAN address (`--ip`), as in the prototype.
 
 ## 2. harbour
 
@@ -172,12 +206,12 @@ Goal: what the prototype did not cover.
   the queue has priority over the last players (ADR 20).
 - Statistics public, with names the operators choose; totals kept by the
   captain (ADR 21). The protocol stays at version 1.
+- The captain keeps its development input port next to gangway, for
+  playing and testing without phones.
 
 ## Open questions
 
 - HTTP server crate for harbour, and how gangway keeps its link to harbour.
 - str0m's DTLS pulls in aws-lc-rs (C code) even with `rust-crypto`; check
   whether a pure Rust build is possible, or accept it.
-- Does the captain keep its development input port next to gangway, for
-  tests without phones?
 - What the idle game shows (part 8).

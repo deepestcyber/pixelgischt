@@ -1,5 +1,6 @@
-//! The development input: players' controls as lines of text over TCP, until
-//! phones can play through the controller web app (ADR 15).
+//! The development input: players' controls as lines of text over TCP, for
+//! playing and testing without phones; phones come through gangway
+//! ([`crate::gangway`]).
 //!
 //! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; the port answers
 //! `ok` or `error: ...` for each. `nc 127.0.0.1 1341` is enough to play.

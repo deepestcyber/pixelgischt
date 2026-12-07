@@ -1,0 +1,74 @@
+//! Between gangway and captain (ADR 18), version [`VERSION`]: gangway holds
+//! the players' phones and passes on what they do.
+//!
+//! Frames as in [`crate::protocol`], over TCP. Specified in
+//! `docs/protocol.md`. The order of the variants and their fields is the
+//! wire format: new ones go at the end.
+
+use serde::{Deserialize, Serialize};
+
+use crate::game::Input;
+
+/// The version of this protocol.
+pub const VERSION: u32 = 1;
+
+/// From gangway to captain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Hail {
+    /// The first message.
+    Hello { version: u32 },
+    /// A player did something.
+    Input(Input),
+}
+
+/// From captain to gangway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Signal {
+    /// Answer to a `Hello` the captain takes.
+    Welcome,
+    /// Answer to a `Hello` the captain does not take; it closes the
+    /// connection.
+    Refused { reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{read_frame, write_frame};
+
+    #[test]
+    fn messages_survive_a_round_trip() {
+        let hails = [
+            Hail::Hello { version: VERSION },
+            Hail::Input(Input {
+                player: 2,
+                control: "turn".into(),
+                value: 1.0,
+            }),
+        ];
+        let signals = [
+            Signal::Welcome,
+            Signal::Refused {
+                reason: "old".into(),
+            },
+        ];
+        let mut bytes = Vec::new();
+        for hail in &hails {
+            write_frame(&mut bytes, hail).unwrap();
+        }
+        for signal in &signals {
+            write_frame(&mut bytes, signal).unwrap();
+        }
+        let mut input = bytes.as_slice();
+        for hail in &hails {
+            assert_eq!(read_frame::<Hail>(&mut input).unwrap().as_ref(), Some(hail));
+        }
+        for signal in &signals {
+            assert_eq!(
+                read_frame::<Signal>(&mut input).unwrap().as_ref(),
+                Some(signal)
+            );
+        }
+        assert_eq!(read_frame::<Signal>(&mut input).unwrap(), None);
+    }
+}

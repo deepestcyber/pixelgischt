@@ -135,8 +135,8 @@ impl Captain {
     }
 
     pub fn with_pace(game: PathBuf, display: &Display, size: (u32, u32), pace: Pace) -> Captain {
-        let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = harbour.local_addr().unwrap();
+        let muster = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = muster.local_addr().unwrap();
         let crew = Arc::new(Crew::new(Instant::now()));
         let station = Arc::new(Station {
             display: display.addr.clone(),
@@ -150,7 +150,7 @@ impl Captain {
                 (Arc::clone(&crew), Arc::clone(&stop), Arc::clone(&serving));
             // Left blocked in `accept` when the test ends.
             thread::spawn(move || {
-                for stream in harbour.incoming() {
+                for stream in muster.incoming() {
                     let stream = stream.unwrap();
                     let (station, crew, stop) =
                         (Arc::clone(&station), Arc::clone(&crew), Arc::clone(&stop));

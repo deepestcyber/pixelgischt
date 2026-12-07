@@ -1,0 +1,22 @@
+[package]
+name = "gangway"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+pixelgischt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+str0m.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+captain = { path = "../captain" }
+harbour = { path = "../harbour" }
+tiny_http.workspace = true
+
+[lints]
+workspace = true

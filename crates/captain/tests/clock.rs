@@ -29,8 +29,8 @@ const PACE: Pace = Pace {
 
 #[test]
 fn the_sailor_knows_the_captains_clock() {
-    let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
-    let captain_addr = harbour.local_addr().unwrap();
+    let muster = TcpListener::bind("127.0.0.1:0").unwrap();
+    let captain_addr = muster.local_addr().unwrap();
     let captain_clock = Instant::now();
     let crew = Crew::new(captain_clock);
     let station = Station {
@@ -41,7 +41,7 @@ fn the_sailor_knows_the_captains_clock() {
     let stop_captain = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&stop_captain);
     let captain_thread = thread::spawn(move || {
-        let (stream, _) = harbour.accept().unwrap();
+        let (stream, _) = muster.accept().unwrap();
         serve(stream, &station, &crew, &stop).unwrap();
     });
 

@@ -45,7 +45,8 @@ return {
 The captain calls `tick` at a fixed rate (30 a second by default). `input`
 is a list of the players' inputs since the last tick, each a table
 `{ player = 1, control = "turn", value = 1 }`. Which controls there are is up
-to the game; until phones can play, input comes from the captain's
+to the game. Input comes from players' phones through gangway
+([protocol](../protocol.md#gangway-and-captain)), or from the captain's
 development port (see below).
 
 A game changes sprites; the sailors draw them. Changes made in one call reach
@@ -123,5 +124,5 @@ target/release/captain --game games/tracer     # runs target/release/helm
 target/release/sailor --captain 127.0.0.1:1339
 ```
 
-Players' input until phones can play: lines of `PLAYER CONTROL VALUE` to the
+Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.

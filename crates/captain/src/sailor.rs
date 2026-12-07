@@ -207,7 +207,7 @@ mod tests {
 
     /// Serves one sailor on a local connection; returns the sailor's end
     /// and the serving thread.
-    fn harbour(
+    fn muster(
         crew: Arc<Crew>,
         stop: Arc<AtomicBool>,
     ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
@@ -237,7 +237,7 @@ mod tests {
         let crew = Arc::new(Crew::new(Instant::now()));
         crew.order(3, vec![Order::Remove { sprite: 1 }], &[]);
         let stop = Arc::new(AtomicBool::new(false));
-        let (mut sailor, handle) = harbour(Arc::clone(&crew), Arc::clone(&stop));
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
         hello(&mut sailor, VERSION);
         assert!(matches!(
             next(&mut sailor),
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn answers_pings() {
         let crew = Arc::new(Crew::new(Instant::now()));
-        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         write_frame(&mut sailor, &Report::Ping { sent: 77 }).unwrap();
         let pong = loop {
@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn refuses_other_versions() {
         let crew = Arc::new(Crew::new(Instant::now()));
-        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION + 1);
         assert!(matches!(next(&mut sailor), Order::Refused { .. }));
         assert!(matches!(
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn notices_a_silent_sailor() {
         let crew = Arc::new(Crew::new(Instant::now()));
-        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
     }
@@ -298,14 +298,14 @@ mod tests {
     #[test]
     fn a_second_hello_or_garbage_ends_the_connection() {
         let crew = Arc::new(Crew::new(Instant::now()));
-        let (mut sailor, handle) = harbour(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         hello(&mut sailor, VERSION);
         assert!(matches!(
             handle.join().unwrap(),
             Err(SailorError::HelloAgain)
         ));
-        let (mut sailor, handle) = harbour(crew, Arc::new(AtomicBool::new(false)));
+        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         sailor.write_all(&[1, 0, 0, 0, 200]).unwrap();
         assert!(matches!(
             handle.join().unwrap(),

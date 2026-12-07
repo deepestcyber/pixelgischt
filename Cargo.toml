@@ -21,9 +21,18 @@ png = "0.18.1"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 rand = "0.10.4"
 serde = { version = "1.0.229", features = ["derive"] }
+# Signalling between phones, harbour and gangway is JSON, as the browser speaks it.
+serde_json = "1.0.157"
+# WebRTC in gangway (ADR 18): sans-IO, no async runtime. Pinned exactly while
+# before 1.0. Its DTLS still pulls in aws-lc-rs (C) even with rust-crypto.
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 thiserror = "2.0.21"
+# harbour's HTTP server; HTTPS is done by a reverse proxy in front (ADR 18).
+tiny_http = "0.12.0"
 # Game manifests (ADR 14).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+# HTTPS client: gangway to harbour.
+ureq = "3.6.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

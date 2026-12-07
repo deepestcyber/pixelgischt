@@ -1,4 +1,4 @@
-# Protocol between captain and sailors
+# Protocols between captain, sailors and gangway
 
 Version 1. Format and reasoning:
 [ADR 9](adr/0009-binary-protocol-with-postcard.md). The requirements come
@@ -129,3 +129,46 @@ A frame over 64 MiB, a frame that does not decode, an `Image` whose pixels
 do not fit its size, an order before `Welcome` or a `Welcome` again, or a
 reference to an unknown image or sprite ends the connection with a logged
 error. The sailor logs in again and gets everything anew.
+
+## Gangway and captain
+
+gangway holds the players' phones and passes on what they do
+([ADR 18](adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md)).
+It connects to the captain (port 1342 by default) over TCP and speaks
+frames as above, with its own version (`pixelgischt::gangway::VERSION`, 1)
+and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
+
+| Hail | Fields | Meaning |
+| --- | --- | --- |
+| `Hello` | `version: u32` | First message. |
+| `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
+
+| Signal | Fields | Meaning |
+| --- | --- | --- |
+| `Welcome` | | Answer to a `Hello` the captain takes. |
+| `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
+
+Anything but `Input` after `Hello`, or anything before it, ends the
+connection. gangway connects again a second later; input that comes while
+the captain is away is dropped, as it would be stale.
+
+### Phone and gangway
+
+Between the page on a phone and gangway run two WebRTC data channels,
+opened by the page, with JSON messages
+([ADR 19](adr/0019-controller-input-as-state-at-a-fixed-rate.md)):
+
+- `ctl`, reliable and ordered. The page sends `{"hello":{"version":1}}` when
+  it opens; gangway answers `{"welcome":{"player":N}}` or
+  `{"refused":{"reason":"..."}}`.
+- `input`, unreliable and unordered. Once welcomed, the page sends the state
+  of its controls on every frame, at most every 16 ms:
+  `{"seq":N,"buttons":{"turn":3}}`. `seq` counts up; gangway drops a message
+  not newer than the newest it took. A button's number counts its presses
+  since the page loaded; every step becomes an `Input` with value 1. At most
+  16 controls, names of at most 32 bytes, 10 presses per button and message.
+
+harbour passes the offer and answer that set the channels up: the page
+posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets the answer back;
+gangway fetches offers from `/api/dock/DISPLAY` and posts answers to
+`/api/answer/DISPLAY/ID`, both with `Authorization: Bearer TOKEN`.

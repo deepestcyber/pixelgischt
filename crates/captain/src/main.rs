@@ -13,6 +13,7 @@ use pixelgischt::protocol::SILENCE;
 use captain::bridge::{self, Pace};
 use captain::config::Config;
 use captain::crew::Crew;
+use captain::gangway;
 use captain::input;
 use captain::sailor::{self, Station};
 
@@ -28,13 +29,15 @@ fn main() -> anyhow::Result<()> {
             .with_file_name("helm"),
     };
     let size = query_size(&config.display);
-    let harbour = TcpListener::bind(&config.listen)
+    let muster = TcpListener::bind(&config.listen)
         .with_context(|| format!("listening for sailors on {}", config.listen))?;
     let players = TcpListener::bind(&config.input)
         .with_context(|| format!("listening for input on {}", config.input))?;
+    let gangways = TcpListener::bind(&config.gangway)
+        .with_context(|| format!("listening for gangway on {}", config.gangway))?;
     println!(
-        "captain: display {} is {}x{}; sailors log in at {}; input at {}",
-        config.display, size.0, size.1, config.listen, config.input
+        "captain: display {} is {}x{}; sailors log in at {}; input at {}; gangway at {}",
+        config.display, size.0, size.1, config.listen, config.input, config.gangway
     );
     let crew = Arc::new(Crew::new(Instant::now()));
     let station = Arc::new(Station {
@@ -47,15 +50,22 @@ fn main() -> anyhow::Result<()> {
     {
         let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
         thread::Builder::new()
-            .name("harbour".into())
-            .spawn(move || welcome(harbour, &station, &crew, &stop))
-            .context("starting the harbour thread")?;
+            .name("muster".into())
+            .spawn(move || welcome(muster, &station, &crew, &stop))
+            .context("starting the muster thread")?;
     }
     let (send, input) = mpsc::channel();
+    {
+        let send = send.clone();
+        thread::Builder::new()
+            .name("input".into())
+            .spawn(move || input::listen(players, send))
+            .context("starting the input thread")?;
+    }
     thread::Builder::new()
-        .name("input".into())
-        .spawn(move || input::listen(players, send))
-        .context("starting the input thread")?;
+        .name("gangway".into())
+        .spawn(move || gangway::listen(gangways, send))
+        .context("starting the gangway thread")?;
     let launch = bridge::spawn(helm, config.game);
     bridge::command(
         &launch,
@@ -69,8 +79,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// Serves every sailor that logs in, each in a thread of its own.
-fn welcome(harbour: TcpListener, station: &Arc<Station>, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
-    for stream in harbour.incoming() {
+fn welcome(muster: TcpListener, station: &Arc<Station>, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
+    for stream in muster.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
             Err(e) => {

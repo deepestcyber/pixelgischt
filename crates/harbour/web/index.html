@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>pixelgischt</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font: 16px system-ui, sans-serif; background: #111; color: #ddd; display: flex; flex-direction: column; padding: 12px; box-sizing: border-box; }
+  #state { font-size: 18px; margin-bottom: 12px; }
+  #turn { flex: 1; font-size: 32px; border: 0; border-radius: 16px; background: #234; color: #fff; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  #turn:active { background: #357; }
+  #turn:disabled { background: #222; color: #555; }
+</style>
+</head>
+<body>
+<div id="state">connecting…</div>
+<button id="turn" disabled>Turn</button>
+<script>
+"use strict";
+// The tracer's controller (plan 0005, part 1): one button. The page talks to
+// the display's gangway over WebRTC; harbour only passes offer and answer.
+const VERSION = 1;
+const display = location.pathname.split("/")[2] || "";
+const $ = (id) => document.getElementById(id);
+const say = (text) => { $("state").textContent = text; };
+
+// The state of the controls, sent on every frame (ADR 19): buttons as
+// counters of presses.
+const buttons = { turn: 0 };
+let seq = 0;
+
+async function connect() {
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  const ctl = pc.createDataChannel("ctl");
+  const input = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+      say("connection lost; reload to play again");
+      $("turn").disabled = true;
+    }
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((done) => {
+    if (pc.iceGatheringState === "complete") return done();
+    pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done();
+    setTimeout(done, 3000);
+  });
+  // gangway takes IP addresses only; it learns the phone's from its checks.
+  const sdp = pc.localDescription.sdp.split("\r\n")
+    .filter((l) => !(l.startsWith("a=candidate:") && l.includes(".local")))
+    .join("\r\n");
+  const res = await fetch("/api/offer/" + encodeURIComponent(display), {
+    method: "POST", body: JSON.stringify({ sdp }),
+  });
+  if (!res.ok) {
+    say(res.status === 504 ? "the display does not answer" : "harbour says " + res.status);
+    return;
+  }
+  await pc.setRemoteDescription({ type: "answer", sdp: (await res.json()).sdp });
+
+  ctl.onopen = () => ctl.send(JSON.stringify({ hello: { version: VERSION } }));
+  ctl.onmessage = (e) => {
+    const message = JSON.parse(e.data);
+    if (message.welcome) {
+      say("player " + message.welcome.player);
+      $("turn").disabled = false;
+      send(input);
+    } else if (message.refused) {
+      say(message.refused.reason);
+    }
+  };
+}
+
+function send(input) {
+  let last = 0;
+  const frame = (now) => {
+    if (input.readyState !== "open") return;
+    if (now - last >= 16) {
+      last = now;
+      input.send(JSON.stringify({ seq: seq++, buttons }));
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+$("turn").addEventListener("pointerdown", () => { buttons.turn++; });
+connect().catch((e) => say("error: " + e));
+</script>
+</body>
+</html>

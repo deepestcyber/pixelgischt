@@ -6,5 +6,6 @@ pub mod bridge;
 pub mod chart;
 pub mod config;
 pub mod crew;
+pub mod gangway;
 pub mod input;
 pub mod sailor;

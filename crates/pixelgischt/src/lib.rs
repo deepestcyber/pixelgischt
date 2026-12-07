@@ -1,10 +1,11 @@
-//! Shared library of pixelgischt, used by the captain, the helm and the
+//! Shared library of pixelgischt, used by the captain, the helm, gangway and the
 //! sailor.
 
 pub mod broadside;
 pub mod color;
 pub mod display;
 pub mod game;
+pub mod gangway;
 pub mod image;
 pub mod load;
 pub mod motion;
