@@ -28,3 +28,7 @@ flamegraph.svg
 
 # OS
 .DS_Store
+
+# Prototypes: build output and logs of local test runs
+/prototypes/**/target/
+/prototypes/**/phones.log

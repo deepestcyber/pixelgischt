@@ -1,0 +1,11 @@
+[package]
+name = "rtc-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A throwaway prototype, not part of the pixelgischt workspace.
+[workspace]
+
+[dependencies]
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }

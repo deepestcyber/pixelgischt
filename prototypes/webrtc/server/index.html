@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>pixelgischt WebRTC test</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0; padding: 12px; background: #111; color: #ddd; }
+  button { font-size: 18px; padding: 12px 18px; margin: 4px 0; width: 100%; }
+  #pad { width: 100%; height: 240px; background: #223; border-radius: 8px; touch-action: none; position: relative; margin: 8px 0; }
+  #dot { position: absolute; width: 24px; height: 24px; border-radius: 12px; background: #e33; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+  pre { white-space: pre-wrap; font-size: 12px; background: #000; padding: 8px; border-radius: 6px; }
+  .big { font-size: 20px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<div class="big" id="state">not connected</div>
+<div id="rtt">RTT: -</div>
+<button id="go">Connect and test</button>
+<div id="pad"><div id="dot"></div></div>
+<pre id="log"></pre>
+<script>
+"use strict";
+const display = new URLSearchParams(location.search).get("d") || "test";
+const $ = (id) => document.getElementById(id);
+const lines = [];
+let ctl = null;
+function log(text) {
+  lines.push(text);
+  $("log").textContent = lines.join("\n");
+}
+function report(text) {
+  log(text);
+  if (ctl && ctl.readyState === "open") ctl.send("report " + text);
+  fetch("/api/log", { method: "POST", body: display + " " + text }).catch(() => {});
+}
+
+async function features() {
+  report("ua " + navigator.userAgent);
+  report("secure context " + window.isSecureContext);
+  // Tilt: iOS asks for permission, and only within a tap.
+  try {
+    if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission) {
+      report("orientation permission " + await DeviceOrientationEvent.requestPermission());
+    }
+    let seen = false;
+    window.addEventListener("deviceorientation", (e) => {
+      if (!seen && e.beta !== null) { seen = true; report("orientation works, beta " + e.beta.toFixed(1)); }
+    });
+    setTimeout(() => { if (!seen) report("orientation: no events in 3 s"); }, 3000);
+  } catch (e) { report("orientation error " + e); }
+  try {
+    if (navigator.wakeLock) { await navigator.wakeLock.request("screen"); report("wake lock ok"); }
+    else report("wake lock not offered");
+  } catch (e) { report("wake lock error " + e); }
+  try { report("vibrate " + (navigator.vibrate ? navigator.vibrate(100) : "not offered")); }
+  catch (e) { report("vibrate error " + e); }
+}
+
+async function connect() {
+  const started = performance.now();
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  ctl = pc.createDataChannel("ctl");
+  const input = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
+  pc.onconnectionstatechange = () => {
+    $("state").textContent = pc.connectionState;
+    report("connection " + pc.connectionState + " at " + Math.round(performance.now() - started) + " ms");
+    if (pc.connectionState === "connected") setTimeout(() => path(pc), 500);
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((done) => {
+    if (pc.iceGatheringState === "complete") return done();
+    pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && done();
+    setTimeout(done, 3000);
+  });
+  // str0m takes IP addresses only; the hidden .local names go. The captain
+  // learns the phone's address from its checks instead.
+  const all = pc.localDescription.sdp.split("\r\n");
+  const kept = all.filter((l) => !(l.startsWith("a=candidate:") && l.includes(".local")));
+  report("candidates: " + all.filter((l) => l.startsWith("a=candidate:")).length + ", .local dropped: " + (all.length - kept.length));
+  const res = await fetch("/api/offer/" + encodeURIComponent(display), {
+    method: "POST", body: JSON.stringify({ sdp: kept.join("\r\n") }),
+  });
+  if (!res.ok) { report("signalling failed: " + res.status + " " + await res.text()); return; }
+  const answer = await res.json();
+  await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+  report("answer in " + Math.round(performance.now() - started) + " ms");
+
+  const rtts = [];
+  let n = 0;
+  ctl.onopen = () => {
+    report("ctl open");
+    setInterval(() => ctl.send("ping " + (n++) + " " + performance.now()), 250);
+  };
+  ctl.onmessage = (e) => {
+    const parts = String(e.data).split(" ");
+    if (parts[0] !== "pong") return;
+    rtts.push(performance.now() - parseFloat(parts[2]));
+    const s = [...rtts].sort((a, b) => a - b);
+    const at = (p) => s[Math.round((s.length - 1) * p)].toFixed(1);
+    $("rtt").textContent = "RTT ms: median " + at(0.5) + ", 90% " + at(0.9) + ", max " + at(1) + " (" + s.length + ")";
+    if (s.length % 40 === 0) report($("rtt").textContent);
+  };
+
+  // The pad: positions at most every 16 ms on the unreliable channel.
+  let seq = 0, last = 0;
+  const pad = $("pad");
+  pad.addEventListener("pointermove", (e) => {
+    const r = pad.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * 2 - 1, y = ((e.clientY - r.top) / r.height) * 2 - 1;
+    $("dot").style.left = ((x + 1) * 50) + "%";
+    $("dot").style.top = ((y + 1) * 50) + "%";
+    const now = performance.now();
+    if (now - last < 16 || input.readyState !== "open") return;
+    last = now;
+    input.send("stick " + x.toFixed(3) + " " + y.toFixed(3) + " " + (seq++));
+  });
+}
+
+async function path(pc) {
+  const stats = await pc.getStats();
+  let pair = null;
+  stats.forEach((s) => { if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s; });
+  if (!pair) return report("no selected pair found");
+  const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+  report("path: local " + local.candidateType + " " + (local.address || "?") + " -> remote " + remote.candidateType + " " + remote.address + ":" + remote.port + ", rtt " + pair.currentRoundTripTime);
+}
+
+if (new URLSearchParams(location.search).get("auto")) connect().catch((e) => report("error " + e));
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  await features();
+  try { await connect(); } catch (e) { report("error " + e); }
+};
+</script>
+</body>
+</html>
