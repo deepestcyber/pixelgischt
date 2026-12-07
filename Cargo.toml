@@ -31,8 +31,9 @@ thiserror = "2.0.21"
 tiny_http = "0.12.0"
 # Game manifests (ADR 14).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
-# HTTPS client: gangway to harbour.
-ureq = "3.6.0"
+# HTTP client: gangway to harbour. TLS is chosen where needed, so harbour's
+# tests over plain HTTP build without it.
+ureq = { version = "3.6.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

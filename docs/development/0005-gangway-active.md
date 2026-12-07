@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Tracer: a tap on a phone reaches a game on drydock | done |
-| 2 | harbour: displays, tokens, versions, limits, NixOS module | open |
+| 2 | harbour: displays, tokens, versions, limits, NixOS module | done |
 | 3 | Controller from the manifest, input at a fixed rate | open |
 | 4 | Game lifecycle: free, lobby, running, over, queue | open |
 | 5 | State from the game to the controller | open |
@@ -89,18 +89,43 @@ Notes:
 
 ## 2. harbour
 
-Status: open
+Status: done
 
 Goal: harbour as it will run on the internet.
 
-- Several displays; each has a name in the URL and a token its gangway logs
-  in with. Configuration of displays and tokens.
-- Version check between page and gangway (ADR 18).
-- Limits: request sizes, offers per address and minute, pending offers per
-  display.
-- A NixOS module with a VM test, as the prototype's flake has.
-- How gangway stays connected to harbour (long poll or WebSocket) is decided
-  here.
+Built:
+
+- Several displays, each with its own queue and token, from a TOML file
+  (`--config`): `[displays.NAME]` with `token_file` or `token`, and
+  `forwarded` for a reverse proxy in front. Names are checked (lower-case
+  letters, digits, `-`, at most 32), tokens too (at least 16 printable
+  characters). `/` lists the displays.
+- Limits: 32 offers waiting per display (503), 10 offers per address and
+  minute (429), 256 requests at once (503), 64 KiB per body (413). Behind a
+  proxy the last entry of `X-Forwarded-For` is the address; without
+  `forwarded` the header is ignored, so it cannot be used to get around
+  the limit.
+- `flake.nix` at the root: the package `harbour` (only its crate built and
+  tested), the NixOS module `nixosModules.harbour`
+  (`services.pixelgischt-harbour`: `displays.NAME.tokenFile`, `listen`,
+  `forwarded`, `virtualHost` for Caddy), tokens through systemd
+  credentials, the service hardened and with a dynamic user; and a VM test
+  in `checks`.
+- The version check between page and gangway came with part 1 (`hello`).
+
+Tests: two displays with their own queues and tokens; the limits per
+address with and without a proxy; requests at once; the configuration
+file, good and bad.
+
+Notes:
+
+- `ureq`'s TLS now comes only where it is needed (gangway). Through it,
+  harbour's tests had pulled in aws-lc-sys, which does not build in Nix
+  without more setup.
+- The Nix build (rustc 1.99 from nixos-unstable) and its tests pass. The VM
+  test needs KVM and was not run here; its system and driver build.
+- A test with 32 phones at once was flaky while other tests ran: the
+  phones were not all queued after a second. It now queues 3.
 
 ## 3. Controller from the manifest
 
@@ -201,6 +226,8 @@ Goal: what the prototype did not cover.
 
 - harbour on the internet, gangway in the LAN next to the captain, WebRTC
   between phones and gangway (ADR 18). Without internet no game.
+- harbour runs on `tiny_http`, a thread per request; gangway long-polls it
+  for offers.
 - Input as state at a fixed rate on the unreliable channel (ADR 19).
 - Players start games through their phones; the opener chooses the game;
   the queue has priority over the last players (ADR 20).
@@ -211,7 +238,6 @@ Goal: what the prototype did not cover.
 
 ## Open questions
 
-- HTTP server crate for harbour, and how gangway keeps its link to harbour.
 - str0m's DTLS pulls in aws-lc-rs (C code) even with `rust-crypto`; check
   whether a pure Rust build is possible, or accept it.
 - What the idle game shows (part 8).

@@ -126,3 +126,21 @@ target/release/sailor --captain 127.0.0.1:1339
 
 Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
+
+With phones, harbour and gangway join in (the controller is still the
+tracer's single button). The phone has to reach this host in the LAN, and
+`--ip` is that address; Chromium on the same host works too, through the
+LAN address:
+
+```sh
+cat > harbour.toml <<'END'
+[displays.test]
+token = "0123456789abcdef"
+END
+target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/d/test
+GANGWAY_TOKEN=0123456789abcdef target/release/gangway \
+    --harbour http://127.0.0.1:8787 --display test --ip 192.168.1.20
+```
+
+A phone needs harbour over HTTPS, so for phones harbour runs on a server
+behind a reverse proxy (`nixosModules.harbour` in `flake.nix`).

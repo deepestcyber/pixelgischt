@@ -3,23 +3,30 @@ use clap::Parser;
 use tiny_http::Server;
 
 use harbour::config::{self, Config};
-use harbour::{Harbour, Settings, Timing};
+use harbour::{Harbour, Limits, Settings, Timing};
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
-    let token =
-        config::token(std::env::var(config::TOKEN_VARIABLE).ok()).map_err(|e| anyhow!(e))?;
+    let displays = config::load(&config.config)?;
     let server = Server::http(&config.listen)
         .map_err(|e| anyhow!("{e}"))
         .with_context(|| format!("listening on {}", config.listen))?;
+    let names: Vec<&str> = displays.tokens.keys().map(String::as_str).collect();
     println!(
-        "harbour: listening on {}; phones open /d/{}",
-        config.listen, config.display
+        "harbour: listening on {}{}; displays {}",
+        config.listen,
+        if displays.forwarded {
+            ", behind a proxy"
+        } else {
+            ""
+        },
+        names.join(", ")
     );
     let harbour = Harbour::new(Settings {
-        display: config.display,
-        token,
+        displays: displays.tokens,
+        forwarded: displays.forwarded,
         timing: Timing::default(),
+        limits: Limits::default(),
     });
     harbour::serve(server, &harbour);
     Ok(())

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use common::{LOCAL, Phone};
 use gangway::dock::{self, Dock};
 use gangway::phone::{ToPhone, VERSION};
-use harbour::{Harbour, Settings, Timing};
+use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::game::Input;
 use tiny_http::Server;
 use ureq::Agent;
@@ -26,12 +27,13 @@ fn a_press_reaches_the_captain() {
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let harbour = Harbour::new(Settings {
-        display: "test".into(),
-        token: TOKEN.into(),
+        displays: BTreeMap::from([("test".to_string(), TOKEN.to_string())]),
+        forwarded: false,
         timing: Timing {
             answer: Duration::from_secs(10),
             dock: Duration::from_secs(1),
         },
+        limits: Limits::default(),
     });
     thread::spawn(move || harbour::serve(server, &harbour));
 

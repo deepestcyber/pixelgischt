@@ -171,4 +171,16 @@ opened by the page, with JSON messages
 harbour passes the offer and answer that set the channels up: the page
 posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets the answer back;
 gangway fetches offers from `/api/dock/DISPLAY` and posts answers to
-`/api/answer/DISPLAY/ID`, both with `Authorization: Bearer TOKEN`.
+`/api/answer/DISPLAY/ID`, both with `Authorization: Bearer TOKEN`, the
+display's token.
+
+| Request | Answers |
+| --- | --- |
+| `GET /d/DISPLAY` | the page |
+| `POST /api/offer/DISPLAY` | 200 with the answer; 504 when no gangway answered in 15 s; 503 when 32 offers already wait for the display; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}` |
+| `GET /api/dock/DISPLAY` | 200 with `{"id":...,"sdp":...}`; 204 when none came in 25 s, or when a newer request of the gangway took over; 403 without the token |
+| `POST /api/answer/DISPLAY/ID` | 200; 404 when the phone no longer waits; 403 without the token |
+
+Any request gets 503 while 256 others are being served. Behind a reverse
+proxy (`forwarded = true`), the address for the limit is the last entry of
+`X-Forwarded-For`.

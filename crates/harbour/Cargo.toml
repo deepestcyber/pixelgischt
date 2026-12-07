@@ -9,7 +9,9 @@ clap.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tiny_http.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 ureq.workspace = true
