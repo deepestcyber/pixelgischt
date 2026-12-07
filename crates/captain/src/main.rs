@@ -13,7 +13,7 @@ use pixelgischt::protocol::SILENCE;
 use captain::bridge::{self, Displays, Pace};
 use captain::config::Config;
 use captain::crew::{Crew, Station};
-use captain::gangway;
+use captain::gangway::{self, Notice, Terms};
 use captain::input;
 use captain::sailor;
 
@@ -71,17 +71,25 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || input::listen(players, send))
             .context("starting the input thread")?;
     }
-    let names = displays.addresses.keys().cloned().collect();
-    thread::Builder::new()
-        .name("gangway".into())
-        .spawn(move || gangway::listen(gangways, names, send))
-        .context("starting the gangway thread")?;
+    let terms = Terms {
+        displays: displays.addresses.keys().cloned().collect(),
+        rate: config.tick_rate,
+    };
+    let notice = Arc::new(Notice::new());
+    {
+        let notice = Arc::clone(&notice);
+        thread::Builder::new()
+            .name("gangway".into())
+            .spawn(move || gangway::listen(gangways, terms, notice, send))
+            .context("starting the gangway thread")?;
+    }
     let launch = bridge::spawn(helm, config.game);
     bridge::command(
         &launch,
         &crew,
         &displays,
         &input,
+        &notice,
         Pace::at(config.tick_rate),
         &stop,
     );

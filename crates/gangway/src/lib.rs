@@ -4,6 +4,7 @@
 //!
 //! See `docs/development/0005-gangway-active.md`.
 
+pub mod board;
 pub mod captain;
 pub mod config;
 pub mod dock;

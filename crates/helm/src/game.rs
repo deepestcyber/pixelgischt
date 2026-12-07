@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value, VmState};
+use pixelgischt::controller::Controller;
 use pixelgischt::game::{Input, Weights};
 use pixelgischt::protocol::{End, Order};
 
@@ -124,6 +125,7 @@ pub struct Game {
     budget: Budget,
     /// Weights of the sprites created in the last call.
     weights: Weights,
+    controller: Controller,
 }
 
 impl Game {
@@ -201,6 +203,7 @@ impl Game {
         let weights = deck.borrow_mut().take_weights();
         let game = Game {
             weights,
+            controller: manifest.controller,
             lua,
             deck,
             deadline,
@@ -208,6 +211,11 @@ impl Game {
             budget,
         };
         Ok((game, manifest.name, orders))
+    }
+
+    /// The controller the manifest describes.
+    pub fn controller(&self) -> &Controller {
+        &self.controller
     }
 
     /// The weights of the sprites created by the start or the last tick,

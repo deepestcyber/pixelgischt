@@ -4,3 +4,13 @@ entry = "main.luau"
 
 [images.pattern]
 file = "pattern.png"
+
+# One button over the whole screen: any press sends the pattern back.
+[controller]
+orientation = "portrait"
+
+[[controller.controls]]
+name = "turn"
+kind = "button"
+label = "Turn"
+area = [0, 0, 100, 100]

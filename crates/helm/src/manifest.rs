@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use pixelgischt::Image;
+use pixelgischt::controller::Controller;
 use pixelgischt::load::{self, LoadError};
 use serde::Deserialize;
 
@@ -44,6 +45,8 @@ pub enum ManifestError {
     Path(String),
     #[error("image {name}: {source}")]
     Load { name: String, source: LoadError },
+    #[error("{FILE}: controller: {0}")]
+    Controller(String),
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -52,7 +55,7 @@ pub enum ManifestError {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// Shown to the players.
@@ -62,6 +65,9 @@ pub struct Manifest {
     /// The images, by the name the script uses.
     #[serde(default)]
     pub images: BTreeMap<String, ImageFile>,
+    /// The controls on the players' phones.
+    #[serde(default)]
+    pub controller: Controller,
 }
 
 /// An image: a PNG file, its frames side by side, each as wide as the file
@@ -89,6 +95,10 @@ impl Manifest {
         if manifest.images.len() > MAX_IMAGES {
             return Err(ManifestError::TooManyImages(manifest.images.len()));
         }
+        manifest
+            .controller
+            .check()
+            .map_err(ManifestError::Controller)?;
         within(dir, &manifest.entry)?;
         for image in manifest.images.values() {
             within(dir, &image.file)?;
@@ -170,6 +180,7 @@ fn limit(path: &Path, max: u64) -> Result<(), ManifestError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use pixelgischt::controller::{Kind, Orientation};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A fresh directory for a test game.
@@ -222,6 +233,57 @@ pub(crate) mod tests {
         assert_eq!(manifest.entry, "main.luau");
         assert_eq!(manifest.images["ship"].frames, 4);
         assert_eq!(manifest.images["ball"].frames, 1);
+    }
+
+    #[test]
+    fn reads_a_controller() {
+        let dir = game_dir(&[(
+            FILE,
+            b"name = \"Pirates\"\nentry = \"main.luau\"\n\
+              [controller]\norientation = \"portrait\"\n\
+              [[controller.controls]]\nname = \"port\"\nkind = \"button\"\n\
+              label = \"Port\"\ncolour = \"#c33\"\narea = [0, 50, 30, 50]\n\
+              [[controller.controls]]\nname = \"sail\"\nkind = \"slider\"\n\
+              area = [30, 0, 70, 100]\nrange = [0, 1]\n",
+        )]);
+        let controller = Manifest::read(&dir).unwrap().controller;
+        assert_eq!(controller.orientation, Orientation::Portrait);
+        assert_eq!(controller.controls.len(), 2);
+        let port = controller.control("port").unwrap();
+        assert_eq!(port.kind, Kind::Button);
+        assert_eq!(port.area, [0.0, 50.0, 30.0, 50.0]);
+        assert_eq!(port.range, [-1.0, 1.0]);
+        assert_eq!(controller.control("sail").unwrap().range, [0.0, 1.0]);
+        // None described: none there.
+        let plain = game_dir(&[(FILE, b"name = \"x\"\nentry = \"m\"")]);
+        assert_eq!(
+            Manifest::read(&plain).unwrap().controller,
+            Controller::default()
+        );
+    }
+
+    #[test]
+    fn refuses_bad_controllers() {
+        let read = |control: &str| {
+            let text = format!("name = \"x\"\nentry = \"m\"\n[[controller.controls]]\n{control}");
+            Manifest::read(&game_dir(&[(FILE, text.as_bytes())]))
+        };
+        assert!(matches!(
+            read("name = \"a b\"\nkind = \"button\"\narea = [0, 0, 10, 10]"),
+            Err(ManifestError::Controller(_))
+        ));
+        assert!(matches!(
+            read("name = \"a\"\nkind = \"joystick\"\narea = [0, 0, 10, 10]"),
+            Err(ManifestError::Parse(_))
+        ));
+        assert!(matches!(
+            read("name = \"a\"\nkind = \"button\""),
+            Err(ManifestError::Parse(_))
+        ));
+        assert!(matches!(
+            read("name = \"a\"\nkind = \"button\"\narea = [0, 0, 10, 10]\nsize = 3"),
+            Err(ManifestError::Parse(_))
+        ));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::controller::Controller;
 use crate::protocol::Order;
 
 /// From captain to helm.
@@ -27,12 +28,13 @@ pub type Weights = Vec<(u32, f32)>;
 /// From helm to captain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Answer {
-    /// Answer to `Start`: the game's name, and its first orders, images
-    /// included.
+    /// Answer to `Start`: the game's name, its first orders, images
+    /// included, and its controller.
     Ready {
         name: String,
         orders: Vec<Order>,
         weights: Weights,
+        controller: Controller,
     },
     /// Answer to `Tick` `n`: the orders the game gave, perhaps none.
     Orders {
@@ -81,6 +83,7 @@ mod tests {
                 name: "Tracer".into(),
                 orders: vec![Order::Clear],
                 weights: vec![],
+                controller: Controller::default(),
             },
             Answer::Orders {
                 n: 3,

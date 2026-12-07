@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::controller::Controller;
 use crate::game::Input;
 
 /// The version of this protocol.
@@ -27,11 +28,15 @@ pub enum Hail {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Signal {
     /// Answer to a `Hello` the captain takes, with the names of the
-    /// displays, which gangway tells harbour.
-    Welcome { displays: Vec<String> },
+    /// displays, which gangway tells harbour, and the game's ticks a
+    /// second, at which gangway turns the phones' state into input.
+    Welcome { displays: Vec<String>, rate: u32 },
     /// Answer to a `Hello` the captain does not take; it closes the
     /// connection.
     Refused { reason: String },
+    /// The controller of the game now running, after `Welcome` and when a
+    /// game starts.
+    Controller(Controller),
 }
 
 #[cfg(test)]
@@ -56,7 +61,9 @@ mod tests {
         let signals = [
             Signal::Welcome {
                 displays: vec!["hall".into(), "foyer".into()],
+                rate: 30,
             },
+            Signal::Controller(Controller::default()),
             Signal::Refused {
                 reason: "old".into(),
             },

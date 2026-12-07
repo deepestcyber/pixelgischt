@@ -27,9 +27,50 @@ frames = 4
 - `images`: each by the name the script uses. `file` is a PNG; with
   `frames` greater than 1 the PNG holds the frames side by side, all of the
   same width. Fully transparent pixels are not drawn.
+- `controller`: what the players get on their phones (see
+  [The controller](#the-controller)); none when left out.
 
 Only the files the manifest names, and the scripts loaded with `require`,
 are read. Paths stay inside the directory.
+
+## The controller
+
+The players' phones show the controls the manifest describes; no code of
+the game runs on them. The tracer's:
+
+```toml
+[controller]
+orientation = "portrait"
+
+[[controller.controls]]
+name = "turn"
+kind = "button"
+label = "Turn"
+area = [0, 0, 100, 100]
+```
+
+- `orientation`: how the phone is held, `"landscape"` (the default) or
+  `"portrait"`. The page asks the player to turn the phone when it is held
+  the other way.
+- `controls`: at most 16, each with
+  - `name`: what the game sees in its input; letters, digits, `_` and `-`,
+    at most 32, each name once.
+  - `kind`: `"button"`, `"slider"` or `"wheel"`.
+  - `area`: where it is on the screen, `[x, y, width, height]` in percent
+    of the screen, within it.
+  - `label`: shown on it, at most 32 characters; none when left out.
+  - `colour`: `"#rgb"` or `"#rrggbb"`; the page's own when left out.
+  - `range`: a slider's `[low, high]`, `[-1, 1]` when left out.
+
+What each kind brings to `tick`, at most once a tick for each control:
+
+| Kind | Input |
+| --- | --- |
+| `button` | Value 1 for each press, 0 when it is let go. A press and release within one tick bring both. At most 10 presses a tick. |
+| `slider` | Its value within `range`, when it changed. Stays where the player leaves it; starts at 0, or at `low` when 0 is not in the range. |
+| `wheel` | The phone turned like a steering wheel, from -1 (45° left) to 1 (45° right), when it changed. Where the phone has no motion sensor it is a slider that springs back to 0. |
+
+The controller changes when another game starts; the phones get the new one.
 
 ## The script
 
@@ -44,8 +85,8 @@ return {
 
 The captain calls `tick` at a fixed rate (30 a second by default). `input`
 is a list of the players' inputs since the last tick, each a table
-`{ player = 1, control = "turn", value = 1 }`. Which controls there are is up
-to the game. Input comes from players' phones through gangway
+`{ player = 1, control = "turn", value = 1 }`, for the controls of the
+[controller](#the-controller). Input comes from players' phones through gangway
 ([protocol](../protocol.md#gangway-and-captain)), or from the captain's
 development port (see below).
 
@@ -143,8 +184,7 @@ name = "foyer"
 address = "10.0.0.6:1337"
 ```
 
-With phones, harbour and gangway join in (the controller is still the
-tracer's single button). The phone has to reach this host in the LAN, and
+With phones, harbour and gangway join in. The phone has to reach this host in the LAN, and
 `--ip` is that address; Chromium on the same host works too, through the
 LAN address:
 

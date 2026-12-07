@@ -147,8 +147,9 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 
 | Signal | Fields | Meaning |
 | --- | --- | --- |
-| `Welcome` | `displays: Vec<String>` | Answer to a `Hello` the captain takes, with the names of its displays, which gangway tells harbour. |
+| `Welcome` | `displays: Vec<String>`, `rate: u32` | Answer to a `Hello` the captain takes, with the names of its displays, which gangway tells harbour, and the game's ticks a second, at which gangway turns the phones' state into input. |
 | `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
+| `Controller` | `Controller` | The controller of the game running ([game interface](games/interface.md#the-controller)): right after `Welcome`, and again whenever another game brings another one. |
 
 A second `Hello`, or anything before the first, ends the connection.
 gangway connects again a second later; what comes while the captain is away
@@ -160,16 +161,25 @@ Between the page on a phone and gangway run two WebRTC data channels,
 opened by the page, with JSON messages
 ([ADR 19](adr/0019-controller-input-as-state-at-a-fixed-rate.md)):
 
-- `ctl`, reliable and ordered. The page sends `{"hello":{"version":1}}` when
-  it opens; gangway answers `{"welcome":{"player":N}}` or
-  `{"refused":{"reason":"..."}}`. The first welcome brings the player aboard
-  (`Aboard` to the captain).
+- `ctl`, reliable and ordered. The page sends
+  `{"hello":{"version":1,"seat":"..."}}` when it opens. The seat is a random
+  token of 16 to 64 letters and digits the page keeps in the browser, so
+  that a phone that comes back (page reloaded, WLAN dropped) is the same
+  player. gangway answers `{"welcome":{"player":N}}` or
+  `{"refused":{"reason":"..."}}`; after a welcome it sends
+  `{"controller":{...}}`, the game's controller as the manifest has it, and
+  again whenever it changes. The first welcome of a connection brings the
+  player aboard (`Aboard` to the captain).
 - `input`, unreliable and unordered. Once welcomed, the page sends the state
   of its controls on every frame, at most every 16 ms:
-  `{"seq":N,"buttons":{"turn":3}}`. `seq` counts up; gangway drops a message
-  not newer than the newest it took. A button's number counts its presses
-  since the page loaded; every step becomes an `Input` with value 1. At most
-  16 controls, names of at most 32 bytes, 10 presses per button and message.
+  `{"seq":N,"buttons":{"fire":[3,true]},"axes":{"sail":0.5}}`. `seq` counts
+  up; gangway drops a message not newer than the newest it took. A button
+  is `[presses, held]`, its presses counted from the connection's welcome;
+  an axis is a slider's or wheel's value. Once per tick gangway turns the
+  newest state into `Input`s, as the
+  [game interface](games/interface.md#the-controller) says, and ignores
+  controls the controller does not have. At most 16 controls, names of at
+  most 32 bytes.
 
 harbour serves one installation and passes the offer and answer that set
 the channels up: the page, opened at `/d/DISPLAY` from the display's QR

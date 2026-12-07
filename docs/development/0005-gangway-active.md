@@ -130,14 +130,14 @@ Notes:
 
 ## 3. Controller from the manifest
 
-Status: open
+Status: done
 
 Goal: the web app draws a game's controller from its manifest and sends
 its state as ADR 19 says.
 
-- `[controller]` in the manifest: controls (button, slider, tilt, text,
-  bar, direction) with layout, labels, colours; orientation of the phone.
-  Documented in the [game interface](../games/interface.md).
+- `[controller]` in the manifest: controls with layout, labels, colours;
+  orientation of the phone. Documented in the
+  [game interface](../games/interface.md#the-controller).
 - The phone sends the state of all controls on `requestAnimationFrame`,
   with a sequence number; buttons as counters.
 - gangway drops stale messages, holds the last state through gaps, and
@@ -146,6 +146,58 @@ its state as ADR 19 says.
   asked with the first tap.
 - A phone that reconnects (page reloaded, WLAN dropped) gets its seat back:
   a random token kept in the browser.
+
+Built:
+
+- `pixelgischt::controller`: `Controller` (orientation, up to 16 controls)
+  and `Control` (name, kind, label, colour, area in percent, range), with
+  `check`. Kinds for now: button, slider, wheel; the displays (bar, text,
+  direction) come with part 5.
+- helm: `[controller]` in the manifest, checked when it is read; sent to
+  the captain with `Answer::Ready`.
+- captain: posts each game's controller on a `Notice`; the gangway link
+  sends it as `Signal::Controller` after `Welcome` and whenever it changes.
+  `Welcome` carries the tick rate. Input sent right at a game's start is
+  no longer dropped: the bridge hears it before the first orders go out.
+- gangway: a `Board` with what the captain said (displays, rate,
+  controller) and `Seats`, players by seat token, remembered for 10,000
+  seats. A phone's hello names its seat; the welcome is followed by the
+  controller. Once per tick the newest state becomes input: value 1 per
+  press (at most 10 a tick), 0 on release, axes clamped to their range when
+  they change; controls the controller lacks are ignored.
+- Web app: draws the controls in their areas, asks to turn the phone when
+  it is held the wrong way, buttons with multi-touch, sliders, the wheel
+  from the motion sensor (45° for full turn) with a slider in its place
+  where there is none, wake lock and the iOS sensor permission with the
+  first tap, reconnects after two seconds when the connection drops.
+- Tracer: one button over the whole screen, portrait.
+
+Tests: the controller's checks and its postcard and JSON forms, the
+manifest's controller, the helm sending it, the captain posting it and the
+gangway link passing each new one, the board and seats, the per-tick
+conversion (presses, releases, held, stale and lost messages, counters
+going back, axes, limits, unknown controls), and over WebRTC: a phone
+welcomed by seat, getting each new controller, its presses and release as
+input, the same player on coming back, refusals of an old page or a bad
+seat; the whole chain from harbour to the captain with the tracer's
+controller.
+
+By hand: drydock, captain, sailor, harbour and gangway, the page in
+headless Chromium driven over the DevTools protocol. The tracer's button
+filled the screen; held portrait it showed, landscape it asked to turn the
+phone. After a reload the page was player 1 again. A captain restarted
+with a game of a button and a slider sent the new controller to the open
+page; presses, two presses within one tick, releases and a slider drag
+reached the game's `tick` as expected. The wheel was not tried: headless
+Chromium has no motion sensor.
+
+Notes:
+
+- The wheel's angle comes from gravity in the screen's frame; its sign
+  and the iOS axis flip are as the specifications say, not yet tried on
+  real phones (part 9).
+- A tick with no new state message keeps the last state, so a held
+  button stays held through gaps of the unreliable channel.
 
 ## 4. Game lifecycle
 

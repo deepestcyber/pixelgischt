@@ -3,6 +3,7 @@
 
 pub mod broadside;
 pub mod color;
+pub mod controller;
 pub mod display;
 pub mod game;
 pub mod gangway;

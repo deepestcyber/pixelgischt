@@ -3,9 +3,9 @@
 //! request for offers names the captain's displays, so harbour knows them.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use pixelgischt::gangway::Hail;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
+use crate::board::{Board, Seats};
 use crate::link::Link;
 use crate::phone;
 
@@ -112,19 +113,19 @@ impl Dock {
     }
 }
 
-/// Fetches offers for the `displays` the captain named until `stop` is
-/// set, and serves each phone in a thread of its own, on a socket at `ip`.
-/// Players are numbered as they come, from 1.
+/// Fetches offers for the displays the captain named on `board` until
+/// `stop` is set, and serves each phone in a thread of its own, on a socket
+/// at `ip`. A phone becomes a player by its seat, when it says hello.
 pub fn run(
     dock: &Dock,
     ip: IpAddr,
-    displays: &Mutex<Vec<String>>,
+    board: &Arc<Board>,
     hails: &Sender<Hail>,
     stop: &Arc<AtomicBool>,
 ) {
-    let players = AtomicU32::new(1);
+    let seats = Arc::new(Seats::new());
     while !stop.load(Ordering::Relaxed) {
-        let names = displays.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let names = board.displays();
         if names.is_empty() {
             thread::sleep(UNNAMED);
             continue;
@@ -156,19 +157,21 @@ pub fn run(
                 continue;
             }
         }
-        let player = players.fetch_add(1, Ordering::Relaxed);
         let display = offer.display;
-        println!(
-            "gangway: player {player} at display {display}, served at {}",
-            link.local()
+        let at = link.local();
+        println!("gangway: a phone at display {display}, served at {at}");
+        let (board, seats, hails, stop) = (
+            Arc::clone(board),
+            Arc::clone(&seats),
+            hails.clone(),
+            Arc::clone(stop),
         );
-        let (hails, stop) = (hails.clone(), Arc::clone(stop));
         let spawned = thread::Builder::new()
-            .name(format!("player-{player}"))
+            .name(format!("phone-{at}"))
             .spawn(
-                move || match phone::serve(link, player, &display, &hails, &stop) {
-                    Ok(()) => println!("gangway: player {player} gone"),
-                    Err(e) => eprintln!("gangway: player {player}: {e}"),
+                move || match phone::serve(link, &display, &board, &seats, &hails, &stop) {
+                    Ok(()) => println!("gangway: the phone served at {at} is gone"),
+                    Err(e) => eprintln!("gangway: the phone served at {at}: {e}"),
                 },
             );
         if let Err(e) = spawned {

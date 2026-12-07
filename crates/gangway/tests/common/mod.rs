@@ -80,16 +80,22 @@ impl Phone {
         self.pump_until(|p| p.ctl.is_some() && p.input.is_some());
     }
 
-    pub fn hello(&mut self, version: u32) -> ToPhone {
-        let text = format!(r#"{{"hello":{{"version":{version}}}}}"#);
+    /// Says hello with `seat`, and returns gangway's answer.
+    pub fn hello(&mut self, version: u32, seat: &str) -> ToPhone {
+        let text = format!(r#"{{"hello":{{"version":{version},"seat":"{seat}"}}}}"#);
         let ctl = self.ctl.unwrap();
         assert!(self.link.send(ctl, text.as_bytes()).unwrap());
-        let before = self.said.len();
-        self.pump_until(|p| p.said.len() > before);
-        self.said.pop().unwrap()
+        self.next()
     }
 
-    /// Sends the state of the controls, as the page does on every frame.
+    /// The next message on `ctl` not yet taken.
+    pub fn next(&mut self) -> ToPhone {
+        self.pump_until(|p| !p.said.is_empty());
+        self.said.remove(0)
+    }
+
+    /// Sends the state of the controls, as the page does on every frame:
+    /// `buttons` as JSON, such as `{"turn":[1,true]}`.
     pub fn state(&mut self, buttons: &str) {
         let text = format!(r#"{{"seq":{},"buttons":{buttons}}}"#, self.seq);
         self.seq += 1;

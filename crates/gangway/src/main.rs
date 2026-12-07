@@ -1,11 +1,12 @@
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, anyhow};
 use clap::Parser;
 
+use gangway::board::Board;
 use gangway::config::{self, Config};
 use gangway::dock::{self, Dock};
 
@@ -19,21 +20,22 @@ fn main() -> anyhow::Result<()> {
     );
     // Nothing stops gangway yet but ending the process.
     let stop = Arc::new(AtomicBool::new(false));
-    // Named by the captain; harbour learns them from gangway.
-    let displays = Arc::new(Mutex::new(Vec::new()));
+    // What the captain says: its displays, which harbour learns from
+    // gangway, its tick rate and the controller of the game.
+    let board = Arc::new(Board::new());
     let (send, hails) = mpsc::channel();
     {
-        let (addr, displays, stop) = (
+        let (addr, board, stop) = (
             config.captain.clone(),
-            Arc::clone(&displays),
+            Arc::clone(&board),
             Arc::clone(&stop),
         );
         thread::Builder::new()
             .name("captain".into())
-            .spawn(move || gangway::captain::run(&addr, &hails, &displays, &stop))
+            .spawn(move || gangway::captain::run(&addr, &hails, &board, &stop))
             .context("starting the captain thread")?;
     }
     let dock = Dock::new(&config.harbour, &token);
-    dock::run(&dock, config.ip, &displays, &send, &stop);
+    dock::run(&dock, config.ip, &board, &send, &stop);
     Ok(())
 }

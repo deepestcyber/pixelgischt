@@ -19,6 +19,7 @@ use pixelgischt::game::{Answer, Command, Input};
 use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
 
 use crate::crew::{Crew, Station};
+use crate::gangway::Notice;
 
 /// What reaches the bridge from the players and the operator.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,18 +131,20 @@ enum Over {
 /// Runs the game, again and again, until `stop` is set: helms from
 /// `launch`, on the crew's display, with the players' and the operator's
 /// `calls`. A [`Call::Shift`] to one of `displays` ends the game, moves the
-/// crew and starts the game anew.
+/// crew and starts the game anew. The controller of each game that starts
+/// goes on `notice`.
 pub fn command(
     launch: &dyn Fn() -> io::Result<Helm>,
     crew: &Crew,
     displays: &Displays,
     calls: &Receiver<Call>,
+    notice: &Notice,
     pace: Pace,
     stop: &AtomicBool,
 ) {
     let mut n = 0;
     while !stop.load(Ordering::Relaxed) {
-        let shift = match voyage(launch, crew, displays, calls, pace, stop, &mut n) {
+        let shift = match voyage(launch, crew, displays, calls, notice, pace, stop, &mut n) {
             Ok(shift) => shift,
             Err(over) => {
                 eprintln!("captain: {over}");
@@ -198,11 +201,13 @@ fn hear(
 
 /// One run of the game, until it is over, `stop` is set or the crew is to
 /// move: then to where. `n` is the tick counter, which goes on across runs.
+#[allow(clippy::too_many_arguments)] // What one voyage needs, passed on once.
 fn voyage(
     launch: &dyn Fn() -> io::Result<Helm>,
     crew: &Crew,
     displays: &Displays,
     calls: &Receiver<Call>,
+    notice: &Notice,
     pace: Pace,
     stop: &AtomicBool,
     n: &mut u64,
@@ -223,7 +228,9 @@ fn voyage(
             }
         }
     });
-    let sailed = sail(&mut to, &answers, crew, displays, calls, pace, stop, n);
+    let sailed = sail(
+        &mut to, &answers, crew, displays, calls, notice, pace, stop, n,
+    );
     drop(to);
     end();
     let _ = reader.join();
@@ -237,6 +244,7 @@ fn sail(
     crew: &Crew,
     displays: &Displays,
     calls: &Receiver<Call>,
+    notice: &Notice,
     pace: Pace,
     stop: &AtomicBool,
     n: &mut u64,
@@ -262,17 +270,20 @@ fn sail(
         name,
         orders,
         weights,
+        controller,
     } = ask(to, &start, pace.start)?
     else {
         return Err(Over::OutOfTurn);
     };
     println!("captain: the game {name:?} starts");
-    *n += 1;
-    crew.order(*n, orders, &weights);
-    // Input from while the game loaded is not for it; a move is.
+    // Input from while the game loaded is not for it; a move is. Taken
+    // before the game shows, so that input from then on reaches it.
     if let Some(station) = hear(calls, crew, displays, None) {
         return Ok(Some(station));
     }
+    notice.post(controller);
+    *n += 1;
+    crew.order(*n, orders, &weights);
     let mut next = Instant::now() + pace.tick;
     while !stop.load(Ordering::Relaxed) {
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
@@ -410,7 +421,15 @@ mod tests {
         let handle = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                command(&helms(dir), &crew, &displays(), &calls, quick(), &stop);
+                command(
+                    &helms(dir),
+                    &crew,
+                    &displays(),
+                    &calls,
+                    &Notice::new(),
+                    quick(),
+                    &stop,
+                );
             })
         };
         (crew, batches, send, stop, handle)
@@ -511,6 +530,7 @@ mod tests {
                         name: "Mute".into(),
                         orders: vec![],
                         weights: vec![],
+                        controller: Default::default(),
                     };
                     write_frame(&mut to_captain, &ready).unwrap();
                 }
@@ -536,7 +556,9 @@ mod tests {
         let started = Instant::now();
         thread::scope(|scope| {
             let (crew, halt) = (&crew, &stop);
-            scope.spawn(move || command(&mute, crew, &displays(), &calls, pace, halt));
+            scope.spawn(move || {
+                command(&mute, crew, &displays(), &calls, &Notice::new(), pace, halt);
+            });
             // Ready, with nothing in it, sends nothing; then the game is
             // over.
             let cleared = batches.recv_timeout(Duration::from_secs(5));
@@ -625,5 +647,30 @@ mod tests {
         assert_eq!(placed(&started), (30, 20));
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_games_controller_is_posted() {
+        let crew = Crew::new(Instant::now(), hall());
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        thread::scope(|scope| {
+            let (crew, notice, halt) = (&crew, &notice, &stop);
+            scope.spawn(move || {
+                command(
+                    &helms(tracer()),
+                    crew,
+                    &displays(),
+                    &calls,
+                    notice,
+                    quick(),
+                    halt,
+                );
+            });
+            let posted = notice.wait(0, Duration::from_secs(5));
+            stop.store(true, Ordering::Relaxed);
+            let (_, controller) = posted.expect("a controller");
+            assert_eq!(controller.controls[0].name, "turn");
+        });
     }
 }

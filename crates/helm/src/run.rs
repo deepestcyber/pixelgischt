@@ -44,6 +44,7 @@ pub fn run(
             name,
             orders,
             weights,
+            controller: game.controller().clone(),
         },
     )?;
     while let Some(command) = read_frame(input)? {
@@ -135,6 +136,7 @@ mod tests {
                     name: "Run".into(),
                     orders: vec![],
                     weights: vec![],
+                    controller: Default::default(),
                 },
                 Answer::Orders {
                     n: 1,

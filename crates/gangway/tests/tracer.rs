@@ -4,17 +4,20 @@
 mod common;
 
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use captain::bridge::Call;
+use captain::gangway::{Notice, Terms};
 use common::{LOCAL, Phone};
+use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use gangway::phone::{ToPhone, VERSION};
 use harbour::{Harbour, Limits, Settings, Timing};
+use pixelgischt::controller::{Control, Controller, Kind, Orientation};
 use pixelgischt::game::Input;
 use tiny_http::Server;
 use ureq::Agent;
@@ -41,22 +44,39 @@ fn a_press_reaches_the_captain() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let captain_addr = listener.local_addr().unwrap().to_string();
     let (to_game, game) = mpsc::channel();
-    let names = vec!["hall".to_string(), "foyer".to_string()];
-    thread::spawn(move || captain::gangway::listen(listener, names, to_game));
+    let terms = Terms {
+        displays: vec!["hall".to_string(), "foyer".to_string()],
+        rate: 30,
+    };
+    // The game running has one button.
+    let controller = Controller {
+        orientation: Orientation::Portrait,
+        controls: vec![Control {
+            name: "turn".into(),
+            kind: Kind::Button,
+            label: "Turn".into(),
+            colour: String::new(),
+            area: [0.0, 0.0, 100.0, 100.0],
+            range: [-1.0, 1.0],
+        }],
+    };
+    let notice = Arc::new(Notice::new());
+    notice.post(controller.clone());
+    thread::spawn(move || captain::gangway::listen(listener, terms, notice, to_game));
 
     // gangway, next to the captain.
     let stop = Arc::new(AtomicBool::new(false));
-    let displays = Arc::new(Mutex::new(Vec::new()));
+    let board = Arc::new(Board::new());
     let (send, hails) = mpsc::channel();
     {
-        let (displays, stop) = (Arc::clone(&displays), Arc::clone(&stop));
-        thread::spawn(move || gangway::captain::run(&captain_addr, &hails, &displays, &stop));
+        let (board, stop) = (Arc::clone(&board), Arc::clone(&stop));
+        thread::spawn(move || gangway::captain::run(&captain_addr, &hails, &board, &stop));
     }
     {
-        let (base, displays, stop) = (base.clone(), Arc::clone(&displays), Arc::clone(&stop));
+        let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
             let dock = Dock::new(&base, TOKEN);
-            dock::run(&dock, LOCAL, &displays, &send, &stop);
+            dock::run(&dock, LOCAL, &board, &send, &stop);
         });
     }
 
@@ -104,7 +124,12 @@ fn a_press_reaches_the_captain() {
     .unwrap();
     phone.accept(answer["sdp"].as_str().unwrap());
     phone.open();
-    assert_eq!(phone.hello(VERSION), ToPhone::Welcome { player: 1 });
+    assert_eq!(
+        phone.hello(VERSION, "0123456789abcdef"),
+        ToPhone::Welcome { player: 1 }
+    );
+    // The controller of the game, from the captain.
+    assert_eq!(phone.next(), ToPhone::Controller(controller));
     assert_eq!(
         game.recv_timeout(Duration::from_secs(5)),
         Ok(Call::Aboard {
@@ -116,7 +141,7 @@ fn a_press_reaches_the_captain() {
     // A press; the phone keeps sending its state, as the page does.
     let mut got = None;
     for _ in 0..250 {
-        phone.state(r#"{"turn":1}"#);
+        phone.state(r#"{"turn":[1,true]}"#);
         if let Ok(event) = game.recv_timeout(Duration::from_millis(20)) {
             got = Some(event);
             break;
@@ -132,7 +157,7 @@ fn a_press_reaches_the_captain() {
     );
     // Only one press, however often the state comes.
     for _ in 0..10 {
-        phone.state(r#"{"turn":1}"#);
+        phone.state(r#"{"turn":[1,true]}"#);
     }
     assert!(game.recv_timeout(Duration::from_millis(300)).is_err());
 }
