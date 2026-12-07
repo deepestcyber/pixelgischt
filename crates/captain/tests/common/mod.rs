@@ -129,8 +129,12 @@ pub struct Captain {
 
 impl Captain {
     /// The captain running `game` for `display`, taking any number of
-    /// sailors.
+    /// sailors, at 100 ticks a second.
     pub fn new(game: PathBuf, display: &Display, size: (u32, u32)) -> Captain {
+        Captain::with_pace(game, display, size, Pace::at(100))
+    }
+
+    pub fn with_pace(game: PathBuf, display: &Display, size: (u32, u32), pace: Pace) -> Captain {
         let harbour = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = harbour.local_addr().unwrap();
         let crew = Arc::new(Crew::new(Instant::now()));
@@ -162,7 +166,7 @@ impl Captain {
         let commanding = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                bridge::command(&helms(game), &crew, size, &received, Pace::at(100), &stop);
+                bridge::command(&helms(game), &crew, size, &received, pace, &stop);
             })
         };
         Captain {

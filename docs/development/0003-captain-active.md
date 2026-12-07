@@ -31,7 +31,7 @@ Status values: `open`, `in progress`, `done`.
 | 6 | Pioneer game Pixel Pirates on drydock | done |
 | 7 | Several sailors: logging in and out, spreading the sprites | done |
 | 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
-| 9 | Measurements: latency, messages, load, visibility | open |
+| 9 | Measurements: latency, messages, load, visibility | in progress |
 
 ## 1. Tracer
 
@@ -379,7 +379,7 @@ sprites, starting from the Labyrinth.
 
 ## 9. Measurements
 
-Status: open
+Status: in progress
 
 Goal: numbers for what the design costs, recorded in this plan.
 
@@ -390,6 +390,100 @@ Goal: numbers for what the design costs, recorded in this plan.
 - The clock on a LAN, between two hosts (from part 3): round trips and the
   estimates they allow. There the true offset is not known; the round trip
   bounds the error.
+
+Measured on loopback (16 cores), release builds. The measurements are
+ignored tests, run with `--ignored --nocapture`:
+`crates/sailor/tests/load.rs` and `crates/captain/tests/measure.rs` (one at
+a time, `--test-threads=1`).
+
+**Latency** from a player's input to the display, a 16x16 sprite placed and
+removed again, 40 times each at any point of a tick, one sailor; with the
+sailor's display connection idle before, and with 100 other sprites
+(25 000 pixels a round) streaming on it:
+
+| Other sprites | Ticks/s | Shown: median | 90 % | max | Gone: median | 90 % | max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 30 | 26.9 ms | 36.1 | 38.5 | 35.7 ms | 47.2 | 57.1 |
+| 0 | 100 | 8.6 ms | 14.9 | 16.9 | 30.2 ms | 39.2 | 47.0 |
+| 100 | 30 | 25.6 ms | 32.1 | 47.2 | 22.0 ms | 29.2 | 44.9 |
+| 100 | 100 | 26.5 ms | 43.7 | 66.6 | 24.9 ms | 39.8 | 63.8 |
+
+- Into an idle connection a change takes the wait for the next tick (half
+  a tick on average) plus about 6 ms for helm, captain, sailor and display.
+- **Into a busy connection it waits behind what is queued.** A sailor
+  writes as fast as the connection takes it, so the operating system's
+  send and receive buffers stay full: the wake of a removed sprite, or a
+  new broadside, reaches the display only after them, 15 to 20 ms on
+  loopback here. On a slower link the same buffers take longer to drain:
+  at 1 GbE a few megabytes of buffer are tens of milliseconds. Smaller
+  socket buffers would shorten it; the standard library cannot set them.
+- A first run sent the removal right after the sprite showed, just after a
+  tick, and so measured a whole tick more for removing. That looked like
+  Nagle's algorithm holding back the short wake; `TCP_NODELAY` on the
+  display connections changed nothing measurable and was left out.
+
+**Messages** in Pixel Pirates with both ships firing whatever is loaded
+and turning, 10 s at 30 ticks a second, by reload time (3 s is the game's;
+shorter means more cannonballs), cannonballs at weight 0.25:
+
+| Reload | Sailors | Sprites | Game orders/s | Per sailor: batches/s | orders/s | kB/s | pixels a round |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 s | 1 | 14 | 34 | 3.3 | 37 | 21.2 | 847 |
+| 3 s | 4 | 14 | 34 | 3.3 | 26 | 21.0 | 594 |
+| 0.2 s | 1 | 112 | 221 | 10.4 | 231 | 24.9 | 5 095 |
+| 0.2 s | 4 | 112 | 221 | 10.2 | 102 | 22.4 | 2 465 |
+| 0.05 s | 1 | 348 | 679 | 16.3 | 696 | 33.9 | 15 539 |
+| 0.05 s | 4 | 348 | 679 | 16.3 | 274 | 25.8 | 7 060 |
+
+- The images, about 210 kB, go once to every sailor and make up 21 kB/s of
+  the 10 s; the orders themselves are 0 to 13 kB/s. The link between
+  captain and sailors is no concern.
+- With 16 sailors the numbers per sailor are those of 4: each cannonball
+  goes to a quarter of the crew either way.
+
+**Render load** on a sailor: a frame (stepping the orders, then
+publishing) with sprites moving at random over 1920x1080:
+
+| Sprites | Size | ms a frame | max | Step | Publish |
+| --- | --- | --- | --- | --- | --- |
+| 10 | 4x4 | 0.020 | 0.044 | 0.010 | 0.010 |
+| 100 | 4x4 | 0.264 | 0.484 | 0.124 | 0.140 |
+| 1 000 | 4x4 | 15.6 | 21.2 | 7.1 | 8.5 |
+| 3 000 | 4x4 | 144 | 172 | 66 | 78 |
+| 10 000 | 4x4 | 1 819 | 1 966 | | |
+| 100 | 24x24 | 1.30 | 1.65 | 0.78 | 0.52 |
+| 1 000 | 24x24 | 59.4 | 106 | 17.8 | 41.6 |
+
+- **The cost grows with the square of the sprites**, as part 4 feared: each
+  moved sprite scans all others for overlaps, each render does, and each
+  wake pixel is tested against every sprite. At 60 frames a second a
+  sailor has 16.7 ms: about 1 000 small moving sprites per sailor is the
+  limit now. Weights spread them; a spatial index is
+  [plan 0004](0004-spatial-index-planned.md).
+
+**Visibility in fog**, from the model of plan 0002 and the pixels a round
+above, at fog 10/s, for the throughput a sailor gets (6.5 Mpx/s on 1 GbE;
+less where the display is shared):
+
+| Case | 6.5 Mpx/s | 1 Mpx/s | 0.2 Mpx/s |
+| --- | --- | --- | --- |
+| Quiet, 1 sailor | 99.9 % | 99.6 % | 97.9 % |
+| Battle (0.05 s), 1 sailor | 98.8 % | 92.6 % | 69.5 % |
+| Battle (0.05 s), 4 sailors | 99.7 % | 98.3 % | 91.9 % |
+
+- One sailor sends every pixel once a round: `(1 - e^(-dT)) / (dT)`. Four
+  sailors drawing the ships send at their own times: `r / (r + d)` with r
+  copies a second. Both models matched drydock in plan 0002.
+- Cannonballs make the ships fade only where the throughput is small;
+  more sailors bring them back, as they share the cannonballs and all draw
+  the ships.
+- **What a sailor can send** (open since part 7): plan 0002 measured 160
+  Mpx/s for a sailor alone, so the network or the display limits it, not
+  the sailor. Counting all sailors as equal is right while their links
+  are alike.
+
+Still to measure: the clock on a LAN, which needs two hosts; waiting for
+them.
 
 ## Decided
 

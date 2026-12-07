@@ -194,6 +194,12 @@ impl Crew {
         self.lock().chart.len()
     }
 
+    /// The opaque pixels of the sprites sailor `id` draws: what it sends in
+    /// a round.
+    pub fn load(&self, id: SailorId) -> u64 {
+        self.lock().sailors.get(&id).map_or(0, |m| m.load)
+    }
+
     /// The sprites sailor `id` draws.
     pub fn drawn_by(&self, id: SailorId) -> Vec<u32> {
         self.lock()
@@ -403,6 +409,9 @@ mod tests {
             vec![place(1, 1), place(2, 1), place(3, 2), place(4, 2)],
             &[(1, 0.25), (2, 0.25), (3, 0.25), (4, 0.25)],
         );
+        assert_eq!(crew.load(sailors[0].id), 10);
+        assert_eq!(crew.load(sailors[3].id), 1);
+        assert_eq!(crew.load(99), 0);
         let drawn: Vec<Vec<u32>> = sailors.iter().map(|s| crew.drawn_by(s.id)).collect();
         assert_eq!(drawn, [vec![1], vec![2], vec![3], vec![4]]);
         // Half: two sailors, those with the small sprites.
