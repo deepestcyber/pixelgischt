@@ -15,7 +15,7 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use captain::bridge::Pace;
+use captain::bridge::{Call, Pace};
 use captain::crew::{Batch, Crew};
 use common::{Captain, Display, Sailor, game};
 use helm::game::{Budget, Game};
@@ -107,11 +107,11 @@ fn latency_from_input_to_display() {
                     let sent = Instant::now();
                     captain
                         .input
-                        .send(Input {
+                        .send(Call::Input(Input {
                             player: 1,
                             control: control.into(),
                             value: 1.0,
-                        })
+                        }))
                         .unwrap();
                     while display.canvas.get(13, 13).map(|p| p.to_u32()) != Some(colour) {
                         assert!(
@@ -154,7 +154,7 @@ fn traffic_in_a_battle() {
             text.replace("reload = 3,", &format!("reload = {reload},"))
         });
         for sailors in [1u64, 4, 16] {
-            let crew = Crew::new(Instant::now());
+            let crew = Crew::new(Instant::now(), Default::default());
             let (ids, joined): (Vec<_>, Vec<Receiver<Batch>>) = (0..sailors)
                 .map(|seed| {
                     let j = crew.join(seed);

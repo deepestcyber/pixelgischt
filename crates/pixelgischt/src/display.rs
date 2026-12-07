@@ -38,6 +38,40 @@ pub fn connect(display: &str) -> io::Result<TcpStream> {
     Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address")))
 }
 
+/// How long to wait for the display to take a connection in [`survey`].
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connects to the display, asks for its size and hangs up; gives up after
+/// [`CONNECT_TIMEOUT`] and [`SIZE_TIMEOUT`].
+pub fn survey(display: &str) -> Result<(u32, u32), SizeError> {
+    let mut last = None;
+    for addr in display.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(mut stream) => return query_size(&mut stream),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address"))
+        .into())
+}
+
+/// Checks a display's name: it goes into URLs and command lines.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let fits = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "display name {name:?}: lower-case letters, digits and -, 1 to 32 of them"
+        ))
+    }
+}
+
 /// Asks the display for its size over `stream`. The read timeout is set for
 /// the question and cleared again afterwards.
 pub fn query_size(stream: &mut TcpStream) -> Result<(u32, u32), SizeError> {
@@ -104,6 +138,38 @@ mod tests {
     fn closed_before_answer() {
         assert!(matches!(size(""), Err(SizeError::Closed)));
         assert!(matches!(size("hello\n"), Err(SizeError::Closed)));
+    }
+
+    #[test]
+    fn display_names() {
+        assert!(check_name("a").is_ok());
+        assert!(check_name("hall-2").is_ok());
+        assert!(check_name(&"a".repeat(32)).is_ok());
+        assert!(check_name("").is_err());
+        assert!(check_name(&"a".repeat(33)).is_err());
+        assert!(check_name("Wall").is_err());
+        assert!(check_name("a/b").is_err());
+        assert!(check_name("a b").is_err());
+        assert!(check_name("a,b").is_err());
+    }
+
+    #[test]
+    fn surveys_a_display() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line, "SIZE\n");
+            stream.write_all(b"SIZE 640 360\n").unwrap();
+        });
+        assert_eq!(survey(&addr).unwrap(), (640, 360));
+        // Nobody there.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = gone.local_addr().unwrap().to_string();
+        drop(gone);
+        assert!(matches!(survey(&addr), Err(SizeError::Io(_))));
     }
 
     #[test]

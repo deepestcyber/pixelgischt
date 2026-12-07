@@ -1,14 +1,15 @@
-//! The link to gangway (ADR 18): gangway logs in over TCP and passes on what
-//! the players do on their phones.
+//! The link to gangway (ADR 18): gangway logs in over TCP, learns the
+//! displays' names, and passes on what the players do on their phones.
 
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::Sender;
 use std::thread;
 
-use pixelgischt::game::Input;
 use pixelgischt::gangway::{Hail, Signal, VERSION};
 use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
+
+use crate::bridge::Call;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GangwayError {
@@ -20,9 +21,10 @@ pub enum GangwayError {
     Version(u32),
 }
 
-/// Takes gangway connections on `listener` and sends their input on
-/// `input`, one thread for each connection.
-pub fn listen(listener: TcpListener, input: Sender<Input>) {
+/// Takes gangway connections on `listener`, tells them the names of the
+/// `displays` and sends their calls on `input`, one thread for each
+/// connection.
+pub fn listen(listener: TcpListener, displays: Vec<String>, input: Sender<Call>) {
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -35,10 +37,10 @@ pub fn listen(listener: TcpListener, input: Sender<Input>) {
             .peer_addr()
             .map_or_else(|_| "?".to_string(), |a| a.to_string());
         println!("captain: gangway {peer} logs in");
-        let input = input.clone();
+        let (input, displays) = (input.clone(), displays.clone());
         let spawned = thread::Builder::new()
             .name(format!("gangway-{peer}"))
-            .spawn(move || match serve(stream, &input) {
+            .spawn(move || match serve(stream, displays, &input) {
                 Ok(()) => println!("captain: gangway {peer} done"),
                 Err(e) => eprintln!("captain: gangway {peer}: {e}"),
             });
@@ -49,12 +51,16 @@ pub fn listen(listener: TcpListener, input: Sender<Input>) {
 }
 
 /// Serves one gangway until it goes or the captain does.
-pub fn serve(stream: TcpStream, input: &Sender<Input>) -> Result<(), GangwayError> {
+pub fn serve(
+    stream: TcpStream,
+    displays: Vec<String>,
+    input: &Sender<Call>,
+) -> Result<(), GangwayError> {
     let mut out = stream.try_clone().map_err(ProtocolError::from)?;
     let mut from = BufReader::new(stream);
     match read_frame::<Hail>(&mut from)? {
         Some(Hail::Hello { version }) if version == VERSION => {
-            write_frame(&mut out, &Signal::Welcome)?;
+            write_frame(&mut out, &Signal::Welcome { displays })?;
         }
         Some(Hail::Hello { version }) => {
             let reason = format!("the captain speaks version {VERSION}");
@@ -65,14 +71,14 @@ pub fn serve(stream: TcpStream, input: &Sender<Input>) -> Result<(), GangwayErro
         None => return Ok(()),
     }
     while let Some(hail) = read_frame::<Hail>(&mut from)? {
-        match hail {
-            Hail::Input(event) => {
-                // The captain is going: nothing to play for.
-                if input.send(event).is_err() {
-                    return Ok(());
-                }
-            }
+        let call = match hail {
+            Hail::Input(event) => Call::Input(event),
+            Hail::Aboard { player, display } => Call::Aboard { player, display },
             Hail::Hello { .. } => return Err(GangwayError::NoHello),
+        };
+        // The captain is going: nothing to play for.
+        if input.send(call).is_err() {
+            return Ok(());
         }
     }
     Ok(())
@@ -81,14 +87,16 @@ pub fn serve(stream: TcpStream, input: &Sender<Input>) -> Result<(), GangwayErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pixelgischt::game::Input;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn start() -> (TcpStream, mpsc::Receiver<Input>) {
+    fn start() -> (TcpStream, mpsc::Receiver<Call>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (send, events) = mpsc::channel();
-        thread::spawn(move || listen(listener, send));
+        let displays = vec!["hall".to_string(), "foyer".to_string()];
+        thread::spawn(move || listen(listener, displays, send));
         (TcpStream::connect(addr).unwrap(), events)
     }
 
@@ -100,19 +108,34 @@ mod tests {
         }
     }
 
+    fn welcome() -> Option<Signal> {
+        Some(Signal::Welcome {
+            displays: vec!["hall".into(), "foyer".into()],
+        })
+    }
+
     #[test]
-    fn passes_input_on() {
+    fn tells_the_displays_and_passes_input_on() {
         let (mut gangway, events) = start();
         write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
-        assert_eq!(
-            read_frame::<Signal>(&mut gangway).unwrap(),
-            Some(Signal::Welcome)
-        );
+        assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), welcome());
+        let aboard = Hail::Aboard {
+            player: 1,
+            display: "foyer".into(),
+        };
+        write_frame(&mut gangway, &aboard).unwrap();
         write_frame(&mut gangway, &Hail::Input(turn(1))).unwrap();
         write_frame(&mut gangway, &Hail::Input(turn(2))).unwrap();
         let wait = Duration::from_secs(5);
-        assert_eq!(events.recv_timeout(wait).unwrap(), turn(1));
-        assert_eq!(events.recv_timeout(wait).unwrap(), turn(2));
+        assert_eq!(
+            events.recv_timeout(wait).unwrap(),
+            Call::Aboard {
+                player: 1,
+                display: "foyer".into()
+            }
+        );
+        assert_eq!(events.recv_timeout(wait).unwrap(), Call::Input(turn(1)));
+        assert_eq!(events.recv_timeout(wait).unwrap(), Call::Input(turn(2)));
     }
 
     #[test]
@@ -139,10 +162,7 @@ mod tests {
     fn a_second_hello_ends_the_connection() {
         let (mut gangway, _events) = start();
         write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
-        assert_eq!(
-            read_frame::<Signal>(&mut gangway).unwrap(),
-            Some(Signal::Welcome)
-        );
+        assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), welcome());
         write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
         assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), None);
     }

@@ -14,7 +14,7 @@ use rand::rngs::Xoshiro256PlusPlus;
 
 use pixelgischt::load;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{self, Orders, Pace, Station};
+use sailor::captain::{self, Leave, Orders, Pace, Station};
 use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
@@ -77,7 +77,8 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 }
 
 /// Logs in to the captain and draws what it orders. When the captain goes,
-/// takes its sprites off the display and logs in again.
+/// takes its sprites off the display and logs in again. When the crew
+/// moves, does the same at once, on the new display.
 fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
     let seed = config.seed.unwrap_or_else(rand::random);
     let mut crew: Option<Crew> = None;
@@ -98,12 +99,18 @@ fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
              {} connection(s), seed {seed}",
             crew.station.display, crew.station.size.0, crew.station.size.1, config.connections
         );
-        match crew.serve(&stream, clock) {
-            Ok(()) => println!("sailor: the captain closed the connection"),
-            Err(e) => eprintln!("sailor: {e:#}"),
-        }
+        let left = crew.serve(&stream, clock);
         crew.orders.abandon(&mut crew.battery);
         crew.battery.publish(&crew.fleet);
+        match left {
+            Ok(Leave::Closed) => println!("sailor: the captain closed the connection"),
+            // Logging in again brings the new display, at once.
+            Ok(Leave::Moved(station)) => {
+                println!("sailor: the crew moves to display {}", station.display);
+                continue;
+            }
+            Err(e) => eprintln!("sailor: {e:#}"),
+        }
         thread::sleep(MIN_BACKOFF);
     }
 }
@@ -143,7 +150,7 @@ impl Crew {
 
     /// One stay with the captain on `stream`: pings it and carries out its
     /// orders until it closes the connection or falls silent.
-    fn serve(&mut self, stream: &TcpStream, clock: Instant) -> anyhow::Result<()> {
+    fn serve(&mut self, stream: &TcpStream, clock: Instant) -> anyhow::Result<Leave> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut out = BufWriter::new(stream.try_clone().context("cloning the connection")?);
         let pinging = Arc::clone(&stop);

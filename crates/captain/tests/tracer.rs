@@ -3,7 +3,9 @@
 
 mod common;
 
+use captain::bridge::{Call, Pace};
 use common::{Captain, Display, Sailor, game};
+use sailor::captain::{Leave, Station};
 
 const SIZE: (u32, u32) = (64, 48);
 
@@ -27,4 +29,35 @@ fn the_tracer_crosses_the_display_through_a_sailor() {
     assert!(report.counts.pixels > 0);
     assert_eq!(report.counts.invalid, 0, "invalid lines");
     assert_eq!(report.counts.overlong, 0, "overlong lines");
+}
+
+#[test]
+fn the_crew_moves_to_another_display_and_the_game_starts_there() {
+    let hall = Display::new(SIZE);
+    let foyer = Display::new((48, 32));
+    let captain = Captain::with_displays(
+        game("tracer"),
+        &[("hall", &hall), ("foyer", &foyer)],
+        SIZE,
+        Pace::at(100),
+    );
+    let sailor = Sailor::new(captain.addr, 1);
+    hall.wait_until("the pattern in the hall", |d| d.lit() > 0);
+
+    captain.input.send(Call::Shift("foyer".into())).unwrap();
+    // The sailor is told to leave; one that logs in now draws in the foyer.
+    assert_eq!(
+        sailor.finish().unwrap(),
+        Leave::Moved(Station {
+            display: foyer.addr.clone(),
+            size: (48, 32)
+        })
+    );
+    let sailor = Sailor::new(captain.addr, 1);
+    foyer.wait_until("the pattern in the foyer", |d| d.lit() > 0);
+    let first = foyer.picture();
+    foyer.wait_until("a move in the foyer", |d| d.picture() != first);
+
+    captain.stop();
+    sailor.finish().unwrap();
 }

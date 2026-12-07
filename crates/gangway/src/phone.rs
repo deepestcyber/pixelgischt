@@ -11,6 +11,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use pixelgischt::game::Input;
+use pixelgischt::gangway::Hail;
 use serde::{Deserialize, Serialize};
 use str0m::channel::ChannelId;
 
@@ -111,12 +112,14 @@ pub enum PhoneError {
     Link(#[from] LinkError),
 }
 
-/// Serves a phone as player `player` until it goes, the captain is gone
-/// (`input` closed) or `stop` is set.
+/// Serves a phone opened at `display` as player `player` until it goes, the
+/// captain is gone (`hails` closed) or `stop` is set. Once greeted, the
+/// player comes aboard; then its presses follow.
 pub fn serve(
     mut link: Link,
     player: u32,
-    input: &Sender<Input>,
+    display: &str,
+    hails: &Sender<Hail>,
     stop: &AtomicBool,
 ) -> Result<(), PhoneError> {
     let mut ctl: Option<ChannelId> = None;
@@ -133,6 +136,7 @@ pub fn serve(
                     let Ok(FromPhone::Hello { version }) = serde_json::from_slice(&data) else {
                         continue;
                     };
+                    let aboard = version == VERSION && !welcomed;
                     let reply = if version == VERSION {
                         welcomed = true;
                         ToPhone::Welcome { player }
@@ -143,13 +147,22 @@ pub fn serve(
                     };
                     let text = serde_json::to_vec(&reply).expect("plain enums encode");
                     link.send(id, &text)?;
+                    if aboard {
+                        let aboard = Hail::Aboard {
+                            player,
+                            display: display.to_string(),
+                        };
+                        if hails.send(aboard).is_err() {
+                            return Ok(());
+                        }
+                    }
                 }
                 Happening::Data { id, data } if Some(id) == state && welcomed => {
                     let Ok(message) = serde_json::from_slice::<State>(&data) else {
                         continue;
                     };
                     for event in controls.take(message) {
-                        if input.send(event).is_err() {
+                        if hails.send(Hail::Input(event)).is_err() {
                             return Ok(());
                         }
                     }

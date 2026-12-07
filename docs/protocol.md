@@ -55,6 +55,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | --- | --- | --- |
 | `Welcome` | `display: String`, `width: u32`, `height: u32` | Answer to `Hello`: where the display is (`HOST:PORT`) and its size. Then the captain sends the images and sprites the sailor draws, ended by a `Tick`. |
 | `Refused` | `reason: String` | The captain does not take this sailor, such as for its version, and closes. |
+| `Moved` | `display: String`, `width: u32`, `height: u32` | The crew moves to another display, between games ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)): where it is (`HOST:PORT`) and its size. Comes alone, outside a batch, and is the last order on the connection. The sailor takes its sprites off the old display, closes the connection and logs in again at once; the `Welcome` names the new display. |
 
 ### Clock
 
@@ -142,15 +143,16 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | --- | --- | --- |
 | `Hello` | `version: u32` | First message. |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
+| `Aboard` | `player: u32`, `display: String` | A player's phone was greeted; it was opened at this display. |
 
 | Signal | Fields | Meaning |
 | --- | --- | --- |
-| `Welcome` | | Answer to a `Hello` the captain takes. |
+| `Welcome` | `displays: Vec<String>` | Answer to a `Hello` the captain takes, with the names of its displays, which gangway tells harbour. |
 | `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
 
-Anything but `Input` after `Hello`, or anything before it, ends the
-connection. gangway connects again a second later; input that comes while
-the captain is away is dropped, as it would be stale.
+A second `Hello`, or anything before the first, ends the connection.
+gangway connects again a second later; what comes while the captain is away
+is dropped, as it would be stale.
 
 ### Phone and gangway
 
@@ -160,7 +162,8 @@ opened by the page, with JSON messages
 
 - `ctl`, reliable and ordered. The page sends `{"hello":{"version":1}}` when
   it opens; gangway answers `{"welcome":{"player":N}}` or
-  `{"refused":{"reason":"..."}}`.
+  `{"refused":{"reason":"..."}}`. The first welcome brings the player aboard
+  (`Aboard` to the captain).
 - `input`, unreliable and unordered. Once welcomed, the page sends the state
   of its controls on every frame, at most every 16 ms:
   `{"seq":N,"buttons":{"turn":3}}`. `seq` counts up; gangway drops a message
@@ -168,18 +171,21 @@ opened by the page, with JSON messages
   since the page loaded; every step becomes an `Input` with value 1. At most
   16 controls, names of at most 32 bytes, 10 presses per button and message.
 
-harbour passes the offer and answer that set the channels up: the page
-posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets the answer back;
-gangway fetches offers from `/api/dock/DISPLAY` and posts answers to
-`/api/answer/DISPLAY/ID`, both with `Authorization: Bearer TOKEN`, the
-display's token.
+harbour serves one installation and passes the offer and answer that set
+the channels up: the page, opened at `/d/DISPLAY` from the display's QR
+code, posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets the answer back;
+gangway fetches offers from `/api/dock?display=A&display=B...`, naming the
+captain's displays, and posts answers to `/api/answer/ID`, both with
+`Authorization: Bearer TOKEN`, gangway's token. Until gangway has named the
+displays, harbour takes any proper name (lower-case letters, digits and
+`-`, at most 32); then only those named.
 
 | Request | Answers |
 | --- | --- |
-| `GET /d/DISPLAY` | the page |
-| `POST /api/offer/DISPLAY` | 200 with the answer; 504 when no gangway answered in 15 s; 503 when 32 offers already wait for the display; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}` |
-| `GET /api/dock/DISPLAY` | 200 with `{"id":...,"sdp":...}`; 204 when none came in 25 s, or when a newer request of the gangway took over; 403 without the token |
-| `POST /api/answer/DISPLAY/ID` | 200; 404 when the phone no longer waits; 403 without the token |
+| `GET /d/DISPLAY` | the page; 404 for a display not named |
+| `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display not named |
+| `GET /api/dock?display=NAME...` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, or when a newer request of gangway took over; 400 without displays, with a bad name or more than 64; 403 without the token |
+| `POST /api/answer/ID` | 200; 404 when the phone no longer waits; 403 without the token |
 
 Any request gets 503 while 256 others are being served. Behind a reverse
 proxy (`forwarded = true`), the address for the limit is the last entry of

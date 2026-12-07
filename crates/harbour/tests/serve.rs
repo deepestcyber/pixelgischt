@@ -1,11 +1,9 @@
-//! harbour over HTTP: a phone's offer reaches the gangway, the answer comes
-//! back, and everything else is turned away.
+//! harbour over HTTP: a phone's offer reaches gangway with its display, the
+//! answer comes back, and everything else is turned away.
 
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-
-use std::collections::BTreeMap;
 
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
 use serde_json::{Value, json};
@@ -14,23 +12,19 @@ use ureq::Agent;
 
 const TOKEN: &str = "0123456789abcdef";
 
-/// The other display's token.
-const OTHER: &str = "fedcba9876543210";
+/// Gangway's request for offers, naming the displays hall and foyer.
+const DOCK: &str = "/api/dock?display=hall&display=foyer";
 
 fn start(timing: Timing) -> String {
     start_with(timing, Limits::default(), false)
 }
 
-/// harbour with displays `test` and `wall`.
+/// harbour with gangway's token.
 fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> String {
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
-    let displays = BTreeMap::from([
-        ("test".to_string(), TOKEN.to_string()),
-        ("wall".to_string(), OTHER.to_string()),
-    ]);
     let harbour = Harbour::new(Settings {
-        displays,
+        token: TOKEN.to_string(),
         forwarded,
         timing,
         limits,
@@ -86,16 +80,23 @@ fn quick() -> Timing {
 }
 
 #[test]
-fn serves_the_page_for_its_display_only() {
+fn serves_the_page_for_the_displays_gangway_names() {
     let base = start(quick());
-    let (status, page) = get(&format!("{base}/d/test"), None);
+    // Before gangway has docked, any proper name.
+    let (status, page) = get(&format!("{base}/d/hall"), None);
     assert_eq!(status, 200);
     assert!(page.contains("RTCPeerConnection"));
-    assert_eq!(get(&format!("{base}/d/wall"), None).0, 200);
-    assert_eq!(get(&format!("{base}/d/other"), None).0, 404);
+    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/Cellar"), None).0, 404);
+    assert!(!get(&format!("{base}/"), None).1.contains("/d/"));
+    // Then only those gangway named.
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}/d/hall"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/foyer"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 404);
     let (status, index) = get(&format!("{base}/"), None);
     assert_eq!(status, 200);
-    assert!(index.contains("/d/test") && index.contains("/d/wall"));
+    assert!(index.contains("/d/hall") && index.contains("/d/foyer"));
     assert_eq!(get(&format!("{base}/nothing"), None).0, 404);
 }
 
@@ -106,24 +107,25 @@ fn passes_offer_and_answer() {
         let base = base.clone();
         thread::spawn(move || {
             post(
-                &format!("{base}/api/offer/test"),
+                &format!("{base}/api/offer/foyer"),
                 None,
                 r#"{"sdp":"offer"}"#,
             )
         })
     };
-    // The gangway polls until the offer is there.
+    // Gangway polls until the offer is there.
     let offer = loop {
-        let (status, body) = get(&format!("{base}/api/dock/test"), Some(TOKEN));
+        let (status, body) = get(&format!("{base}{DOCK}"), Some(TOKEN));
         if status == 200 {
             break json(&body);
         }
         assert_eq!(status, 204);
     };
     assert_eq!(offer["sdp"], "offer");
+    assert_eq!(offer["display"], "foyer");
     let id = offer["id"].as_str().expect("an id");
     let (status, _) = post(
-        &format!("{base}/api/answer/test/{id}"),
+        &format!("{base}/api/answer/{id}"),
         Some(TOKEN),
         r#"{"sdp":"answer"}"#,
     );
@@ -133,7 +135,7 @@ fn passes_offer_and_answer() {
     assert_eq!(json(&body), json!({ "sdp": "answer" }));
     // An answer counts once.
     let (status, _) = post(
-        &format!("{base}/api/answer/test/{id}"),
+        &format!("{base}/api/answer/{id}"),
         Some(TOKEN),
         r#"{"sdp":"again"}"#,
     );
@@ -141,26 +143,39 @@ fn passes_offer_and_answer() {
 }
 
 #[test]
-fn the_gangway_needs_its_token() {
+fn gangway_needs_its_token() {
     let base = start(quick());
-    assert_eq!(get(&format!("{base}/api/dock/test"), None).0, 403);
+    assert_eq!(get(&format!("{base}{DOCK}"), None).0, 403);
     assert_eq!(
-        // Another display's token is no good either.
-        get(&format!("{base}/api/dock/test"), Some(OTHER)).0,
+        get(&format!("{base}{DOCK}"), Some("fedcba9876543210")).0,
         403
     );
-    assert_eq!(get(&format!("{base}/api/dock/test"), Some("short")).0, 403);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some("short")).0, 403);
     assert_eq!(
-        post(&format!("{base}/api/answer/test/1"), None, r#"{"sdp":"x"}"#).0,
+        post(&format!("{base}/api/answer/1"), None, r#"{"sdp":"x"}"#).0,
         403
     );
-    assert_eq!(get(&format!("{base}/api/dock/other"), Some(TOKEN)).0, 404);
+    // Without a token, the displays named do not count.
+    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
+}
+
+#[test]
+fn gangway_names_proper_displays() {
+    let base = start(quick());
+    for query in ["", "?display=Hall", "?display=hall&x=1", "?display="] {
+        assert_eq!(
+            get(&format!("{base}/api/dock{query}"), Some(TOKEN)).0,
+            400,
+            "{query:?}"
+        );
+    }
+    assert_eq!(get(&format!("{base}/api/dock/hall"), Some(TOKEN)).0, 404);
 }
 
 #[test]
 fn the_dock_waits_and_comes_back_empty() {
     let base = start(quick());
-    assert_eq!(get(&format!("{base}/api/dock/test"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
 }
 
 #[test]
@@ -170,15 +185,15 @@ fn a_phone_gives_up_and_a_late_answer_is_refused() {
         dock: Duration::from_millis(300),
     });
     let (status, _) = post(
-        &format!("{base}/api/offer/test"),
+        &format!("{base}/api/offer/hall"),
         None,
         r#"{"sdp":"offer"}"#,
     );
     assert_eq!(status, 504);
     // The offer it left is gone as well.
-    assert_eq!(get(&format!("{base}/api/dock/test"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
     let (status, _) = post(
-        &format!("{base}/api/answer/test/0000000000000000"),
+        &format!("{base}/api/answer/0000000000000000"),
         Some(TOKEN),
         r#"{"sdp":"late"}"#,
     );
@@ -188,13 +203,19 @@ fn a_phone_gives_up_and_a_late_answer_is_refused() {
 #[test]
 fn bad_offers_are_turned_away() {
     let base = start(quick());
-    let url = format!("{base}/api/offer/test");
+    let url = format!("{base}/api/offer/hall");
     assert_eq!(post(&url, None, "not json").0, 400);
     assert_eq!(post(&url, None, r#"{"other":1}"#).0, 400);
     let large = format!(r#"{{"sdp":"{}"}}"#, "x".repeat(MAX_BODY));
     assert_eq!(post(&url, None, &large).0, 413);
     assert_eq!(
-        post(&format!("{base}/api/offer/other"), None, r#"{"sdp":"x"}"#).0,
+        post(&format!("{base}/api/offer/Hall"), None, r#"{"sdp":"x"}"#).0,
+        404
+    );
+    // Once gangway has named its displays, others are turned away.
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    assert_eq!(
+        post(&format!("{base}/api/offer/cellar"), None, r#"{"sdp":"x"}"#).0,
         404
     );
 }
@@ -218,22 +239,22 @@ fn too_many_waiting_phones_are_turned_away() {
     let phones: Vec<_> = (0..pending)
         .map(|_| {
             let base = base.clone();
-            thread::spawn(move || post(&format!("{base}/api/offer/test"), None, r#"{"sdp":"x"}"#))
+            thread::spawn(move || post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#))
         })
         .collect();
     // Time for all of them to queue; one more is refused at once.
     thread::sleep(Duration::from_secs(1));
     assert_eq!(
-        post(&format!("{base}/api/offer/test"), None, r#"{"sdp":"x"}"#).0,
+        post(&format!("{base}/api/offer/foyer"), None, r#"{"sdp":"x"}"#).0,
         503
     );
-    // The gangway answers them all.
+    // Gangway answers them all.
     for _ in 0..pending {
-        let (status, body) = get(&format!("{base}/api/dock/test"), Some(TOKEN));
+        let (status, body) = get(&format!("{base}{DOCK}"), Some(TOKEN));
         assert_eq!(status, 200);
         let id = json(&body)["id"].as_str().expect("an id").to_string();
         let answered = post(
-            &format!("{base}/api/answer/test/{id}"),
+            &format!("{base}/api/answer/{id}"),
             Some(TOKEN),
             r#"{"sdp":"y"}"#,
         );
@@ -255,14 +276,14 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
     let old = {
         let base = base.clone();
         thread::spawn(move || {
-            let reply = get(&format!("{base}/api/dock/test"), Some(TOKEN));
+            let reply = get(&format!("{base}{DOCK}"), Some(TOKEN));
             (reply, started.elapsed())
         })
     };
     thread::sleep(Duration::from_millis(300));
     let new = {
         let base = base.clone();
-        thread::spawn(move || get(&format!("{base}/api/dock/test"), Some(TOKEN)))
+        thread::spawn(move || get(&format!("{base}{DOCK}"), Some(TOKEN)))
     };
     // The old request gives up as soon as the new one comes, long before
     // its time is up, so it cannot take the next offer.
@@ -276,7 +297,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
         let base = base.clone();
         thread::spawn(move || {
             post(
-                &format!("{base}/api/offer/test"),
+                &format!("{base}/api/offer/hall"),
                 None,
                 r#"{"sdp":"offer"}"#,
             )
@@ -286,7 +307,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
     assert_eq!(status, 200);
     let id = json(&body)["id"].as_str().expect("an id").to_string();
     post(
-        &format!("{base}/api/answer/test/{id}"),
+        &format!("{base}/api/answer/{id}"),
         Some(TOKEN),
         r#"{"sdp":"answer"}"#,
     );
@@ -296,51 +317,12 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
 /// Posts an offer as coming from `address` through a proxy.
 fn offer_from(base: &str, address: &str) -> u16 {
     let mut response = agent()
-        .post(&format!("{base}/api/offer/test"))
+        .post(&format!("{base}/api/offer/hall"))
         .header("X-Forwarded-For", &format!("203.0.113.9, {address}"))
         .send(r#"{"sdp":"x"}"#)
         .expect("harbour answers");
     let _ = response.body_mut().read_to_string();
     response.status().as_u16()
-}
-
-#[test]
-fn displays_have_their_own_queues() {
-    let base = start(quick());
-    let phone = {
-        let base = base.clone();
-        thread::spawn(move || {
-            post(
-                &format!("{base}/api/offer/wall"),
-                None,
-                r#"{"sdp":"for wall"}"#,
-            )
-        })
-    };
-    // test's gangway sees nothing; wall's gets the offer.
-    assert_eq!(get(&format!("{base}/api/dock/test"), Some(TOKEN)).0, 204);
-    let offer = loop {
-        let (status, body) = get(&format!("{base}/api/dock/wall"), Some(OTHER));
-        if status == 200 {
-            break json(&body);
-        }
-    };
-    assert_eq!(offer["sdp"], "for wall");
-    let id = offer["id"].as_str().expect("an id");
-    // Only wall's gangway answers for wall.
-    let url = format!("{base}/api/answer/wall/{id}");
-    assert_eq!(post(&url, Some(TOKEN), r#"{"sdp":"a"}"#).0, 403);
-    assert_eq!(
-        post(
-            &format!("{base}/api/answer/test/{id}"),
-            Some(TOKEN),
-            r#"{"sdp":"a"}"#
-        )
-        .0,
-        404
-    );
-    assert_eq!(post(&url, Some(OTHER), r#"{"sdp":"a"}"#).0, 200);
-    assert_eq!(phone.join().unwrap().0, 200);
 }
 
 #[test]
@@ -354,7 +336,7 @@ fn too_many_offers_from_one_address_are_turned_away() {
         dock: Duration::from_millis(100),
     };
     let base = start_with(timing, limits, false);
-    let url = format!("{base}/api/offer/test");
+    let url = format!("{base}/api/offer/hall");
     assert_eq!(post(&url, None, r#"{"sdp":"x"}"#).0, 504);
     assert_eq!(post(&url, None, r#"{"sdp":"x"}"#).0, 504);
     assert_eq!(post(&url, None, r#"{"sdp":"x"}"#).0, 429);
@@ -377,7 +359,7 @@ fn behind_a_proxy_the_forwarded_address_counts() {
     assert_eq!(offer_from(&base, "198.51.100.2"), 504);
     // Without the header there is no address to count.
     assert_eq!(
-        post(&format!("{base}/api/offer/test"), None, r#"{"sdp":"x"}"#).0,
+        post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#).0,
         400
     );
 }
@@ -405,24 +387,24 @@ fn too_many_requests_at_once_are_turned_away() {
         ..Limits::default()
     };
     let timing = Timing {
-        answer: Duration::from_secs(5),
+        answer: Duration::from_secs(2),
         dock: Duration::from_secs(2),
     };
     let base = start_with(timing, limits, false);
-    // Two gangways' requests wait; the newer ends the older one, so wait on
-    // two displays.
-    let waiting: Vec<_> = [("test", TOKEN), ("wall", OTHER)]
-        .into_iter()
-        .map(|(display, token)| {
+    // Two phones wait for their answers.
+    let waiting: Vec<_> = (0..2)
+        .map(|_| {
             let base = base.clone();
-            thread::spawn(move || get(&format!("{base}/api/dock/{display}"), Some(token)))
+            thread::spawn(move || post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#))
         })
         .collect();
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(get(&format!("{base}/d/test"), None).0, 503);
+    assert_eq!(get(&format!("{base}/d/hall"), None).0, 503);
+    // Gangway is turned away too; the phones give up in time.
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 503);
     for request in waiting {
-        assert_eq!(request.join().unwrap().0, 204);
+        assert_eq!(request.join().unwrap().0, 504);
     }
     // Once they are done, harbour takes requests again.
-    assert_eq!(get(&format!("{base}/d/test"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/hall"), None).0, 200);
 }

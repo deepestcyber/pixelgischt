@@ -77,13 +77,13 @@ pub struct Orders {
 
 impl Orders {
     /// Takes one order of a batch in. Changes reach the battery with the next
-    /// [`step`](Orders::step), but for removals. `Pong` and `Tick` are the
-    /// caller's and change nothing here.
+    /// [`step`](Orders::step), but for removals. `Pong`, `Tick` and `Moved`
+    /// are the caller's and change nothing here.
     pub fn carry_out(&mut self, order: Order, battery: &mut Battery) -> Result<(), CaptainError> {
         match order {
             Order::Welcome { .. } => return Err(CaptainError::WelcomeAgain),
             Order::Refused { reason } => return Err(CaptainError::Refused(reason)),
-            Order::Pong { .. } | Order::Tick { .. } => {}
+            Order::Pong { .. } | Order::Tick { .. } | Order::Moved { .. } => {}
             Order::Clear => self.abandon(battery),
             Order::Image {
                 id,

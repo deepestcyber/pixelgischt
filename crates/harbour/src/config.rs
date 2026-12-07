@@ -1,25 +1,23 @@
-//! Configuration: options on the command line, displays and their tokens in
-//! a TOML file, so tokens stay out of process lists:
+//! Configuration: options on the command line, gangway's token in a TOML
+//! file, so it stays out of process lists:
 //!
 //! ```toml
 //! # Behind a reverse proxy that appends the client to X-Forwarded-For.
 //! forwarded = true
-//!
-//! [displays.wall]
-//! token_file = "/run/credentials/harbour.service/wall"
-//!
-//! [displays.test]
-//! token = "at least sixteen characters"
+//! # Or: token = "at least sixteen characters"
+//! token_file = "/run/credentials/harbour.service/token"
 //! ```
+//!
+//! The displays are not configured here: gangway names them, as its captain
+//! does.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use serde::Deserialize;
 
 /// Serves the web app for phones and brings them together with the
-/// displays' gangways.
+/// installation's gangway.
 #[derive(Debug, PartialEq, Parser)]
 #[command(version)]
 pub struct Config {
@@ -28,7 +26,7 @@ pub struct Config {
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:8787")]
     pub listen: String,
 
-    /// The file with the displays and their tokens.
+    /// The file with gangway's token.
     #[arg(long, value_name = "FILE")]
     pub config: PathBuf,
 }
@@ -42,17 +40,15 @@ pub enum ConfigError {
     Read(PathBuf, std::io::Error),
     #[error("{0}: {1}")]
     Parse(PathBuf, toml::de::Error),
-    #[error("display {0:?}: {1}")]
-    Display(String, String),
-    #[error("no displays")]
-    NoDisplays,
+    #[error("{0}")]
+    Token(String),
 }
 
 /// What the file says, checked.
 #[derive(Debug, PartialEq)]
-pub struct Displays {
-    /// Tokens by display.
-    pub tokens: BTreeMap<String, String>,
+pub struct Installation {
+    /// The token gangway logs in with.
+    pub token: String,
     pub forwarded: bool,
 }
 
@@ -61,65 +57,35 @@ pub struct Displays {
 struct File {
     #[serde(default)]
     forwarded: bool,
-    #[serde(default)]
-    displays: BTreeMap<String, Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
     token: Option<String>,
     token_file: Option<PathBuf>,
 }
 
-/// Reads and checks the file at `path`; token files are read as well.
-pub fn load(path: &Path) -> Result<Displays, ConfigError> {
+/// Reads and checks the file at `path`; the token file is read as well.
+pub fn load(path: &Path) -> Result<Installation, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Read(path.into(), e))?;
     parse(&text, path)
 }
 
 /// Checks a file's text; `path` names it in errors.
-pub fn parse(text: &str, path: &Path) -> Result<Displays, ConfigError> {
+pub fn parse(text: &str, path: &Path) -> Result<Installation, ConfigError> {
     let file: File = toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))?;
-    if file.displays.is_empty() {
-        return Err(ConfigError::NoDisplays);
-    }
-    let mut tokens = BTreeMap::new();
-    for (name, entry) in file.displays {
-        let fail = |why: String| ConfigError::Display(name.clone(), why);
-        display_name(&name).map_err(fail)?;
-        let token = match (entry.token, entry.token_file) {
-            (Some(token), None) => token,
-            (None, Some(file)) => std::fs::read_to_string(&file)
-                .map_err(|e| fail(format!("reading {}: {e}", file.display())))?
-                .trim()
-                .to_string(),
-            _ => return Err(fail("give either token or token_file".into())),
-        };
-        check_token(&token).map_err(fail)?;
-        tokens.insert(name, token);
-    }
-    Ok(Displays {
-        tokens,
+    let token = match (file.token, file.token_file) {
+        (Some(token), None) => token,
+        (None, Some(file)) => std::fs::read_to_string(&file)
+            .map_err(|e| ConfigError::Token(format!("reading {}: {e}", file.display())))?
+            .trim()
+            .to_string(),
+        _ => return Err(ConfigError::Token("give either token or token_file".into())),
+    };
+    check_token(&token).map_err(ConfigError::Token)?;
+    Ok(Installation {
+        token,
         forwarded: file.forwarded,
     })
 }
 
-/// Checks a display's name: it goes into URLs.
-pub fn display_name(name: &str) -> Result<(), String> {
-    let fits = !name.is_empty()
-        && name.len() <= 32
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if fits {
-        Ok(())
-    } else {
-        Err("names are lower-case letters, digits and -, 1 to 32 of them".into())
-    }
-}
-
-/// Checks a gangway's token.
+/// Checks gangway's token.
 pub fn check_token(token: &str) -> Result<(), String> {
     if token.len() < MIN_TOKEN {
         Err(format!("the token is shorter than {MIN_TOKEN}"))
@@ -141,7 +107,7 @@ mod tests {
         Config::try_parse_from(std::iter::once("harbour").chain(args.iter().copied()))
     }
 
-    fn file(text: &str) -> Result<Displays, ConfigError> {
+    fn file(text: &str) -> Result<Installation, ConfigError> {
         parse(text, Path::new("harbour.toml"))
     }
 
@@ -169,54 +135,50 @@ mod tests {
     }
 
     #[test]
-    fn displays_with_tokens() {
+    fn tokens_inline_or_from_a_file() {
         let dir = std::env::temp_dir().join(format!("harbour-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let token_file = dir.join("wall");
+        let token_file = dir.join("token");
         std::fs::write(&token_file, "fedcba9876543210\n").unwrap();
         let text = format!(
-            "forwarded = true\n[displays.wall]\ntoken_file = {:?}\n[displays.test]\ntoken = \"{TOKEN}\"\n",
+            "forwarded = true\ntoken_file = {:?}\n",
             token_file.display().to_string()
         );
-        let displays = file(&text).unwrap();
+        let installation = file(&text).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(displays.forwarded);
-        assert_eq!(displays.tokens["wall"], "fedcba9876543210");
-        assert_eq!(displays.tokens["test"], TOKEN);
-        assert!(
-            !file(&format!("[displays.a]\ntoken = \"{TOKEN}\""))
-                .unwrap()
-                .forwarded
+        assert_eq!(
+            installation,
+            Installation {
+                token: "fedcba9876543210".into(),
+                forwarded: true
+            }
+        );
+        assert_eq!(
+            file(&format!("token = \"{TOKEN}\"")).unwrap(),
+            Installation {
+                token: TOKEN.into(),
+                forwarded: false
+            }
         );
     }
 
     #[test]
     fn bad_files() {
-        assert!(matches!(file(""), Err(ConfigError::NoDisplays)));
         assert!(matches!(file("nonsense"), Err(ConfigError::Parse(..))));
         assert!(matches!(
-            file(&format!("other = 1\n[displays.a]\ntoken = \"{TOKEN}\"")),
+            file(&format!("token = \"{TOKEN}\"\nother = 1")),
             Err(ConfigError::Parse(..))
         ));
-        let display = |text: &str| matches!(file(text), Err(ConfigError::Display(..)));
-        assert!(display(&format!("[displays.Wall]\ntoken = \"{TOKEN}\"")));
-        assert!(display("[displays.a]\ntoken = \"short\""));
-        assert!(display("[displays.a]"));
-        assert!(display(&format!(
-            "[displays.a]\ntoken = \"{TOKEN}\"\ntoken_file = \"/x\""
-        )));
-        assert!(display("[displays.a]\ntoken_file = \"/does/not/exist\""));
-    }
-
-    #[test]
-    fn display_names() {
-        assert!(display_name("a").is_ok());
-        assert!(display_name(&"a".repeat(32)).is_ok());
-        assert!(display_name("").is_err());
-        assert!(display_name(&"a".repeat(33)).is_err());
-        assert!(display_name("Wall").is_err());
-        assert!(display_name("a/b").is_err());
-        assert!(display_name("a b").is_err());
+        // Displays are no longer configured here.
+        assert!(matches!(
+            file(&format!("[displays.a]\ntoken = \"{TOKEN}\"")),
+            Err(ConfigError::Parse(..))
+        ));
+        let token = |text: &str| matches!(file(text), Err(ConfigError::Token(..)));
+        assert!(token(""));
+        assert!(token("token = \"short\""));
+        assert!(token(&format!("token = \"{TOKEN}\"\ntoken_file = \"/x\"")));
+        assert!(token("token_file = \"/does/not/exist\""));
     }
 
     #[test]

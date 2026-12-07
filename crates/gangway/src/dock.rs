@@ -1,14 +1,15 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
-//! (ADR 18). Only outgoing HTTP(S); harbour never calls gangway.
+//! (ADR 18). Only outgoing HTTP(S); harbour never calls gangway. Each
+//! request for offers names the captain's displays, so harbour knows them.
 
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use pixelgischt::game::Input;
+use pixelgischt::gangway::Hail;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
@@ -21,6 +22,9 @@ const TIMEOUT: Duration = Duration::from_secs(40);
 /// Waits after a failed request.
 const RETRY: Duration = Duration::from_secs(2);
 
+/// Waits while the captain has not named its displays.
+const UNNAMED: Duration = Duration::from_millis(200);
+
 #[derive(Debug, thiserror::Error)]
 pub enum DockError {
     #[error("harbour: {0}")]
@@ -31,11 +35,13 @@ pub enum DockError {
     Json(#[from] serde_json::Error),
 }
 
-/// A phone's offer, as harbour hands it out.
+/// A phone's offer, as harbour hands it out, with the display it was
+/// opened at.
 #[derive(Debug, Deserialize)]
 pub struct Offer {
     pub id: String,
     pub sdp: String,
+    pub display: String,
 }
 
 #[derive(Serialize)]
@@ -43,17 +49,16 @@ struct Answer<'a> {
     sdp: &'a str,
 }
 
-/// Harbour, as one display's gangway talks to it.
+/// Harbour, as gangway talks to it.
 pub struct Dock {
     agent: Agent,
     base: String,
-    display: String,
     token: String,
 }
 
 impl Dock {
     /// `base` is harbour's URL, such as `https://harbour.example.org`.
-    pub fn new(base: &str, display: &str, token: &str) -> Dock {
+    pub fn new(base: &str, token: &str) -> Dock {
         Dock {
             agent: Agent::config_builder()
                 .http_status_as_error(false)
@@ -61,7 +66,6 @@ impl Dock {
                 .build()
                 .into(),
             base: base.trim_end_matches('/').to_string(),
-            display: display.to_string(),
             token: token.to_string(),
         }
     }
@@ -70,12 +74,15 @@ impl Dock {
         format!("Bearer {}", self.token)
     }
 
-    /// Waits for the next offer; `None` when none came in harbour's time.
-    pub fn next(&self) -> Result<Option<Offer>, DockError> {
-        let url = format!("{}/api/dock/{}", self.base, self.display);
-        let mut response = self
-            .agent
-            .get(&url)
+    /// Waits for the next offer for one of `displays`; `None` when none
+    /// came in harbour's time.
+    pub fn next(&self, displays: &[String]) -> Result<Option<Offer>, DockError> {
+        let url = format!("{}/api/dock", self.base);
+        let mut request = self.agent.get(&url);
+        for display in displays {
+            request = request.query("display", display);
+        }
+        let mut response = request
             .header("Authorization", &self.authorization())
             .call()?;
         match response.status().as_u16() {
@@ -89,7 +96,7 @@ impl Dock {
 
     /// Posts the answer to offer `id`; false when its phone no longer waits.
     pub fn answer(&self, id: &str, sdp: &str) -> Result<bool, DockError> {
-        let url = format!("{}/api/answer/{}/{id}", self.base, self.display);
+        let url = format!("{}/api/answer/{id}", self.base);
         let body = serde_json::to_string(&Answer { sdp })?;
         let response = self
             .agent
@@ -105,12 +112,24 @@ impl Dock {
     }
 }
 
-/// Fetches offers until `stop` is set, and serves each phone in a thread of
-/// its own, on a socket at `ip`. Players are numbered as they come, from 1.
-pub fn run(dock: &Dock, ip: IpAddr, input: &Sender<Input>, stop: &Arc<AtomicBool>) {
+/// Fetches offers for the `displays` the captain named until `stop` is
+/// set, and serves each phone in a thread of its own, on a socket at `ip`.
+/// Players are numbered as they come, from 1.
+pub fn run(
+    dock: &Dock,
+    ip: IpAddr,
+    displays: &Mutex<Vec<String>>,
+    hails: &Sender<Hail>,
+    stop: &Arc<AtomicBool>,
+) {
     let players = AtomicU32::new(1);
     while !stop.load(Ordering::Relaxed) {
-        let offer = match dock.next() {
+        let names = displays.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if names.is_empty() {
+            thread::sleep(UNNAMED);
+            continue;
+        }
+        let offer = match dock.next(&names) {
             Ok(Some(offer)) => offer,
             Ok(None) => continue,
             Err(e) => {
@@ -138,14 +157,20 @@ pub fn run(dock: &Dock, ip: IpAddr, input: &Sender<Input>, stop: &Arc<AtomicBool
             }
         }
         let player = players.fetch_add(1, Ordering::Relaxed);
-        println!("gangway: player {player} at {}", link.local());
-        let (input, stop) = (input.clone(), Arc::clone(stop));
+        let display = offer.display;
+        println!(
+            "gangway: player {player} at display {display}, served at {}",
+            link.local()
+        );
+        let (hails, stop) = (hails.clone(), Arc::clone(stop));
         let spawned = thread::Builder::new()
             .name(format!("player-{player}"))
-            .spawn(move || match phone::serve(link, player, &input, &stop) {
-                Ok(()) => println!("gangway: player {player} gone"),
-                Err(e) => eprintln!("gangway: player {player}: {e}"),
-            });
+            .spawn(
+                move || match phone::serve(link, player, &display, &hails, &stop) {
+                    Ok(()) => println!("gangway: player {player} gone"),
+                    Err(e) => eprintln!("gangway: player {player}: {e}"),
+                },
+            );
         if let Err(e) = spawned {
             eprintln!("gangway: starting a player thread: {e}");
         }

@@ -59,6 +59,15 @@ pub struct Station {
     pub size: (u32, u32),
 }
 
+/// Why the sailor stopped obeying, short of an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// The captain closed the connection.
+    Closed,
+    /// The crew moves to another display: leave this one, log in again.
+    Moved(Station),
+}
+
 /// Logs in: says hello with `seed` and reads the captain's answer.
 pub fn login(
     input: &mut impl Read,
@@ -140,8 +149,8 @@ pub struct Pace {
 /// An order as it came in, and when, on the sailor's clock.
 type Incoming = Result<Option<(Order, u64)>, ProtocolError>;
 
-/// Carries out the captain's orders until it closes the connection, falls
-/// silent or sends something wrong.
+/// Carries out the captain's orders until it closes the connection, moves
+/// the crew to another display, falls silent or sends something wrong.
 ///
 /// A thread reads the orders from `input`; batches are held back until
 /// their `Tick` and until the clock knows the captain's time, then carried
@@ -160,7 +169,7 @@ pub fn obey(
     fleet: &Fleet,
     clock: &mut Clock,
     pace: Pace,
-) -> Result<(), CaptainError> {
+) -> Result<Leave, CaptainError> {
     let (send, incoming) = mpsc::channel::<Incoming>();
     let own = clock.start();
     thread::scope(|scope| {
@@ -188,7 +197,7 @@ fn helm(
     fleet: &Fleet,
     clock: &mut Clock,
     pace: Pace,
-) -> Result<(), CaptainError> {
+) -> Result<Leave, CaptainError> {
     let mut heard = Instant::now();
     // Complete batches not carried out yet, and the one coming in.
     let mut batches: VecDeque<Vec<Order>> = VecDeque::new();
@@ -207,13 +216,28 @@ fn helm(
                 report(clock);
             }
             Ok(Ok(Some((Order::Tick { .. }, _)))) => batches.push_back(mem::take(&mut batch)),
+            // Between games: what is left of the game is the caller's to
+            // take off.
+            Ok(Ok(Some((
+                Order::Moved {
+                    display,
+                    width,
+                    height,
+                },
+                _,
+            )))) => {
+                return Ok(Leave::Moved(Station {
+                    display,
+                    size: (width, height),
+                }));
+            }
             Ok(Ok(Some((order, _)))) => batch.push(order),
-            Ok(Ok(None)) => return Ok(()),
+            Ok(Ok(None)) => return Ok(Leave::Closed),
             Ok(Err(e)) => return Err(e.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // The reader says why it stops before it does; this is not
             // reached, but would mean the same.
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Leave::Closed),
         }
         if heard.elapsed() > pace.silence {
             return Err(CaptainError::Silent(heard.elapsed()));
@@ -407,7 +431,7 @@ mod tests {
         battery: &mut Battery,
         clock: &mut Clock,
         pace: Pace,
-    ) -> Result<(), CaptainError> {
+    ) -> Result<Leave, CaptainError> {
         let fleet = Fleet::new(battery.broadsides());
         obey(
             input,
@@ -560,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn a_move_ends_obeying_with_the_new_display() {
+        let mut battery = battery();
+        let mut clock = Clock::new(Instant::now());
+        let moved = Order::Moved {
+            display: "foyer:1234".into(),
+            width: 32,
+            height: 16,
+        };
+        // Comes alone, not in a batch, and is not held back for the clock;
+        // what follows is not read.
+        let wire = frames(&[moved, Order::Remove { sprite: 3 }, tick()]);
+        assert_eq!(
+            obey_on(&mut &wire[..], &mut battery, &mut clock, PACE).unwrap(),
+            Leave::Moved(Station {
+                display: "foyer:1234".into(),
+                size: (32, 16)
+            })
+        );
+    }
+
+    #[test]
     fn wrong_orders_end_obeying() {
         let mut battery = battery();
         let mut clock = Clock::new(Instant::now());
@@ -598,7 +643,7 @@ mod tests {
         let wire = frames(&[pong(0), tick(), pong(0), tick(), pong(0)]);
         assert!(matches!(
             obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
-            Ok(())
+            Ok(Leave::Closed)
         ));
         // Orders keep coming, but no pong.
         let wire = frames(&[tick(), tick(), tick()]);

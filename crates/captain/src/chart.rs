@@ -103,7 +103,8 @@ impl Chart {
             Order::Welcome { .. }
             | Order::Refused { .. }
             | Order::Pong { .. }
-            | Order::Tick { .. } => {}
+            | Order::Tick { .. }
+            | Order::Moved { .. } => {}
         }
     }
 

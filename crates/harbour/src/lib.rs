@@ -1,15 +1,18 @@
 //! harbour: the server on the internet that serves the web app and brings
 //! phones and gangways together (ADR 18). Game traffic never passes it.
 //!
-//! A phone posts its WebRTC offer and waits for the answer; the display's
-//! gangway fetches the offer with its token and posts the answer back. HTTPS
-//! is done by a reverse proxy in front.
+//! harbour serves one installation: one captain with its crew and gangway,
+//! which plays on one of several displays at a time. Each display has a QR
+//! code to `/d/NAME`. A phone posts its WebRTC offer for its display and
+//! waits for the answer; gangway fetches the offer with its token, naming
+//! the captain's displays, and posts the answer back. HTTPS is done by a
+//! reverse proxy in front.
 //!
 //! See `docs/development/0005-gangway-active.md`.
 
 pub mod config;
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pixelgischt::display::check_name;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -32,6 +36,9 @@ pub const OFFER_WINDOW: Duration = Duration::from_secs(60);
 /// Addresses remembered for counting their offers, at most; past that, the
 /// ones without an offer in the window are forgotten.
 const MAX_ADDRESSES: usize = 10_000;
+
+/// Displays gangway may name, at most.
+pub const MAX_DISPLAYS: usize = 64;
 
 /// How long the parties wait for each other.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +61,7 @@ impl Default for Timing {
 /// What harbour takes, at most.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Offers waiting for one display's gangway.
+    /// Offers waiting for gangway.
     pub pending: usize,
     /// Offers from one address in [`OFFER_WINDOW`].
     pub offers: usize,
@@ -75,8 +82,8 @@ impl Default for Limits {
 /// What harbour serves.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// The displays by name, each with the token its gangway logs in with.
-    pub displays: BTreeMap<String, String>,
+    /// The token gangway logs in with.
+    pub token: String,
     /// Whether requests come through a reverse proxy, which appends the
     /// client's address to `X-Forwarded-For`; the last entry then counts.
     pub forwarded: bool,
@@ -90,16 +97,18 @@ pub struct Sdp {
     pub sdp: String,
 }
 
-/// An offer handed to the gangway.
+/// An offer handed to gangway, with the display the phone was opened at.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Offer {
     pub id: String,
     pub sdp: String,
+    pub display: String,
 }
 
-/// One display's offers and answers.
 #[derive(Default)]
-struct Quay {
+struct State {
+    /// The displays, as gangway named them last; none before it docked.
+    displays: BTreeSet<String>,
     /// Offers the gangway has not fetched yet, oldest first.
     pending: VecDeque<Offer>,
     /// Offers whose phone still waits for the answer.
@@ -110,18 +119,15 @@ struct Quay {
     /// one: an older one may be left over from a gangway that went away,
     /// and would take an offer into a closed connection.
     docks: u64,
-}
-
-#[derive(Default)]
-struct State {
-    quays: HashMap<String, Quay>,
     /// When each address made its recent offers.
     offers: HashMap<IpAddr, VecDeque<Instant>>,
 }
 
 impl State {
-    fn quay(&mut self, display: &str) -> &mut Quay {
-        self.quays.entry(display.to_string()).or_default()
+    /// Whether phones may come for display `name`: a proper name, and one
+    /// gangway named, once it has.
+    fn open(&self, name: &str) -> bool {
+        check_name(name).is_ok() && (self.displays.is_empty() || self.displays.contains(name))
     }
 
     /// Counts an offer from `from`; false when it has made too many lately.
@@ -262,35 +268,57 @@ fn header(name: &str, value: &str) -> Header {
 }
 
 fn route(harbour: &Harbour, request: &mut Request) -> Reply {
-    let path = request.url().split('?').next().unwrap_or("").to_string();
+    let url = request.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let parts: Vec<&str> = path.split('/').skip(1).collect();
-    let known = |name: &str| harbour.settings.displays.contains_key(name);
+    let open = |name: &str| harbour.lock().open(name);
     match (request.method(), parts.as_slice()) {
         (Method::Get, [""]) => index(harbour),
-        (Method::Get, ["d", name]) if known(name) => Reply::html(PAGE.to_string()),
-        (Method::Post, ["api", "offer", name]) if known(name) => offer(harbour, request, name),
-        (Method::Get, ["api", "dock", name]) if known(name) => {
-            if !authorised(harbour, request, name) {
+        (Method::Get, ["d", name]) if open(name) => Reply::html(PAGE.to_string()),
+        (Method::Post, ["api", "offer", name]) if open(name) => offer(harbour, request, name),
+        (Method::Get, ["api", "dock"]) => {
+            if !authorised(harbour, request) {
                 return Reply::error(403, "token");
             }
-            dock(harbour, name)
+            match displays(query) {
+                Ok(names) => dock(harbour, names),
+                Err(e) => Reply::error(400, &e),
+            }
         }
-        (Method::Post, ["api", "answer", name, id]) if known(name) => {
-            if !authorised(harbour, request, name) {
+        (Method::Post, ["api", "answer", id]) => {
+            if !authorised(harbour, request) {
                 return Reply::error(403, "token");
             }
-            answer(harbour, request, name, id)
+            answer(harbour, request, id)
         }
         _ => Reply::error(404, "not found"),
     }
 }
 
+/// The displays gangway names in its query: `display=NAME`, once for each.
+fn displays(query: &str) -> Result<BTreeSet<String>, String> {
+    let mut names = BTreeSet::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let Some(("display", name)) = pair.split_once('=') else {
+            return Err(format!("unknown parameter {pair:?}"));
+        };
+        check_name(name)?;
+        names.insert(name.to_string());
+    }
+    if names.is_empty() {
+        return Err("no displays".into());
+    }
+    if names.len() > MAX_DISPLAYS {
+        return Err(format!("more than {MAX_DISPLAYS} displays"));
+    }
+    Ok(names)
+}
+
 /// The list of displays.
 fn index(harbour: &Harbour) -> Reply {
-    let links: String = harbour
-        .settings
-        .displays
-        .keys()
+    let names = harbour.lock().displays.clone();
+    let links: String = names
+        .iter()
         .map(|name| format!("<li><a href=\"/d/{name}\">{name}</a></li>"))
         .collect();
     Reply::html(format!(
@@ -298,12 +326,9 @@ fn index(harbour: &Harbour) -> Reply {
     ))
 }
 
-/// Whether the request carries display `name`'s token.
-fn authorised(harbour: &Harbour, request: &Request, name: &str) -> bool {
-    let Some(token) = harbour.settings.displays.get(name) else {
-        return false;
-    };
-    let expected = format!("Bearer {token}");
+/// Whether the request carries gangway's token.
+fn authorised(harbour: &Harbour, request: &Request) -> bool {
+    let expected = format!("Bearer {}", harbour.settings.token);
     let given = header_value(request, "Authorization").unwrap_or("");
     // Same time for every wrong token of the same length.
     given.len() == expected.len()
@@ -362,48 +387,46 @@ fn offer(harbour: &Harbour, request: &mut Request, display: &str) -> Reply {
     let id = format!("{:016x}", rand::random::<u64>());
     let deadline = Instant::now() + harbour.settings.timing.answer;
     let mut state = harbour.lock();
-    if state.quay(display).pending.len() >= limits.pending {
+    if state.pending.len() >= limits.pending {
         return Reply::error(503, "too many phones at once");
     }
     if !state.count_offer(from, limits.offers, Instant::now()) {
         return Reply::error(429, "too many offers from this address");
     }
-    let quay = state.quay(display);
-    quay.pending.push_back(Offer {
+    state.pending.push_back(Offer {
         id: id.clone(),
         sdp,
+        display: display.to_string(),
     });
-    quay.waiting.insert(id.clone());
+    state.waiting.insert(id.clone());
     harbour.changed.notify_all();
     loop {
-        let quay = state.quay(display);
-        if let Some(answer) = quay.answers.remove(&id) {
+        if let Some(answer) = state.answers.remove(&id) {
             return Reply::json(200, &Sdp { sdp: answer });
         }
         if Instant::now() >= deadline {
-            quay.pending.retain(|o| o.id != id);
-            quay.waiting.remove(&id);
+            state.pending.retain(|o| o.id != id);
+            state.waiting.remove(&id);
             return Reply::error(504, "no captain answered");
         }
         state = harbour.wait(state, deadline);
     }
 }
 
-/// The gangway waits for the next offer.
-fn dock(harbour: &Harbour, display: &str) -> Reply {
+/// Gangway names the captain's displays and waits for the next offer.
+fn dock(harbour: &Harbour, displays: BTreeSet<String>) -> Reply {
     let deadline = Instant::now() + harbour.settings.timing.dock;
     let mut state = harbour.lock();
-    let quay = state.quay(display);
-    quay.docks += 1;
-    let mine = quay.docks;
+    state.displays = displays;
+    state.docks += 1;
+    let mine = state.docks;
     // Older requests waiting give up.
     harbour.changed.notify_all();
     loop {
-        let quay = state.quay(display);
-        if quay.docks != mine {
+        if state.docks != mine {
             return Reply::empty(204);
         }
-        if let Some(offer) = quay.pending.pop_front() {
+        if let Some(offer) = state.pending.pop_front() {
             return Reply::json(200, &offer);
         }
         if Instant::now() >= deadline {
@@ -413,18 +436,17 @@ fn dock(harbour: &Harbour, display: &str) -> Reply {
     }
 }
 
-/// The gangway's answer to offer `id`.
-fn answer(harbour: &Harbour, request: &mut Request, display: &str, id: &str) -> Reply {
+/// Gangway's answer to offer `id`.
+fn answer(harbour: &Harbour, request: &mut Request, id: &str) -> Reply {
     let Sdp { sdp } = match body(request) {
         Ok(sdp) => sdp,
         Err(reply) => return reply,
     };
     let mut state = harbour.lock();
-    let quay = state.quay(display);
-    if !quay.waiting.remove(id) {
+    if !state.waiting.remove(id) {
         return Reply::error(404, "no phone waits for this answer");
     }
-    quay.answers.insert(id.to_string(), sdp);
+    state.answers.insert(id.to_string(), sdp);
     harbour.changed.notify_all();
     Reply::json(200, &serde_json::json!({}))
 }
@@ -432,6 +454,34 @@ fn answer(harbour: &Harbour, request: &mut Request, display: &str, id: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_displays_gangway_names() {
+        let names = |query| displays(query).map(|n| n.into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            names("display=hall&display=foyer&display=hall"),
+            Ok(vec!["foyer".to_string(), "hall".to_string()])
+        );
+        assert!(names("").is_err());
+        assert!(names("display=Hall").is_err());
+        assert!(names("display=").is_err());
+        assert!(names("display=a&other=b").is_err());
+        assert!(names("display").is_err());
+        let many: Vec<String> = (0..=MAX_DISPLAYS)
+            .map(|i| format!("display=d{i}"))
+            .collect();
+        assert!(names(&many.join("&")).is_err());
+    }
+
+    #[test]
+    fn displays_are_open_to_phones_once_named() {
+        let mut state = State::default();
+        assert!(state.open("hall"));
+        assert!(!state.open("Hall"));
+        state.displays = BTreeSet::from(["hall".to_string()]);
+        assert!(state.open("hall"));
+        assert!(!state.open("foyer"));
+    }
 
     #[test]
     fn counts_offers_per_address_in_a_window() {

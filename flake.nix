@@ -53,12 +53,7 @@
           unit = "pixelgischt-harbour";
           settings = pkgs.writeText "harbour.toml" ''
             forwarded = ${lib.boolToString cfg.forwarded}
-            ${lib.concatStrings (
-              lib.mapAttrsToList (name: _: ''
-                [displays.${name}]
-                token_file = "/run/credentials/${unit}.service/${name}"
-              '') cfg.displays
-            )}
+            token_file = "/run/credentials/${unit}.service/token"
           '';
         in
         {
@@ -87,26 +82,15 @@
               '';
             };
 
-            displays = lib.mkOption {
-              type = lib.types.attrsOf (
-                lib.types.submodule {
-                  options.tokenFile = lib.mkOption {
-                    type = lib.types.str;
-                    example = "/run/secrets/harbour-wall";
-                    description = ''
-                      File with the token the display's gangway logs in
-                      with, at least 16 characters. A string, not a path, so
-                      the token stays out of the Nix store.
-                    '';
-                  };
-                }
-              );
-              example = {
-                wall.tokenFile = "/run/secrets/harbour-wall";
-              };
+            tokenFile = lib.mkOption {
+              type = lib.types.str;
+              example = "/run/secrets/harbour-token";
               description = ''
-                The displays by name: lower-case letters, digits and -, at
-                most 32. Phones open /d/NAME.
+                File with the token gangway logs in with, at least 16
+                characters. A string, not a path, so the token stays out of
+                the Nix store. harbour serves one installation; its displays
+                are named by the captain, through gangway, and phones open
+                /d/NAME.
               '';
             };
 
@@ -128,7 +112,7 @@
               after = [ "network.target" ];
               serviceConfig = {
                 ExecStart = "${lib.getExe cfg.package} --listen ${cfg.listen} --config ${settings}";
-                LoadCredential = lib.mapAttrsToList (name: display: "${name}:${display.tokenFile}") cfg.displays;
+                LoadCredential = "token:${cfg.tokenFile}";
                 DynamicUser = true;
                 Restart = "on-failure";
                 NoNewPrivileges = true;
@@ -161,7 +145,7 @@
 
       checks = forAll (pkgs: {
         # A VM with the module: the page, the token, and one offer passed to
-        # the gangway and its answer back.
+        # gangway with its display and its answer back.
         harbour = pkgs.testers.runNixOSTest {
           name = "pixelgischt-harbour";
           nodes.machine = {
@@ -169,7 +153,7 @@
             services.pixelgischt-harbour = {
               enable = true;
               forwarded = false;
-              displays.test.tokenFile = "/etc/harbour-test-token";
+              tokenFile = "/etc/harbour-test-token";
             };
             environment.etc."harbour-test-token".text = "0123456789abcdef\n";
             environment.systemPackages = [ pkgs.curl ];
@@ -178,13 +162,14 @@
             import json
             machine.wait_for_unit("pixelgischt-harbour.service")
             machine.wait_for_open_port(8787)
-            machine.succeed("curl -sf http://127.0.0.1:8787/d/test | grep -q RTCPeerConnection")
-            machine.succeed("test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/dock/test) = 403")
-            machine.succeed("(curl -sf -X POST -d '{\"sdp\":\"offer\"}' http://127.0.0.1:8787/api/offer/test > /tmp/answer) &")
+            dock = "http://127.0.0.1:8787/api/dock?display=hall"
+            machine.succeed("curl -sf http://127.0.0.1:8787/d/hall | grep -q RTCPeerConnection")
+            machine.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' '{dock}') = 403")
+            machine.succeed("(curl -sf -X POST -d '{\"sdp\":\"offer\"}' http://127.0.0.1:8787/api/offer/hall > /tmp/answer) &")
             auth = "-H 'Authorization: Bearer 0123456789abcdef'"
-            offer = json.loads(machine.succeed(f"curl -sf {auth} http://127.0.0.1:8787/api/dock/test"))
-            assert offer["sdp"] == "offer", offer
-            machine.succeed(f"curl -sf {auth} -X POST -d '{{\"sdp\":\"answer\"}}' http://127.0.0.1:8787/api/answer/test/{offer['id']}")
+            offer = json.loads(machine.succeed(f"curl -sf {auth} '{dock}'"))
+            assert offer["sdp"] == "offer" and offer["display"] == "hall", offer
+            machine.succeed(f"curl -sf {auth} -X POST -d '{{\"sdp\":\"answer\"}}' http://127.0.0.1:8787/api/answer/{offer['id']}")
             machine.wait_until_succeeds("grep -q '\"answer\"' /tmp/answer")
           '';
         };

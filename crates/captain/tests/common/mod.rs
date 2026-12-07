@@ -14,19 +14,18 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use captain::bridge::{self, Helm, Pace};
-use captain::crew::Crew;
-use captain::sailor::{Station, serve};
+use captain::bridge::{self, Call, Displays, Helm, Pace};
+use captain::crew::{Crew, Station};
+use captain::sailor::serve;
 use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::{Report, Stats};
 use pixelgischt::Color;
-use pixelgischt::game::Input;
 use pixelgischt::protocol::{ProtocolError, SILENCE};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{CaptainError, Orders, login, obey, ping};
+use sailor::captain::{CaptainError, Leave, Orders, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim};
@@ -121,7 +120,7 @@ pub fn helms(dir: PathBuf) -> impl Fn() -> io::Result<Helm> {
 pub struct Captain {
     pub addr: SocketAddr,
     pub crew: Arc<Crew>,
-    pub input: mpsc::Sender<Input>,
+    pub input: mpsc::Sender<Call>,
     stop: Arc<AtomicBool>,
     commanding: JoinHandle<()>,
     serving: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
@@ -135,14 +134,30 @@ impl Captain {
     }
 
     pub fn with_pace(game: PathBuf, display: &Display, size: (u32, u32), pace: Pace) -> Captain {
+        Captain::with_displays(game, &[("drydock", display)], size, pace)
+    }
+
+    /// The captain running `game` with several `displays` by name, the
+    /// first of `size` and the one the crew draws on at first.
+    pub fn with_displays(
+        game: PathBuf,
+        displays: &[(&str, &Display)],
+        size: (u32, u32),
+        pace: Pace,
+    ) -> Captain {
+        let (name, display) = displays[0];
+        let addresses = displays
+            .iter()
+            .map(|(name, display)| (name.to_string(), display.addr.clone()))
+            .collect();
         let muster = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = muster.local_addr().unwrap();
-        let crew = Arc::new(Crew::new(Instant::now()));
-        let station = Arc::new(Station {
+        let station = Station {
+            name: name.into(),
             display: display.addr.clone(),
             size,
-            silence: SILENCE,
-        });
+        };
+        let crew = Arc::new(Crew::new(Instant::now(), station));
         let stop = Arc::new(AtomicBool::new(false));
         let serving = Arc::new(std::sync::Mutex::new(Vec::new()));
         {
@@ -152,11 +167,10 @@ impl Captain {
             thread::spawn(move || {
                 for stream in muster.incoming() {
                     let stream = stream.unwrap();
-                    let (station, crew, stop) =
-                        (Arc::clone(&station), Arc::clone(&crew), Arc::clone(&stop));
+                    let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
                     let handle = thread::spawn(move || {
                         // A sailor shut down by the test ends with an error.
-                        let _ = serve(stream, &station, &crew, &stop);
+                        let _ = serve(stream, &crew, SILENCE, &stop);
                     });
                     serving.lock().unwrap().push(handle);
                 }
@@ -166,7 +180,13 @@ impl Captain {
         let commanding = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                bridge::command(&helms(game), &crew, size, &received, pace, &stop);
+                let displays = Displays {
+                    addresses,
+                    survey: |display| {
+                        pixelgischt::display::survey(display).map_err(|e| e.to_string())
+                    },
+                };
+                bridge::command(&helms(game), &crew, &displays, &received, pace, &stop);
             })
         };
         Captain {
@@ -210,7 +230,7 @@ const PACE: sailor::captain::Pace = sailor::captain::Pace {
 pub struct Sailor {
     stream: TcpStream,
     stop: Arc<AtomicBool>,
-    obeying: JoinHandle<Result<(), CaptainError>>,
+    obeying: JoinHandle<Result<Leave, CaptainError>>,
     connection: JoinHandle<()>,
     pinging: JoinHandle<Result<(), ProtocolError>>,
 }
@@ -268,7 +288,7 @@ impl Sailor {
 
     /// Waits for the sailor to end after its captain closed; returns how
     /// it ended.
-    pub fn finish(self) -> Result<(), CaptainError> {
+    pub fn finish(self) -> Result<Leave, CaptainError> {
         let obeyed = self.obeying.join().unwrap();
         self.stop.store(true, Ordering::Relaxed);
         self.connection.join().unwrap();

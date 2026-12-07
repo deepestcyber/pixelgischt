@@ -37,26 +37,17 @@ impl From<io::Error> for SailorError {
     }
 }
 
-/// What a sailor is told on login.
-#[derive(Clone, Debug)]
-pub struct Station {
-    /// The display, as HOST:PORT.
-    pub display: String,
-    pub size: (u32, u32),
-    /// How long a sailor may be silent:
-    /// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests.
-    pub silence: Duration,
-}
-
 /// Serves the sailor on `stream` until `stop` is set, the sailor closes the
-/// connection, or it falls silent.
+/// connection, or it falls `silent` that long:
+/// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests. The sailor
+/// draws on the crew's display, and is told when the crew moves.
 pub fn serve(
     stream: TcpStream,
-    station: &Station,
     crew: &Crew,
+    silent: Duration,
     stop: &AtomicBool,
 ) -> Result<(), SailorError> {
-    stream.set_read_timeout(Some(station.silence))?;
+    stream.set_read_timeout(Some(silent))?;
     // Pongs and batches go out at once, not held back to fill a packet.
     stream.set_nodelay(true)?;
     let mut input = BufReader::new(stream.try_clone()?);
@@ -72,8 +63,12 @@ pub fn serve(
         }
         _ => return Err(SailorError::NoHello),
     };
-    {
+    // Joined first, so that a move of the crew after the welcome reaches
+    // the sailor.
+    let joined = crew.join(seed);
+    let welcomed = {
         let mut out = lock(&out);
+        let station = &joined.station;
         write_frame(
             &mut *out,
             &Order::Welcome {
@@ -81,10 +76,13 @@ pub fn serve(
                 width: station.size.0,
                 height: station.size.1,
             },
-        )?;
-        out.flush()?;
+        )
+        .and_then(|()| Ok(out.flush()?))
+    };
+    if let Err(e) = welcomed {
+        crew.leave(joined.id);
+        return Err(e.into());
     }
-    let joined = crew.join(seed);
     if joined.twin {
         eprintln!(
             "captain: another sailor has seed {seed}: the two send their pixels in the same order"
@@ -193,16 +191,20 @@ fn silence(e: ProtocolError) -> SailorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crew::Station;
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::time::Instant;
 
-    fn station() -> Station {
-        Station {
-            display: "wall:1337".into(),
-            size: (100, 40),
-            silence: Duration::from_millis(200),
-        }
+    fn crew() -> Arc<Crew> {
+        Arc::new(Crew::new(
+            Instant::now(),
+            Station {
+                name: "wall".into(),
+                display: "wall:1337".into(),
+                size: (100, 40),
+            },
+        ))
     }
 
     /// Serves one sailor on a local connection; returns the sailor's end
@@ -215,7 +217,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve(stream, &station(), &crew, &stop)
+            serve(stream, &crew, Duration::from_millis(200), &stop)
         });
         let sailor = TcpStream::connect(addr).unwrap();
         sailor
@@ -234,7 +236,7 @@ mod tests {
 
     #[test]
     fn welcomes_a_sailor_and_sends_the_crews_batches() {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = crew();
         crew.order(3, vec![Order::Remove { sprite: 1 }], &[]);
         let stop = Arc::new(AtomicBool::new(false));
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
@@ -260,8 +262,36 @@ mod tests {
     }
 
     #[test]
+    fn tells_the_sailor_when_the_crew_moves() {
+        let crew = crew();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Welcome { display, .. } if display == "wall:1337"
+        ));
+        assert!(matches!(next(&mut sailor), Order::Tick { .. }));
+        crew.moved(Station {
+            name: "foyer".into(),
+            display: "foyer:1234".into(),
+            size: (32, 16),
+        });
+        assert_eq!(
+            next(&mut sailor),
+            Order::Moved {
+                display: "foyer:1234".into(),
+                width: 32,
+                height: 16
+            }
+        );
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn answers_pings() {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = crew();
         let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         write_frame(&mut sailor, &Report::Ping { sent: 77 }).unwrap();
@@ -277,7 +307,7 @@ mod tests {
 
     #[test]
     fn refuses_other_versions() {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = crew();
         let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION + 1);
         assert!(matches!(next(&mut sailor), Order::Refused { .. }));
@@ -289,7 +319,7 @@ mod tests {
 
     #[test]
     fn notices_a_silent_sailor() {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = crew();
         let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
@@ -297,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_second_hello_or_garbage_ends_the_connection() {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = crew();
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
         hello(&mut sailor, VERSION);
         hello(&mut sailor, VERSION);

@@ -19,13 +19,16 @@ pub enum Hail {
     Hello { version: u32 },
     /// A player did something.
     Input(Input),
+    /// A player's phone came aboard, opened at the display of this name.
+    Aboard { player: u32, display: String },
 }
 
 /// From captain to gangway.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Signal {
-    /// Answer to a `Hello` the captain takes.
-    Welcome,
+    /// Answer to a `Hello` the captain takes, with the names of the
+    /// displays, which gangway tells harbour.
+    Welcome { displays: Vec<String> },
     /// Answer to a `Hello` the captain does not take; it closes the
     /// connection.
     Refused { reason: String },
@@ -45,9 +48,15 @@ mod tests {
                 control: "turn".into(),
                 value: 1.0,
             }),
+            Hail::Aboard {
+                player: 2,
+                display: "hall".into(),
+            },
         ];
         let signals = [
-            Signal::Welcome,
+            Signal::Welcome {
+                displays: vec!["hall".into(), "foyer".into()],
+            },
             Signal::Refused {
                 reason: "old".into(),
             },

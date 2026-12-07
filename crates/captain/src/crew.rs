@@ -26,6 +26,16 @@ pub type SailorId = u64;
 /// The weight of a sprite the game gave none: drawn by every sailor.
 pub const FULL: f32 = 1.0;
 
+/// The display the crew draws on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Station {
+    /// Its name, as on its QR code.
+    pub name: String,
+    /// Where it is, as HOST:PORT.
+    pub display: String,
+    pub size: (u32, u32),
+}
+
 #[derive(Debug)]
 pub struct Crew {
     /// The captain's clock starts here.
@@ -37,6 +47,8 @@ pub struct Crew {
 #[derive(Debug)]
 pub struct Joined {
     pub id: SailorId,
+    /// The display to draw on.
+    pub station: Station,
     /// The batches from now on.
     pub batches: Receiver<Batch>,
     /// The batch that brings it to the state so far.
@@ -57,6 +69,7 @@ struct Member {
 
 #[derive(Debug, Default)]
 struct Inner {
+    station: Station,
     chart: Chart,
     /// The last tick sent.
     n: u64,
@@ -71,11 +84,38 @@ struct Inner {
 }
 
 impl Crew {
-    pub fn new(clock: Instant) -> Crew {
+    /// A crew without sailors yet, to draw on `station`.
+    pub fn new(clock: Instant, station: Station) -> Crew {
         Crew {
             clock,
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                station,
+                ..Inner::default()
+            }),
         }
+    }
+
+    /// The display the crew draws on.
+    pub fn station(&self) -> Station {
+        self.lock().station.clone()
+    }
+
+    /// The crew moves to `station`, between games: every sailor is told and
+    /// let go, as it logs in again; sailors that join from now on draw
+    /// there.
+    pub fn moved(&self, station: Station) {
+        let mut inner = self.lock();
+        let moved = Arc::new(vec![Order::Moved {
+            display: station.display.clone(),
+            width: station.size.0,
+            height: station.size.1,
+        }]);
+        inner.station = station;
+        // Their batches end with this one, which ends their service.
+        for (_, member) in std::mem::take(&mut inner.sailors) {
+            let _ = member.send.send(Arc::clone(&moved));
+        }
+        inner.holders.clear();
     }
 
     /// Microseconds on the captain's clock.
@@ -113,6 +153,7 @@ impl Crew {
         inner.send(out, now);
         Joined {
             id,
+            station: inner.station.clone(),
             batches,
             state: Arc::new(state),
             twin,
@@ -174,7 +215,8 @@ impl Crew {
                 Order::Welcome { .. }
                 | Order::Refused { .. }
                 | Order::Pong { .. }
-                | Order::Tick { .. } => Vec::new(),
+                | Order::Tick { .. }
+                | Order::Moved { .. } => Vec::new(),
             };
             for sailor in to {
                 out.entry(sailor).or_default().push(order.clone());
@@ -377,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_full_weight_sprite_goes_to_every_sailor_and_late_ones_get_the_state() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         let early = crew.join(1);
         assert!(matches!(early.state[..], [Order::Tick { n: 0, .. }]));
         crew.order(4, vec![image(1, 5), place(7, 1)], &[]);
@@ -400,7 +442,7 @@ mod tests {
 
     #[test]
     fn light_sprites_go_to_a_share_with_the_least_load() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         let sailors: Vec<Joined> = (0..4).map(|seed| crew.join(seed)).collect();
         crew.order(1, vec![image(1, 10), image(2, 1)], &[]);
         // A quarter of four: one sailor each, the least loaded first.
@@ -439,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_lost_sailors_sprites_go_to_others() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         let a = crew.join(1);
         let b = crew.join(2);
         crew.order(
@@ -461,7 +503,7 @@ mod tests {
 
     #[test]
     fn a_new_sailor_takes_what_wants_more_sailors() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         let a = crew.join(1);
         crew.order(1, vec![image(1, 3), place(1, 1), place(2, 1)], &[(2, 0.5)]);
         let b = crew.join(2);
@@ -478,7 +520,7 @@ mod tests {
 
     #[test]
     fn sprites_wait_for_a_sailor() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
         let a = crew.join(1);
         assert_eq!(a.state[..2], [image(1, 3), place(1, 1)]);
@@ -486,8 +528,47 @@ mod tests {
     }
 
     #[test]
+    fn a_move_reaches_everyone_and_later_sailors_join_there() {
+        let hall = Station {
+            name: "hall".into(),
+            display: "hall:1337".into(),
+            size: (64, 32),
+        };
+        let crew = Crew::new(Instant::now(), hall.clone());
+        let a = crew.join(1);
+        assert_eq!(a.station, hall);
+        let gone = crew.join(2);
+        drop(gone.batches);
+        let foyer = Station {
+            name: "foyer".into(),
+            display: "foyer:1234".into(),
+            size: (32, 16),
+        };
+        crew.moved(foyer.clone());
+        let moved = a.batches.try_recv().unwrap();
+        assert_eq!(
+            moved[..],
+            [Order::Moved {
+                display: "foyer:1234".into(),
+                width: 32,
+                height: 16
+            }]
+        );
+        assert_eq!(crew.station(), foyer);
+        // Let go: no more batches; they join again, there.
+        assert_eq!(crew.sailors(), 0);
+        assert!(matches!(
+            a.batches.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        let again = crew.join(1);
+        assert_eq!(again.station, foyer);
+        assert!(!again.twin);
+    }
+
+    #[test]
     fn clear_reaches_everyone_and_frees_the_load() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), Station::default());
         let a = crew.join(1);
         let b = crew.join(1);
         assert!(b.twin);

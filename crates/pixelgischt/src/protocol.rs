@@ -105,6 +105,13 @@ pub enum Order {
     },
     /// Removes every sprite and forgets every image, as when a game ends.
     Clear,
+    /// The crew moves to another display, between games: the sailor leaves
+    /// the old one and logs in again, to draw on the new one.
+    Moved {
+        display: String,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// What happens when an animation reaches its last frame.
@@ -269,6 +276,11 @@ mod tests {
     fn every_order() -> Vec<Order> {
         vec![
             Order::Clear,
+            Order::Moved {
+                display: "hall.example:1234".into(),
+                width: 640,
+                height: 360,
+            },
             Order::Welcome {
                 display: "wall.example:1337".into(),
                 width: 1920,

@@ -16,13 +16,15 @@ use common::{LOCAL, Phone};
 use gangway::link::Link;
 use gangway::phone::{self, ToPhone, VERSION};
 use pixelgischt::game::Input;
+use pixelgischt::gangway::Hail;
 
-/// A phone connected to a gangway that serves it as player `player`.
+/// A phone connected to a gangway that serves it as player `player`, at
+/// the hall.
 fn connect(
     player: u32,
 ) -> (
     Phone,
-    mpsc::Receiver<Input>,
+    mpsc::Receiver<Hail>,
     Arc<AtomicBool>,
     thread::JoinHandle<()>,
 ) {
@@ -32,7 +34,7 @@ fn connect(
     let stop = Arc::new(AtomicBool::new(false));
     let served = {
         let stop = Arc::clone(&stop);
-        thread::spawn(move || phone::serve(link, player, &send, &stop).unwrap())
+        thread::spawn(move || phone::serve(link, player, "hall", &send, &stop).unwrap())
     };
     phone.accept(&answer);
     phone.open();
@@ -40,8 +42,17 @@ fn connect(
 }
 
 #[test]
-fn presses_become_input() {
+fn the_player_comes_aboard_and_presses_become_input() {
     let (mut phone, input, stop, served) = connect(7);
+    assert_eq!(phone.hello(VERSION), ToPhone::Welcome { player: 7 });
+    assert_eq!(
+        input.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Hail::Aboard {
+            player: 7,
+            display: "hall".into()
+        }
+    );
+    // Greeted again: aboard already.
     assert_eq!(phone.hello(VERSION), ToPhone::Welcome { player: 7 });
     phone.state(r#"{"turn":0}"#);
     phone.state(r#"{"turn":1}"#);
@@ -56,11 +67,11 @@ fn presses_become_input() {
     };
     assert_eq!(
         event,
-        Input {
+        Hail::Input(Input {
             player: 7,
             control: "turn".into(),
             value: 1.0
-        }
+        })
     );
     stop.store(true, Ordering::Relaxed);
     served.join().unwrap();
@@ -88,6 +99,10 @@ fn presses_before_the_greeting_are_ignored() {
     }
     assert!(input.try_recv().is_err());
     assert_eq!(phone.hello(VERSION), ToPhone::Welcome { player: 1 });
+    assert!(matches!(
+        input.recv_timeout(Duration::from_secs(5)),
+        Ok(Hail::Aboard { .. })
+    ));
     stop.store(true, Ordering::Relaxed);
     served.join().unwrap();
 }

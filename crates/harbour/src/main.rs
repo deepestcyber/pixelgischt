@@ -7,24 +7,22 @@ use harbour::{Harbour, Limits, Settings, Timing};
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
-    let displays = config::load(&config.config)?;
+    let installation = config::load(&config.config)?;
     let server = Server::http(&config.listen)
         .map_err(|e| anyhow!("{e}"))
         .with_context(|| format!("listening on {}", config.listen))?;
-    let names: Vec<&str> = displays.tokens.keys().map(String::as_str).collect();
     println!(
-        "harbour: listening on {}{}; displays {}",
+        "harbour: listening on {}{}",
         config.listen,
-        if displays.forwarded {
+        if installation.forwarded {
             ", behind a proxy"
         } else {
             ""
-        },
-        names.join(", ")
+        }
     );
     let harbour = Harbour::new(Settings {
-        displays: displays.tokens,
-        forwarded: displays.forwarded,
+        token: installation.token,
+        forwarded: installation.forwarded,
         timing: Timing::default(),
         limits: Limits::default(),
     });

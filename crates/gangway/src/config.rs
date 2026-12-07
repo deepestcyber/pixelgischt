@@ -14,10 +14,6 @@ pub struct Config {
     #[arg(long, value_name = "URL")]
     pub harbour: String,
 
-    /// The display's name at harbour.
-    #[arg(long, value_name = "NAME")]
-    pub display: String,
-
     /// This host's address in the LAN, where phones reach it.
     #[arg(long, value_name = "IP")]
     pub ip: IpAddr,
@@ -46,25 +42,16 @@ mod tests {
 
     #[test]
     fn options() {
-        let config = parse(&[
-            "--harbour",
-            "https://h.example",
-            "--display",
-            "wall",
-            "--ip",
-            "10.0.0.5",
-        ])
-        .unwrap();
+        let config = parse(&["--harbour", "https://h.example", "--ip", "10.0.0.5"]).unwrap();
         assert_eq!(
             config,
             Config {
                 harbour: "https://h.example".into(),
-                display: "wall".into(),
                 ip: "10.0.0.5".parse().unwrap(),
                 captain: "127.0.0.1:1342".into(),
             }
         );
-        assert!(parse(&["--harbour", "h", "--display", "d", "--ip", "nonsense"]).is_err());
-        assert!(parse(&["--display", "d", "--ip", "10.0.0.5"]).is_err());
+        assert!(parse(&["--harbour", "h", "--ip", "nonsense"]).is_err());
+        assert!(parse(&["--ip", "10.0.0.5"]).is_err());
     }
 }

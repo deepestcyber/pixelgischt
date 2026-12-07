@@ -3,8 +3,10 @@
 //!
 //! A game that fails, does not answer in time, or whose helm ends is over:
 //! its sprites are cleared, and after a pause the game starts anew in a new
-//! helm.
+//! helm. A move to another display ends the game the same way; it starts
+//! anew there, with that display's size (ADR 20).
 
+use std::collections::BTreeMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command as Process, Stdio};
@@ -16,7 +18,43 @@ use std::time::{Duration, Instant};
 use pixelgischt::game::{Answer, Command, Input};
 use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
 
-use crate::crew::Crew;
+use crate::crew::{Crew, Station};
+
+/// What reaches the bridge from the players and the operator.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Call {
+    /// A player did something.
+    Input(Input),
+    /// A player's phone came aboard at the display of this name.
+    Aboard { player: u32, display: String },
+    /// Move the crew to the display of this name.
+    Shift(String),
+}
+
+/// The displays the crew can draw on.
+pub struct Displays {
+    /// Addresses (HOST:PORT) by name.
+    pub addresses: BTreeMap<String, String>,
+    /// Asks a display for its size: [`pixelgischt::display::survey`], but
+    /// in tests.
+    pub survey: fn(&str) -> Result<(u32, u32), String>,
+}
+
+impl Displays {
+    /// The display called `name`, asked for its size.
+    fn station(&self, name: &str) -> Result<Station, String> {
+        let display = self
+            .addresses
+            .get(name)
+            .ok_or_else(|| format!("there is no display {name:?}"))?;
+        let size = (self.survey)(display).map_err(|e| format!("display {name:?}: {e}"))?;
+        Ok(Station {
+            name: name.to_string(),
+            display: display.clone(),
+            size,
+        })
+    }
+}
 
 /// The pace of the game.
 #[derive(Clone, Copy, Debug)]
@@ -90,23 +128,36 @@ enum Over {
 }
 
 /// Runs the game, again and again, until `stop` is set: helms from
-/// `launch`, the display's `size`, players' `input`.
+/// `launch`, on the crew's display, with the players' and the operator's
+/// `calls`. A [`Call::Shift`] to one of `displays` ends the game, moves the
+/// crew and starts the game anew.
 pub fn command(
     launch: &dyn Fn() -> io::Result<Helm>,
     crew: &Crew,
-    size: (u32, u32),
-    input: &Receiver<Input>,
+    displays: &Displays,
+    calls: &Receiver<Call>,
     pace: Pace,
     stop: &AtomicBool,
 ) {
     let mut n = 0;
     while !stop.load(Ordering::Relaxed) {
-        if let Err(over) = voyage(launch, crew, size, input, pace, stop, &mut n) {
-            eprintln!("captain: {over}");
-        }
+        let shift = match voyage(launch, crew, displays, calls, pace, stop, &mut n) {
+            Ok(shift) => shift,
+            Err(over) => {
+                eprintln!("captain: {over}");
+                None
+            }
+        };
         // Whatever the game left goes.
         n += 1;
         crew.order(n, vec![Order::Clear], &[]);
+        if let Some(station) = shift {
+            println!(
+                "captain: the crew moves to display {} at {}, {}x{}",
+                station.name, station.display, station.size.0, station.size.1
+            );
+            crew.moved(station);
+        }
         let until = Instant::now() + pace.restart;
         while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             thread::sleep(Duration::from_millis(20));
@@ -114,17 +165,52 @@ pub fn command(
     }
 }
 
-/// One run of the game, until it is over or `stop` is set. `n` is the tick
-/// counter, which goes on across runs.
+/// Takes the calls waiting: input goes into `input` if given and is dropped
+/// otherwise. Returns the display to move to, if a call asks for one other
+/// than the crew's.
+fn hear(
+    calls: &Receiver<Call>,
+    crew: &Crew,
+    displays: &Displays,
+    mut input: Option<&mut Vec<Input>>,
+) -> Option<Station> {
+    for call in calls.try_iter() {
+        match call {
+            Call::Input(event) => {
+                if let Some(input) = input.as_mut() {
+                    input.push(event);
+                }
+            }
+            Call::Aboard { player, display } => {
+                println!("captain: player {player} is at display {display}");
+            }
+            Call::Shift(name) if name == crew.station().name => {
+                println!("captain: the crew is at display {name} already");
+            }
+            Call::Shift(name) => match displays.station(&name) {
+                Ok(station) => return Some(station),
+                Err(e) => eprintln!("captain: not moving: {e}"),
+            },
+        }
+    }
+    None
+}
+
+/// One run of the game, until it is over, `stop` is set or the crew is to
+/// move: then to where. `n` is the tick counter, which goes on across runs.
 fn voyage(
     launch: &dyn Fn() -> io::Result<Helm>,
     crew: &Crew,
-    size: (u32, u32),
-    input: &Receiver<Input>,
+    displays: &Displays,
+    calls: &Receiver<Call>,
     pace: Pace,
     stop: &AtomicBool,
     n: &mut u64,
-) -> Result<(), Over> {
+) -> Result<Option<Station>, Over> {
+    // Calls from before the game are not for it; a move is.
+    if let Some(station) = hear(calls, crew, displays, None) {
+        return Ok(Some(station));
+    }
     let Helm { mut to, from, end } = launch().map_err(Over::Launch)?;
     let (send, answers) = mpsc::channel();
     let mut from = from;
@@ -137,7 +223,7 @@ fn voyage(
             }
         }
     });
-    let sailed = sail(&mut to, &answers, crew, size, input, pace, stop, n);
+    let sailed = sail(&mut to, &answers, crew, displays, calls, pace, stop, n);
     drop(to);
     end();
     let _ = reader.join();
@@ -149,12 +235,13 @@ fn sail(
     to: &mut impl Write,
     answers: &Receiver<Result<Option<Answer>, ProtocolError>>,
     crew: &Crew,
-    size: (u32, u32),
-    input: &Receiver<Input>,
+    displays: &Displays,
+    calls: &Receiver<Call>,
     pace: Pace,
     stop: &AtomicBool,
     n: &mut u64,
-) -> Result<(), Over> {
+) -> Result<Option<Station>, Over> {
+    let size = crew.station().size;
     let ask = |to: &mut dyn Write, command: &Command, within: Duration| -> Result<Answer, Over> {
         write_frame(&mut &mut *to, command)?;
         to.flush().map_err(ProtocolError::from)?;
@@ -182,8 +269,10 @@ fn sail(
     println!("captain: the game {name:?} starts");
     *n += 1;
     crew.order(*n, orders, &weights);
-    // Input from before the game is not for it.
-    while input.try_recv().is_ok() {}
+    // Input from while the game loaded is not for it; a move is.
+    if let Some(station) = hear(calls, crew, displays, None) {
+        return Ok(Some(station));
+    }
     let mut next = Instant::now() + pace.tick;
     while !stop.load(Ordering::Relaxed) {
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
@@ -194,11 +283,15 @@ fn sail(
         if next < Instant::now() {
             next = Instant::now() + pace.tick;
         }
+        let mut input = Vec::new();
+        if let Some(station) = hear(calls, crew, displays, Some(&mut input)) {
+            return Ok(Some(station));
+        }
         *n += 1;
         let tick = Command::Tick {
             n: *n,
             t: crew.now(),
-            input: input.try_iter().collect(),
+            input,
         };
         match ask(to, &tick, pace.answer)? {
             Answer::Orders {
@@ -214,7 +307,7 @@ fn sail(
             _ => return Err(Over::OutOfTurn),
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -273,23 +366,62 @@ mod tests {
     type Running = (
         Arc<Crew>,
         Receiver<crate::crew::Batch>,
-        mpsc::Sender<Input>,
+        mpsc::Sender<Call>,
         Arc<AtomicBool>,
         thread::JoinHandle<()>,
     );
 
-    /// Runs the bridge on `dir` with one sailor joined; returns the crew,
-    /// the sailor's batches, the input sender, the stop flag and the thread.
+    /// Sizes as if asked: the hall is 100x50, the foyer 30x20, the cellar
+    /// does not answer.
+    fn survey(display: &str) -> Result<(u32, u32), String> {
+        match display {
+            "hall:1" => Ok((100, 50)),
+            "foyer:1" => Ok((30, 20)),
+            _ => Err("no answer".into()),
+        }
+    }
+
+    fn displays() -> Displays {
+        Displays {
+            addresses: BTreeMap::from(
+                [
+                    ("hall", "hall:1"),
+                    ("foyer", "foyer:1"),
+                    ("cellar", "cellar:1"),
+                ]
+                .map(|(name, address)| (name.to_string(), address.to_string())),
+            ),
+            survey,
+        }
+    }
+
+    fn hall() -> Station {
+        displays().station("hall").unwrap()
+    }
+
+    /// Runs the bridge on `dir` with one sailor joined, at the hall;
+    /// returns the crew, the sailor's batches, the call sender, the stop
+    /// flag and the thread.
     fn run(dir: PathBuf) -> Running {
-        let crew = Arc::new(Crew::new(Instant::now()));
+        let crew = Arc::new(Crew::new(Instant::now(), hall()));
         let batches = crew.join(1).batches;
-        let (send, input) = mpsc::channel();
+        let (send, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let handle = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
-            thread::spawn(move || command(&helms(dir), &crew, (100, 50), &input, quick(), &stop))
+            thread::spawn(move || {
+                command(&helms(dir), &crew, &displays(), &calls, quick(), &stop);
+            })
         };
         (crew, batches, send, stop, handle)
+    }
+
+    fn input(control: &str, value: f32) -> Call {
+        Call::Input(Input {
+            player: 1,
+            control: control.into(),
+            value,
+        })
     }
 
     /// The next batch, within five seconds.
@@ -326,12 +458,7 @@ mod tests {
             }
         ));
         assert!(matches!(first[2], Order::Tick { .. }));
-        send.send(Input {
-            player: 1,
-            control: "go".into(),
-            value: 30.0,
-        })
-        .unwrap();
+        send.send(input("go", 30.0)).unwrap();
         // Ticks without orders send nothing; the next batch is the move.
         let moved = next(&batches);
         assert!(
@@ -398,9 +525,9 @@ mod tests {
 
     #[test]
     fn a_game_that_does_not_answer_in_time_is_over() {
-        let crew = Crew::new(Instant::now());
+        let crew = Crew::new(Instant::now(), hall());
         let batches = crew.join(1).batches;
-        let (_send, input) = mpsc::channel();
+        let (_send, calls) = mpsc::channel();
         let stop = AtomicBool::new(false);
         let pace = Pace {
             answer: Duration::from_millis(50),
@@ -409,7 +536,7 @@ mod tests {
         let started = Instant::now();
         thread::scope(|scope| {
             let (crew, halt) = (&crew, &stop);
-            scope.spawn(move || command(&mute, crew, (10, 10), &input, pace, halt));
+            scope.spawn(move || command(&mute, crew, &displays(), &calls, pace, halt));
             // Ready, with nothing in it, sends nothing; then the game is
             // over.
             let cleared = batches.recv_timeout(Duration::from_secs(5));
@@ -436,17 +563,66 @@ mod tests {
             matches!(first[1], Order::Place { vx, .. } if vx > 0.0),
             "{first:?}"
         );
-        send.send(Input {
-            player: 1,
-            control: "turn".into(),
-            value: 1.0,
-        })
-        .unwrap();
+        send.send(input("turn", 1.0)).unwrap();
         let turned = next(&batches);
         assert!(
             matches!(turned[0], Order::Move { vx, vy, .. } if vx < 0.0 && vy < 0.0),
             "{turned:?}"
         );
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_shift_ends_the_game_moves_the_crew_and_starts_it_there() {
+        let (crew, batches, send, stop, handle) = run(game(
+            "shift",
+            r#"
+            return {
+                start = function()
+                    pg.sprite{image = "dot", x = pg.width, y = pg.height}
+                end,
+                tick = function() end,
+            }
+            "#,
+        ));
+        let placed = |batch: &[Order]| match batch[1] {
+            Order::Place { x, y, .. } => (x, y),
+            _ => panic!("{batch:?}"),
+        };
+        assert_eq!(placed(&next(&batches)), (100, 50));
+        // Unknown, silent or the same display: nothing happens.
+        for name in ["attic", "cellar", "hall"] {
+            send.send(Call::Shift(name.into())).unwrap();
+        }
+        send.send(Call::Aboard {
+            player: 1,
+            display: "foyer".into(),
+        })
+        .unwrap();
+        assert!(batches.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(crew.station().name, "hall");
+        send.send(Call::Shift("foyer".into())).unwrap();
+        assert_eq!(next(&batches)[0], Order::Clear);
+        assert_eq!(
+            next(&batches)[..],
+            [Order::Moved {
+                display: "foyer:1".into(),
+                width: 30,
+                height: 20
+            }]
+        );
+        assert_eq!(crew.station(), displays().station("foyer").unwrap());
+        // Let go, the sailor logs in again and finds the game anew, at the
+        // foyer's size: in the state it gets, or in a batch soon after.
+        let again = crew.join(1);
+        assert_eq!(again.station.name, "foyer");
+        let started = if again.state.len() > 1 {
+            again.state.to_vec()
+        } else {
+            next(&again.batches)
+        };
+        assert_eq!(placed(&started), (30, 20));
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
     }

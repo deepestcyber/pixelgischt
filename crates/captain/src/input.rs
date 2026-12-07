@@ -2,8 +2,9 @@
 //! playing and testing without phones; phones come through gangway
 //! ([`crate::gangway`]).
 //!
-//! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; the port answers
-//! `ok` or `error: ...` for each. `nc 127.0.0.1 1341` is enough to play.
+//! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`, or `display
+//! NAME`, which moves the crew to another display; the port answers `ok` or
+//! `error: ...` for each. `nc 127.0.0.1 1341` is enough to play.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,12 +13,20 @@ use std::thread;
 
 use pixelgischt::game::Input;
 
+use crate::bridge::Call;
+
 /// The longest line taken.
 const MAX_LINE: usize = 256;
 
 /// Reads one line of input.
-pub fn parse(line: &str) -> Result<Input, String> {
+pub fn parse(line: &str) -> Result<Call, String> {
     let mut words = line.split_whitespace();
+    if line.trim_start().starts_with("display") {
+        return match (words.next(), words.next(), words.next()) {
+            (Some("display"), Some(name), None) => Ok(Call::Shift(name.into())),
+            _ => Err("expected display NAME".into()),
+        };
+    }
     let (Some(player), Some(control), Some(value), None) =
         (words.next(), words.next(), words.next(), words.next())
     else {
@@ -32,16 +41,16 @@ pub fn parse(line: &str) -> Result<Input, String> {
     if !value.is_finite() {
         return Err(format!("value {value} is not finite"));
     }
-    Ok(Input {
+    Ok(Call::Input(Input {
         player,
         control: control.into(),
         value,
-    })
+    }))
 }
 
-/// Takes connections on `listener` and sends their input on `input`, one
+/// Takes connections on `listener` and sends their calls on `input`, one
 /// thread for each connection.
-pub fn listen(listener: TcpListener, input: Sender<Input>) {
+pub fn listen(listener: TcpListener, input: Sender<Call>) {
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -63,7 +72,7 @@ pub fn listen(listener: TcpListener, input: Sender<Input>) {
 }
 
 /// Reads lines from one connection until it closes.
-fn serve(stream: TcpStream, input: &Sender<Input>) -> io::Result<()> {
+fn serve(stream: TcpStream, input: &Sender<Call>) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream);
     let mut line = String::new();
@@ -105,12 +114,16 @@ mod tests {
     fn parses_lines() {
         assert_eq!(
             parse("3 turn -0.5\n"),
-            Ok(Input {
+            Ok(Call::Input(Input {
                 player: 3,
                 control: "turn".into(),
                 value: -0.5
-            })
+            }))
         );
+        assert_eq!(parse("display hall\n"), Ok(Call::Shift("hall".into())));
+        assert!(parse("display").is_err());
+        assert!(parse("display a b").is_err());
+        assert!(parse("displays 1 1").is_err());
         assert!(parse("").is_err());
         assert!(parse("1 turn").is_err());
         assert!(parse("1 turn 1 2").is_err());
@@ -135,10 +148,9 @@ mod tests {
         let mut answers = String::new();
         player.read_to_string(&mut answers).unwrap();
         assert_eq!(answers, "ok\nerror: expected PLAYER CONTROL VALUE\nok\n");
-        let got: Vec<Input> = events.try_iter().collect();
+        let got: Vec<Call> = events.try_iter().collect();
         assert_eq!(got.len(), 2);
-        assert_eq!(got[1].control, "go");
-        assert_eq!(got[1].value, 0.25);
+        assert!(matches!(&got[1], Call::Input(i) if i.control == "go" && i.value == 0.25));
     }
 
     #[test]

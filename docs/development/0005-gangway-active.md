@@ -33,7 +33,7 @@ Status values: `open`, `in progress`, `done`.
 | 7 | Sailor statistics, live and summed | open |
 | 8 | Idle game that advertises the display | open |
 | 9 | Field tests: Android, several phones, event networks | open |
-| 10 | One installation, several displays | open |
+| 10 | One installation, several displays | done |
 
 ## 1. Tracer
 
@@ -163,6 +163,11 @@ comes with part 10.
   the phones show.
 - Ends: all players gone, 60 seconds without input, the operator's token.
 - The phone's screens for each state.
+- With several displays (part 10): opening a game from another display
+  makes it active (a `Call::Shift` to the bridge, as the development port
+  sends now); the queue is shared, the next lobby is on the display of the
+  first player queued; rematch only on the same display. The captain knows
+  each player's display from `Aboard`.
 
 ## 5. State from the game to the controller
 
@@ -229,23 +234,58 @@ Goal: what the prototype did not cover.
 
 ## 10. One installation, several displays
 
-Status: open
+Status: done
 
 Goal: one captain, gangway and crew play on one display at a time, chosen
 by the QR code a player scans, as ADRs 18 and 20 say.
 
-- The captain's configuration lists the displays, each with a name and its
-  Pixelflut address; one of them is active.
-- harbour serves one installation: one token for gangway instead of one per
-  display; gangway tells harbour the display names when it docks.
-  `/d/NAME` stays; harbour passes the name with the offer, gangway passes
-  it to the captain with the player. The NixOS module follows.
-- A message from captain to sailors changes the display (address and
-  size); sailors leave the old display and draw on the new one. Sailors
-  that log in later get the active display in `Welcome`.
-- The lifecycle (part 4) with displays: opening a game from another
-  display makes it active; the queue is shared, the next lobby is on the
-  display of the first player queued; rematch only on the same display.
+Built:
+
+- captain: `--display NAME=HOST:PORT`, repeatable, the first active at
+  start (default `drydock=127.0.0.1:1337`). The crew holds the active
+  display (`Station`); a sailor gets it in `Welcome`. The bridge takes
+  `Call`s: input, `Aboard` (logged for now), and `Shift`, which asks the new
+  display for its size, ends the game, clears it, moves the crew and starts
+  the game anew there. Unknown, silent or the same display: nothing moves.
+  The development port takes `display NAME` for it, until part 4 lets
+  players do it.
+- Protocol: `Order::Moved` (captain to sailor), `Signal::Welcome` with the
+  display names, `Hail::Aboard` with a player's display. Still version 1.
+- sailor: `Moved` ends its stay; it takes its sprites off, logs in again
+  at once and draws on the display the `Welcome` names. The crew lets all
+  sailors go with `Moved`, so a sailor logging in again is not taken for a
+  twin of its old self.
+- gangway: no `--display`; it learns the names from the captain and docks
+  with them, `/api/dock?display=A&display=B`; it does not dock before. Each
+  offer carries its display; a phone's first welcome sends `Aboard`.
+- harbour: one token (`token` or `token_file` at the top of the file);
+  display names from gangway's last request for offers, any proper name
+  before that. One queue. `/api/answer/ID`. `check_name` now lives in
+  `pixelgischt::display`, which harbour uses.
+- NixOS module: `tokenFile` instead of `displays.NAME.tokenFile`.
+
+Tests: the crew's move, the sailor told and let go, the bridge's shift
+(and what does not shift), the development port's `display`, captain and
+gangway passing displays and `Aboard`, the sailor ending its stay on
+`Moved`; in process end to end, a crew moving from one drydock to another
+with the game starting there, and the whole chain from a phone's offer for
+a display through harbour and gangway to the captain; harbour's queue,
+names and token over HTTP.
+
+By hand: two drydocks (320x180 and 200x120), captain with both, a sailor
+binary. `display foyer` moved the pattern to the second drydock and
+cleared the first; `display hall` moved it back. The Nix package and the
+VM test's system build; the VM test itself needs KVM and was not run.
+
+Notes:
+
+- What gangway hears while the captain is away is dropped, `Aboard`
+  included; after a reconnect the captain does not know the players'
+  displays until they come aboard again. Part 4, with seats, has to
+  handle it.
+- Wakes on the old display may be cut short: the sailor stops its
+  connections right after taking its sprites off. The game is cleared
+  before the move, so there is little left to take off.
 
 ## Decided
 
