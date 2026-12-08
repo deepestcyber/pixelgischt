@@ -408,3 +408,52 @@ fn too_many_requests_at_once_are_turned_away() {
     // Once they are done, harbour takes requests again.
     assert_eq!(get(&format!("{base}/d/hall"), None).0, 200);
 }
+
+#[test]
+fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
+    let base = start(quick());
+    let url = format!("{base}/api/stats");
+    // Nothing yet.
+    assert_eq!(get(&url, None), (200, "null".to_string()));
+    let (status, page) = get(&format!("{base}/stats"), None);
+    assert_eq!(status, 200);
+    assert!(page.contains("No news from the captain yet."));
+    let stats = json!({
+        "display": "hall",
+        "game": "Pixel Pirates",
+        "sailors": [{
+            "name": "anna",
+            "since": 1_765_000_000u64,
+            "pixels_per_second": 1200,
+            "bytes_per_second": 24000,
+            "sprites": 3
+        }],
+        "totals": [{
+            "name": "anna",
+            "pixels": 5_000_000u64,
+            "bytes": 100_000_000u64,
+            "first": 1_764_000_000u64,
+            "last": 1_765_000_000u64
+        }]
+    });
+    // Only gangway may post them.
+    assert_eq!(post(&url, None, &stats.to_string()).0, 403);
+    assert_eq!(post(&url, Some("wrong"), &stats.to_string()).0, 403);
+    assert_eq!(post(&url, Some(TOKEN), &stats.to_string()).0, 200);
+    // Everyone may see them.
+    let (status, body) = get(&url, None);
+    assert_eq!(status, 200);
+    let shown = json(&body);
+    assert_eq!(shown["age"], 0);
+    assert_eq!(shown["game"], "Pixel Pirates");
+    assert_eq!(shown["totals"][0]["pixels"], 5_000_000);
+    let (_, page) = get(&format!("{base}/stats"), None);
+    assert!(page.contains("Pixel Pirates") && page.contains("<td>anna</td>"));
+    assert!(get(&format!("{base}/"), None).1.contains("/stats"));
+    // What does not fit is turned away, and the last good ones stay.
+    let mut bad = stats.clone();
+    bad["sailors"][0]["name"] = json!("<script>");
+    assert_eq!(post(&url, Some(TOKEN), &bad.to_string()).0, 400);
+    assert_eq!(post(&url, Some(TOKEN), "{}").0, 400);
+    assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");
+}

@@ -10,9 +10,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use pixelgischt::protocol::{Order, ProtocolError, Report, VERSION, read_frame, write_frame};
+use pixelgischt::protocol::{
+    Order, ProtocolError, Report, VERSION, check_sailor_name, read_frame, write_frame,
+};
 
-use crate::crew::{Crew, Joined};
+use crate::crew::{Crew, Joined, SailorId};
 
 /// How often the batch writer looks whether to stop.
 const LOOK: Duration = Duration::from_millis(50);
@@ -25,6 +27,8 @@ pub enum SailorError {
     NoHello,
     #[error("the sailor speaks protocol version {0}")]
     Version(u32),
+    #[error("{0}")]
+    Name(String),
     #[error("the sailor said Hello again")]
     HelloAgain,
     #[error("the sailor fell silent")]
@@ -52,20 +56,29 @@ pub fn serve(
     stream.set_nodelay(true)?;
     let mut input = BufReader::new(stream.try_clone()?);
     let out = Mutex::new(BufWriter::new(stream.try_clone()?));
-    let seed = match read_frame::<Report>(&mut input).map_err(silence)? {
-        Some(Report::Hello { version, seed }) if version == VERSION => seed,
-        Some(Report::Hello { version, .. }) => {
-            let reason = format!("protocol version {VERSION} only");
-            let mut out = lock(&out);
-            write_frame(&mut *out, &Order::Refused { reason })?;
-            out.flush()?;
+    let refuse = |reason: String| -> Result<(), SailorError> {
+        let mut out = lock(&out);
+        write_frame(&mut *out, &Order::Refused { reason })?;
+        out.flush()?;
+        Ok(())
+    };
+    let (seed, name) = match read_frame::<Report>(&mut input).map_err(silence)? {
+        Some(Report::Hello { version, .. }) if version != VERSION => {
+            refuse(format!("protocol version {VERSION} only"))?;
             return Err(SailorError::Version(version));
         }
+        Some(Report::Hello { seed, name, .. }) => match check_sailor_name(&name) {
+            Ok(()) => (seed, name),
+            Err(reason) => {
+                refuse(reason.clone())?;
+                return Err(SailorError::Name(reason));
+            }
+        },
         _ => return Err(SailorError::NoHello),
     };
     // Joined first, so that a move of the crew after the welcome reaches
     // the sailor.
-    let joined = crew.join(seed);
+    let joined = crew.join(seed, &name);
     let welcomed = {
         let mut out = lock(&out);
         let station = &joined.station;
@@ -92,7 +105,7 @@ pub fn serve(
     let gone = AtomicBool::new(false);
     let served = thread::scope(|scope| {
         let listener = scope.spawn(|| {
-            let heard = listen(&mut input, &out, crew);
+            let heard = listen(&mut input, &out, crew, id);
             gone.store(true, Ordering::Relaxed);
             heard
         });
@@ -111,12 +124,13 @@ pub fn serve(
     served
 }
 
-/// Answers the sailor's pings until it closes the connection or falls
-/// silent.
+/// Answers the pings of sailor `id` and takes its tallies, until it closes
+/// the connection or falls silent.
 fn listen(
     input: &mut impl io::Read,
     out: &Mutex<impl Write>,
     crew: &Crew,
+    id: SailorId,
 ) -> Result<(), SailorError> {
     loop {
         match read_frame::<Report>(input).map_err(silence)? {
@@ -132,6 +146,7 @@ fn listen(
                 )?;
                 out.flush()?;
             }
+            Some(Report::Tally { pixels, bytes }) => crew.tally(id, pixels, bytes),
             Some(Report::Hello { .. }) => return Err(SailorError::HelloAgain),
         }
     }
@@ -227,7 +242,20 @@ mod tests {
     }
 
     fn hello(sailor: &mut TcpStream, version: u32) {
-        write_frame(sailor, &Report::Hello { version, seed: 1 }).unwrap();
+        hello_as(sailor, version, "deck");
+    }
+
+    fn hello_as(sailor: &mut TcpStream, version: u32, name: &str) {
+        let name = name.to_string();
+        write_frame(
+            sailor,
+            &Report::Hello {
+                version,
+                seed: 1,
+                name,
+            },
+        )
+        .unwrap();
     }
 
     fn next(sailor: &mut TcpStream) -> Order {
@@ -315,6 +343,45 @@ mod tests {
             handle.join().unwrap(),
             Err(SailorError::Version(v)) if v == VERSION + 1
         ));
+    }
+
+    #[test]
+    fn refuses_improper_names() {
+        let crew = crew();
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello_as(&mut sailor, VERSION, "<b>bold</b>");
+        assert!(matches!(next(&mut sailor), Order::Refused { .. }));
+        assert!(matches!(handle.join().unwrap(), Err(SailorError::Name(_))));
+        assert_eq!(crew.totals().1, []);
+    }
+
+    #[test]
+    fn takes_the_sailors_tallies_under_its_name() {
+        let crew = crew();
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello_as(&mut sailor, VERSION, "anna");
+        assert!(matches!(next(&mut sailor), Order::Welcome { .. }));
+        write_frame(
+            &mut sailor,
+            &Report::Tally {
+                pixels: 12,
+                bytes: 240,
+            },
+        )
+        .unwrap();
+        // The ping after it shows the tally was read.
+        write_frame(&mut sailor, &Report::Ping { sent: 1 }).unwrap();
+        while !matches!(next(&mut sailor), Order::Pong { .. }) {}
+        let roster = crew.roster();
+        assert_eq!(roster.len(), 1);
+        assert_eq!(
+            (roster[0].name.as_str(), roster[0].pixels, roster[0].bytes),
+            ("anna", 12, 240)
+        );
+        drop(sailor);
+        handle.join().unwrap().unwrap();
+        let totals = crew.totals().1;
+        assert_eq!((totals[0].name.as_str(), totals[0].pixels), ("anna", 12));
     }
 
     #[test]

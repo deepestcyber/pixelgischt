@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use clap::Parser;
 use pixelgischt::Poi;
+use pixelgischt::protocol::check_sailor_name;
 
 /// Writes sprites to a Pixelflut display.
 #[derive(Debug, PartialEq, Parser)]
@@ -33,6 +34,16 @@ pub struct Config {
     /// and what to draw.
     #[arg(long, value_name = "HOST:PORT", conflicts_with = "velocity")]
     pub captain: Option<String>,
+
+    /// The sailor's name, which the captain counts its pixels under and
+    /// shows in public: letters, digits, -, _ and ., at most 24. Only for
+    /// following a captain.
+    #[arg(
+        long,
+        default_value = "anonymous",
+        value_parser = parse_name
+    )]
+    pub name: String,
 
     /// Connections to open to the display. A display may allow only one per
     /// host; the sailor goes on with those that work.
@@ -134,6 +145,11 @@ fn parse_poi(value: &str) -> Result<Poi, String> {
     .map_err(|e| e.to_string())
 }
 
+fn parse_name(value: &str) -> Result<String, String> {
+    check_sailor_name(value)?;
+    Ok(value.to_string())
+}
+
 fn parse_velocity(value: &str) -> Result<(f64, f64), String> {
     let (x, y) = value.split_once(',').ok_or("expected VX,VY")?;
     let number = |s: &str| {
@@ -220,9 +236,20 @@ mod tests {
         let config = parse(&["--captain", "ship:1339", "--connections", "2"]).unwrap();
         assert_eq!(config.captain.as_deref(), Some("ship:1339"));
         assert_eq!((config.display, config.sprites), (None, vec![]));
+        assert_eq!(config.name, "anonymous");
         assert!(parse(&["--captain", "c:1", "--display", "d:1"]).is_err());
         assert!(parse(&["--captain", "c:1", "--sprite", "a.png@0,0"]).is_err());
         assert!(parse(&["--captain", "c:1", "--velocity", "1,1"]).is_err());
+    }
+
+    #[test]
+    fn names_are_checked() {
+        let config = parse(&["--captain", "c:1", "--name", "deck-7"]).unwrap();
+        assert_eq!(config.name, "deck-7");
+        assert!(parse(&["--captain", "c:1", "--name", "two words"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--name", ""]).is_err());
+        let long = "n".repeat(25);
+        assert!(parse(&["--captain", "c:1", "--name", &long]).is_err());
     }
 
     #[test]

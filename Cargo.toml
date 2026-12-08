@@ -10,6 +10,9 @@ edition = "2024"
 pixelgischt = { path = "crates/pixelgischt" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+# The captain stores the sailors' totals when it is stopped (ADR 21):
+# SIGINT, and with `termination` SIGTERM and SIGHUP too.
+ctrlc = { version = "3.5.4", features = ["termination"] }
 # Game host (ADR 13): Luau, vendored, so no system Lua is needed.
 mlua = { version = "0.12.3", features = ["luau", "vendored"] }
 # X11 only: on Wayland under GNOME, minifb's Wayland backend gets no window

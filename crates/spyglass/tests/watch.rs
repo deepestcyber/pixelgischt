@@ -44,6 +44,7 @@ fn watches_a_login_both_ways() {
     let hello = Report::Hello {
         version: VERSION,
         seed: 9,
+        name: "deck".into(),
     };
     write_frame(&mut &sailor, &hello).unwrap();
     let welcome: Option<Order> = read_frame(&mut &sailor).unwrap();
@@ -59,7 +60,7 @@ fn watches_a_login_both_ways() {
     assert_eq!(lines.len(), 4, "{log}");
     assert_eq!(
         lines[0],
-        format!("1 sailor  Hello {{ version: {VERSION}, seed: 9 }}")
+        format!("1 sailor  Hello {{ version: {VERSION}, seed: 9, name: \"deck\" }}")
     );
     assert_eq!(
         lines[1],

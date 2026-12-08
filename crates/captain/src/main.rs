@@ -17,6 +17,7 @@ use captain::gangway::{self, Notice, Terms};
 use captain::input;
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
+use captain::stats;
 use helm::manifest::Manifest;
 use pixelgischt::quarters::Offering;
 
@@ -32,6 +33,14 @@ fn main() -> anyhow::Result<()> {
             .with_file_name("helm"),
     };
     let list = config.displays()?;
+    let stats_file = config.stats()?;
+    let totals = match &stats_file {
+        Some(path) => stats::load(path)?,
+        None => {
+            println!("captain: no file for the sailors' totals; they last as long as the captain");
+            Vec::new()
+        }
+    };
     let games = config.games()?;
     let mut berths = Vec::new();
     for (id, dir) in games.offered {
@@ -80,7 +89,8 @@ fn main() -> anyhow::Result<()> {
             size,
         },
     ));
-    // Nothing stops the captain yet but ending the process.
+    crew.restore(totals);
+    // Stopping the process stops the captain: SIGINT or SIGTERM, below.
     let stop = Arc::new(AtomicBool::new(false));
     {
         let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
@@ -108,6 +118,27 @@ fn main() -> anyhow::Result<()> {
             .name("gangway".into())
             .spawn(move || gangway::listen(gangways, terms, notice, send))
             .context("starting the gangway thread")?;
+    }
+    {
+        let (crew, stats_file) = (Arc::clone(&crew), stats_file.clone());
+        ctrlc::set_handler(move || {
+            // The last tallies go to the file before the captain ends.
+            if let Some(path) = &stats_file {
+                match stats::store_totals(&crew, path) {
+                    Ok(()) => println!("captain: totals stored in {}", path.display()),
+                    Err(e) => eprintln!("captain: storing the totals in {}: {e}", path.display()),
+                }
+            }
+            std::process::exit(0);
+        })
+        .context("setting the handler for stopping")?;
+    }
+    {
+        let (crew, notice, stop) = (Arc::clone(&crew), Arc::clone(&notice), Arc::clone(&stop));
+        thread::Builder::new()
+            .name("stats".into())
+            .spawn(move || stats::run(&crew, &notice, stats_file.as_deref(), &stop))
+            .context("starting the stats thread")?;
     }
     let launch = bridge::spawn(helm);
     let bridge = Bridge {

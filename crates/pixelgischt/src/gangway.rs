@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{Controller, Picture, Rig};
 use crate::game::Input;
 use crate::quarters::{Request, Status};
+use crate::stats::Stats;
 
 /// The version of this protocol.
 pub const VERSION: u32 = 1;
@@ -54,6 +55,9 @@ pub enum Signal {
     /// Where the installation stands: after `Welcome` and whenever it
     /// changes.
     Status(Status),
+    /// The sailors' statistics (ADR 21), for harbour: every few seconds
+    /// while they change.
+    Stats(Stats),
 }
 
 #[cfg(test)]
@@ -94,6 +98,11 @@ mod tests {
             Signal::Refused {
                 reason: "old".into(),
             },
+            Signal::Stats(Stats {
+                display: "hall".into(),
+                game: Some("Pixel Pirates".into()),
+                ..Stats::default()
+            }),
         ];
         let mut bytes = Vec::new();
         for hail in &hails {

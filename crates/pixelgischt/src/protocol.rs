@@ -27,13 +27,43 @@ pub const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Silence after which the other side counts as gone.
 pub const SILENCE: Duration = Duration::from_secs(3);
 
+/// How often a sailor sends [`Report::Tally`] (ADR 21).
+pub const TALLY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The longest name of a sailor, in characters.
+pub const MAX_SAILOR_NAME: usize = 24;
+
+/// Checks a sailor's name: ASCII letters, digits, `-`, `_` and `.`, 1 to
+/// [`MAX_SAILOR_NAME`] of them. Names are shown in public (ADR 21).
+pub fn check_sailor_name(name: &str) -> Result<(), String> {
+    let fits = !name.is_empty()
+        && name.len() <= MAX_SAILOR_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "sailor name {name:?}: letters, digits, -, _ and ., 1 to {MAX_SAILOR_NAME} of them"
+        ))
+    }
+}
+
 /// From sailor to captain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Report {
-    /// The first message.
-    Hello { version: u32, seed: u64 },
+    /// The first message; `name` as [`check_sailor_name`] wants it.
+    Hello {
+        version: u32,
+        seed: u64,
+        name: String,
+    },
     /// Asks for the time; `sent` is the sailor's own clock.
     Ping { sent: u64 },
+    /// The `PX` lines and bytes the sailor wrote to the display since it
+    /// logged in, every [`TALLY_INTERVAL`].
+    Tally { pixels: u64, bytes: u64 },
 }
 
 /// From captain to sailor.
@@ -341,8 +371,30 @@ mod tests {
         round_trip(Report::Hello {
             version: VERSION,
             seed: u64::MAX,
+            name: "deck-7".into(),
         });
         round_trip(Report::Ping { sent: 0 });
+        round_trip(Report::Tally {
+            pixels: 1 << 40,
+            bytes: u64::MAX,
+        });
+    }
+
+    #[test]
+    fn sailor_names_are_short_and_plain() {
+        for name in ["a", "Deck-7", "x_y.z", &"n".repeat(MAX_SAILOR_NAME)] {
+            assert_eq!(check_sailor_name(name), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            "two words",
+            "<b>",
+            "ümlaut",
+            "tab\t",
+            &"n".repeat(MAX_SAILOR_NAME + 1),
+        ] {
+            assert!(check_sailor_name(name).is_err(), "{name:?}");
+        }
     }
 
     #[test]

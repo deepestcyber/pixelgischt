@@ -99,6 +99,7 @@ fn listen(from: &mut BufReader<TcpStream>, board: &Board) -> Result<(), CaptainE
             }) => board.post(controller, pictures),
             Some(Signal::Rig(rig)) => board.rig(rig),
             Some(Signal::Status(status)) => board.status(status),
+            Some(Signal::Stats(stats)) => board.stats(stats),
             Some(other) => return Err(CaptainError::OutOfTurn(Box::new(other))),
             None => return Err(CaptainError::Closed),
         }

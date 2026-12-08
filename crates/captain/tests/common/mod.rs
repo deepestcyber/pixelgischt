@@ -30,7 +30,7 @@ use sailor::battery::{Battery, Painter};
 use sailor::captain::{CaptainError, Leave, Orders, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
-use sailor::output::{self, Aim};
+use sailor::output::{self, Aim, Tally};
 
 pub fn game(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -254,7 +254,7 @@ impl Sailor {
     pub fn new(captain: SocketAddr, seed: u64) -> Sailor {
         let stream = TcpStream::connect(captain).unwrap();
         stream.set_nodelay(true).unwrap();
-        let station = login(&mut &stream, &mut &stream, seed).unwrap();
+        let station = login(&mut &stream, &mut &stream, seed, "deck").unwrap();
         let painter = Painter {
             display: station.size,
             pois: Vec::new(),
@@ -264,16 +264,19 @@ impl Sailor {
         let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
         let fleet = Arc::new(Fleet::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
+        let tally = Arc::new(Tally::new());
         let connection = {
-            let (fleet, stop) = (Arc::clone(&fleet), Arc::clone(&stop));
+            let (fleet, tally, stop) = (Arc::clone(&fleet), Arc::clone(&tally), Arc::clone(&stop));
             let aim = Aim::new(&fleet, 0, 1);
             let display = station.display.clone();
-            thread::spawn(move || output::run_connection(&display, 0, &fleet, aim, None, &stop))
+            thread::spawn(move || {
+                output::run_connection(&display, 0, &fleet, aim, None, &tally, &stop)
+            })
         };
         let clock = Instant::now();
         let pinging = {
             let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop));
-            thread::spawn(move || ping(&mut out, clock, &stop))
+            thread::spawn(move || ping(&mut out, clock, &tally, &stop))
         };
         let obeying = {
             let stream = stream.try_clone().unwrap();

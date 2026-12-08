@@ -35,6 +35,17 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || gangway::captain::run(&addr, &hails, &board, &stop))
             .context("starting the captain thread")?;
     }
+    {
+        let (dock, board, stop) = (
+            Dock::new(&config.harbour, &token),
+            Arc::clone(&board),
+            Arc::clone(&stop),
+        );
+        thread::Builder::new()
+            .name("stats".into())
+            .spawn(move || dock::report(&dock, &board, dock::STATS_INTERVAL, &stop))
+            .context("starting the stats thread")?;
+    }
     let dock = Dock::new(&config.harbour, &token);
     dock::run(&dock, config.ip, &board, &send, &stop);
     Ok(())

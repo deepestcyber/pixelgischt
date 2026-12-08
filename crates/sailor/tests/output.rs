@@ -19,7 +19,7 @@ use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
 use sailor::fleet::Fleet;
-use sailor::output::{self, Aim};
+use sailor::output::{self, Aim, Tally};
 
 const SIZE: (u32, u32) = (64, 48);
 
@@ -83,7 +83,9 @@ impl Sailor {
                 let aim = Aim::new(&fleet, i, connections);
                 let (fleet, stop) = (Arc::clone(&fleet), Arc::clone(&stop));
                 let display = addr.to_string();
-                thread::spawn(move || output::run_connection(&display, i, &fleet, aim, None, &stop))
+                thread::spawn(move || {
+                    output::run_connection(&display, i, &fleet, aim, None, &Tally::new(), &stop)
+                })
             })
             .collect();
         Sailor {

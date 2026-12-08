@@ -557,7 +557,7 @@ mod tests {
     /// flag and the thread.
     fn run(dir: PathBuf) -> Running {
         let crew = Arc::new(Crew::new(Instant::now(), hall()));
-        let batches = crew.join(1).batches;
+        let batches = crew.join(1, "deck").batches;
         let (send, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let handle = {
@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn a_game_that_does_not_answer_in_time_is_over() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1).batches;
+        let batches = crew.join(1, "deck").batches;
         let (_send, calls) = mpsc::channel();
         let stop = AtomicBool::new(false);
         let pace = Pace {
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(crew.station(), displays().station("foyer").unwrap());
         // Let go, the sailor logs in again and finds the game anew, at the
         // foyer's size: in the state it gets, or in a batch soon after.
-        let again = crew.join(1);
+        let again = crew.join(1, "deck");
         assert_eq!(again.station.name, "foyer");
         let started = if again.state.len() > 1 {
             again.state.to_vec()
@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn players_open_play_and_end_a_game() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1).batches;
+        let batches = crew.join(1, "deck").batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
@@ -978,7 +978,7 @@ mod tests {
     #[test]
     fn opening_a_game_at_another_display_moves_the_crew_there() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1).batches;
+        let batches = crew.join(1, "deck").batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
@@ -1012,7 +1012,7 @@ mod tests {
                 &next(&batches)[..],
                 [Order::Moved { width: 30, .. }]
             ));
-            let again = crew.join(1);
+            let again = crew.join(1, "deck");
             assert_eq!(again.station.name, "foyer");
             let status = notice.read().status;
             assert_eq!(status.display, "foyer");

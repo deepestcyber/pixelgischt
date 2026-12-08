@@ -1,6 +1,7 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
 //! (ADR 18). Only outgoing HTTP(S); harbour never calls gangway. Each
 //! request for offers names the captain's displays, so harbour knows them.
+//! The sailors' statistics go to harbour too (ADR 21).
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use pixelgischt::gangway::Hail;
+use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
@@ -25,6 +27,9 @@ const RETRY: Duration = Duration::from_secs(2);
 
 /// Waits while the captain has not named its displays.
 const UNNAMED: Duration = Duration::from_millis(200);
+
+/// How often the sailors' statistics go to harbour, at most.
+pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockError {
@@ -109,6 +114,59 @@ impl Dock {
             200 => Ok(true),
             404 => Ok(false),
             status => Err(DockError::Status(status)),
+        }
+    }
+}
+
+impl Dock {
+    /// Posts the sailors' statistics; false when harbour takes none, as an
+    /// older one.
+    pub fn stats(&self, stats: &Stats) -> Result<bool, DockError> {
+        let url = format!("{}/api/stats", self.base);
+        let body = serde_json::to_string(stats)?;
+        let response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &self.authorization())
+            .header("Content-Type", "application/json")
+            .send(&body)?;
+        match response.status().as_u16() {
+            200 => Ok(true),
+            404 => Ok(false),
+            status => Err(DockError::Status(status)),
+        }
+    }
+}
+
+/// Posts the sailors' statistics on `board` to harbour each time they
+/// came, at most every `interval`, until `stop` is set.
+pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool) {
+    let mut sent = 0;
+    let mut refused = false;
+    while !stop.load(Ordering::Relaxed) {
+        if let (n, Some(stats)) = board.latest_stats()
+            && n != sent
+        {
+            match dock.stats(&stats) {
+                Ok(true) => {
+                    sent = n;
+                    refused = false;
+                }
+                Ok(false) => {
+                    // Once is enough to say.
+                    if !refused {
+                        eprintln!("gangway: harbour takes no statistics");
+                    }
+                    refused = true;
+                    sent = n;
+                }
+                Err(e) => eprintln!("gangway: posting the statistics: {e}"),
+            }
+        }
+        // Short naps, so stopping does not wait a whole interval.
+        let next = std::time::Instant::now() + interval;
+        while std::time::Instant::now() < next && !stop.load(Ordering::Relaxed) {
+            thread::sleep(UNNAMED.min(interval));
         }
     }
 }

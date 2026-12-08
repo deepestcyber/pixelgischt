@@ -5,6 +5,8 @@
 //! figurehead = "games/tracer"
 //! # The games on offer; by default games/tracer and games/pirates.
 //! games = ["games/tracer", "games/pirates"]
+//! # Where the sailors' totals are kept; by default nowhere.
+//! stats = "/var/lib/pixelgischt/totals"
 //!
 //! # The displays, the first active at start; names as on their QR codes.
 //! [[displays]]
@@ -77,6 +79,11 @@ pub struct Config {
     /// Where gangway logs in, which holds the players' phones, as HOST:PORT.
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1342")]
     pub gangway: String,
+
+    /// A file to keep the sailors' totals in, so that they outlast the
+    /// captain. By default they are kept only while it runs.
+    #[arg(long, value_name = "FILE")]
+    pub stats: Option<PathBuf>,
 }
 
 /// Reads `NAME=HOST:PORT`.
@@ -142,6 +149,8 @@ struct File {
     figurehead: Option<PathBuf>,
     #[serde(default)]
     games: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    stats: Option<PathBuf>,
 }
 
 /// The games, as the options or the file give them.
@@ -211,6 +220,18 @@ impl Config {
             figurehead,
             offered,
         })
+    }
+
+    /// The file for the sailors' totals: from the option if given, else
+    /// from the file; none by default.
+    pub fn stats(&self) -> Result<Option<PathBuf>, ConfigError> {
+        if self.stats.is_some() {
+            return Ok(self.stats.clone());
+        }
+        match &self.config {
+            Some(path) => Ok(self.file(path)?.stats),
+            None => Ok(None),
+        }
     }
 
     fn file(&self, path: &Path) -> Result<File, ConfigError> {
@@ -288,6 +309,7 @@ mod tests {
         assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
         assert_eq!(config.gangway, "127.0.0.1:1342");
+        assert_eq!(config.stats().unwrap(), None);
     }
 
     #[test]
@@ -311,6 +333,8 @@ mod tests {
             "0.0.0.0:3",
             "--gangway",
             "0.0.0.0:4",
+            "--stats",
+            "/var/totals",
         ])
         .unwrap();
         assert_eq!(
@@ -328,6 +352,7 @@ mod tests {
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
                 gangway: "0.0.0.0:4".into(),
+                stats: Some("/var/totals".into()),
             }
         );
         assert!(parse(&["--tick-rate", "0"]).is_err());
@@ -386,6 +411,7 @@ mod tests {
         std::fs::write(
             &path,
             "figurehead = \"games/bow\"\ngames = [\"games/tracer\", \"/opt/pirates\"]\n\
+             stats = \"/var/totals\"\n\
              [[displays]]\nname = \"hall\"\naddress = \"10.0.0.5:1337\"\n",
         )
         .unwrap();
@@ -401,7 +427,11 @@ mod tests {
                 ],
             }
         );
+        let stats = parse(&["--config", file]).unwrap().stats().unwrap();
+        assert_eq!(stats, Some(PathBuf::from("/var/totals")));
         // The options go first.
+        let options = parse(&["--config", file, "--stats", "here"]).unwrap();
+        assert_eq!(options.stats().unwrap(), Some(PathBuf::from("here")));
         let games = parse(&["--config", file, "--game", "x/duel", "--figurehead", "y"])
             .unwrap()
             .games()

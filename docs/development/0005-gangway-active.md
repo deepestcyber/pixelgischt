@@ -35,7 +35,7 @@ Status values: `open`, `in progress`, `done`.
 | 4b | Queue, rematch, display change by QR, operator's token | done |
 | 5 | Layouts, output and the phone's capabilities | done |
 | 6 | Pixel Pirates for up to 8, with its controller | done |
-| 7 | Sailor statistics, live and summed | open |
+| 7 | Sailor statistics, live and summed | done |
 | 8 | Figurehead: the display shows itself and how to join (after 9) | open |
 | 9 | Field tests: Android, several phones, event networks | open |
 | 10 | One installation, several displays | done |
@@ -533,7 +533,7 @@ Notes:
 
 ## 7. Sailor statistics
 
-Status: open
+Status: done
 
 Goal: sailor operators see what their sailors sent, as ADR 21 says.
 
@@ -544,6 +544,35 @@ Goal: sailor operators see what their sailors sent, as ADR 21 says.
 - The captain sends live values and totals through gangway to harbour; a
   public page for the installation shows them, with the game being played
   and the active display.
+
+Built:
+
+- sailor: `--name` (default `anonymous`; ASCII letters, digits, `-`, `_`,
+  `.`, at most 24, checked by `pixelgischt::protocol::check_sailor_name`),
+  sent in `Hello`. Every connection counts the `PX` lines and bytes of each
+  write that went through whole, in one `Tally` for the process; the ping
+  thread sends what was counted since the login as `Report::Tally` every
+  2 s. The captain refuses improper names.
+- captain: the crew keeps, per sailor, its name, when it logged in and its
+  last tally; what is new goes to the totals of its name (pixels, bytes,
+  first and last seen). A count that goes back starts anew from there.
+  `--stats FILE` (or `stats` in the config file) keeps the totals in a
+  text file, a line per name, read at start (a broken file stops the
+  start rather than being overwritten) and written through `FILE.tmp` and a
+  rename every 2 s while they change. A thread posts `Stats` on the notice
+  every 2 s: display, game running by its name, per sailor the rates over
+  the last 10 s and its sprites, the 200 totals with the most pixels;
+  gangway gets them as `Signal::Stats`.
+- gangway posts them to harbour's `POST /api/stats` at most every 5 s; an
+  older harbour without it answers 404, which gangway says once.
+- harbour keeps the last ones and shows them at `/stats` (server-rendered,
+  reloads every 10 s, flags them after a minute without news) and as JSON
+  at `/api/stats`; the index links to the page.
+
+- On SIGINT, SIGTERM or SIGHUP the captain stores the totals once more
+  and ends (`ctrlc` with `termination`); before, it ended without a word.
+- harbour on pg.rangur.com shows the page once it is updated there; an
+  older harbour only costs gangway one line in its log.
 
 ## 8. Figurehead
 

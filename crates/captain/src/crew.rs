@@ -7,13 +7,17 @@
 //! sprites they draw. When a sailor logs in or goes, sprites drawn by fewer
 //! sailors than their weight asks for are handed to more; nothing else
 //! moves. A sailor gets a batch only when there is something for it.
+//!
+//! The crew also keeps what the sailors say they sent (ADR 21): per sailor
+//! for this stay, and per name over all stays.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use pixelgischt::protocol::Order;
+use pixelgischt::stats::Total;
 
 use crate::chart::Chart;
 
@@ -58,10 +62,28 @@ pub struct Joined {
     pub twin: bool,
 }
 
+/// A sailor logged in, as [`Crew::roster`] shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aboard {
+    pub id: SailorId,
+    pub name: String,
+    /// When it logged in, in seconds since the Unix epoch.
+    pub since: u64,
+    /// `PX` lines and bytes it sent in this stay, as it says.
+    pub pixels: u64,
+    pub bytes: u64,
+    /// The sprites it draws.
+    pub sprites: u32,
+}
+
 #[derive(Debug)]
 struct Member {
     send: Sender<Batch>,
     seed: u64,
+    name: String,
+    since: u64,
+    pixels: u64,
+    bytes: u64,
     /// Opaque pixels of the sprites it draws.
     load: u64,
     sprites: BTreeSet<u32>,
@@ -81,6 +103,10 @@ struct Inner {
     weights: HashMap<u32, f32>,
     /// Opaque pixels in a frame of each image, on average.
     pixels: HashMap<u32, u64>,
+    /// What the sailors of each name sent over all their stays.
+    totals: BTreeMap<String, Total>,
+    /// Counts the changes to `totals`.
+    tallied: u64,
 }
 
 impl Crew {
@@ -127,10 +153,11 @@ impl Crew {
         self.clock
     }
 
-    /// A sailor with `seed` joins. Sprites that want more sailors than they
-    /// have are handed to it, or to others with less load.
-    pub fn join(&self, seed: u64) -> Joined {
+    /// A sailor with `seed` joins under `name`. Sprites that want more
+    /// sailors than they have are handed to it, or to others with less load.
+    pub fn join(&self, seed: u64, name: &str) -> Joined {
         let now = self.now();
+        let since = unix_now();
         let mut inner = self.lock();
         let twin = inner.sailors.values().any(|m| m.seed == seed);
         let id = inner.next;
@@ -141,10 +168,15 @@ impl Crew {
             Member {
                 send,
                 seed,
+                name: name.to_string(),
+                since,
+                pixels: 0,
+                bytes: 0,
                 load: 0,
                 sprites: BTreeSet::new(),
             },
         );
+        inner.count(name, 0, 0, since);
         inner.prune(now);
         let mut out = inner.rebalance();
         let mut state = inner.chart.images();
@@ -226,6 +258,55 @@ impl Crew {
         inner.send(out, now);
     }
 
+    /// Sailor `id` says it sent `pixels` and `bytes` since it logged in;
+    /// what is new goes to the totals of its name. Less than before, as
+    /// from a sailor that lost count, starts counting anew from there.
+    pub fn tally(&self, id: SailorId, pixels: u64, bytes: u64) {
+        let now = unix_now();
+        let mut inner = self.lock();
+        let Some(member) = inner.sailors.get_mut(&id) else {
+            return;
+        };
+        let new = (
+            pixels.saturating_sub(member.pixels),
+            bytes.saturating_sub(member.bytes),
+        );
+        member.pixels = pixels;
+        member.bytes = bytes;
+        let name = member.name.clone();
+        inner.count(&name, new.0, new.1, now);
+    }
+
+    /// The sailors logged in, the first to log in first.
+    pub fn roster(&self) -> Vec<Aboard> {
+        self.lock()
+            .sailors
+            .iter()
+            .map(|(&id, m)| Aboard {
+                id,
+                name: m.name.clone(),
+                since: m.since,
+                pixels: m.pixels,
+                bytes: m.bytes,
+                sprites: u32::try_from(m.sprites.len()).unwrap_or(u32::MAX),
+            })
+            .collect()
+    }
+
+    /// The totals per name, and a number that changes whenever they do.
+    pub fn totals(&self) -> (u64, Vec<Total>) {
+        let inner = self.lock();
+        (inner.tallied, inner.totals.values().cloned().collect())
+    }
+
+    /// Takes up `totals` stored earlier, before any sailor joins.
+    pub fn restore(&self, totals: Vec<Total>) {
+        let mut inner = self.lock();
+        for total in totals {
+            inner.totals.insert(total.name.clone(), total);
+        }
+    }
+
     /// Sailors logged in.
     pub fn sailors(&self) -> usize {
         self.lock().sailors.len()
@@ -258,6 +339,24 @@ impl Crew {
 }
 
 impl Inner {
+    /// Adds `pixels` and `bytes` to the totals of `name`, seen at `now`.
+    fn count(&mut self, name: &str, pixels: u64, bytes: u64, now: u64) {
+        let total = self
+            .totals
+            .entry(name.to_string())
+            .or_insert_with(|| Total {
+                name: name.to_string(),
+                pixels: 0,
+                bytes: 0,
+                first: now,
+                last: now,
+            });
+        total.pixels = total.pixels.saturating_add(pixels);
+        total.bytes = total.bytes.saturating_add(bytes);
+        total.last = total.last.max(now);
+        self.tallied += 1;
+    }
+
     /// How many sailors sprite `sprite` wants.
     fn wanted(&self, sprite: u32) -> usize {
         let n = self.sailors.len();
@@ -370,6 +469,13 @@ impl Inner {
     }
 }
 
+/// Seconds since the Unix epoch.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// Opaque pixels in a frame of an `Image` order, on average.
 fn opaque(image: &Order) -> u64 {
     match image {
@@ -420,13 +526,13 @@ mod tests {
     #[test]
     fn a_full_weight_sprite_goes_to_every_sailor_and_late_ones_get_the_state() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let early = crew.join(1);
+        let early = crew.join(1, "deck");
         assert!(matches!(early.state[..], [Order::Tick { n: 0, .. }]));
         crew.order(4, vec![image(1, 5), place(7, 1)], &[]);
         let batch = early.batches.recv().unwrap();
         assert_eq!(batch[..2], [image(1, 5), place(7, 1)]);
         assert!(matches!(batch[2], Order::Tick { n: 4, .. }));
-        let late = crew.join(2);
+        let late = crew.join(2, "deck");
         assert_eq!(late.state[..2], [image(1, 5), place(7, 1)]);
         assert!(matches!(late.state[2], Order::Tick { n: 4, .. }));
         assert!(!late.twin);
@@ -443,7 +549,7 @@ mod tests {
     #[test]
     fn light_sprites_go_to_a_share_with_the_least_load() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let sailors: Vec<Joined> = (0..4).map(|seed| crew.join(seed)).collect();
+        let sailors: Vec<Joined> = (0..4).map(|seed| crew.join(seed, "deck")).collect();
         crew.order(1, vec![image(1, 10), image(2, 1)], &[]);
         // A quarter of four: one sailor each, the least loaded first.
         crew.order(
@@ -482,8 +588,8 @@ mod tests {
     #[test]
     fn a_lost_sailors_sprites_go_to_others() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1);
-        let b = crew.join(2);
+        let a = crew.join(1, "deck");
+        let b = crew.join(2, "deck");
         crew.order(
             1,
             vec![image(1, 3), place(1, 1), place(2, 1)],
@@ -504,13 +610,13 @@ mod tests {
     #[test]
     fn a_new_sailor_takes_what_wants_more_sailors() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1);
+        let a = crew.join(1, "deck");
         crew.order(1, vec![image(1, 3), place(1, 1), place(2, 1)], &[(2, 0.5)]);
-        let b = crew.join(2);
+        let b = crew.join(2, "deck");
         // Full weight: both. Half of two: one, already drawn by a.
         assert_eq!(crew.drawn_by(b.id), [1]);
         assert_eq!(b.state[..2], [image(1, 3), place(1, 1)]);
-        let c = crew.join(3);
+        let c = crew.join(3, "deck");
         // Full weight: c as well. Half of three: two, a and the one of b
         // and c with the lower id, both drawing sprite 1.
         assert_eq!(crew.drawn_by(c.id), [1]);
@@ -522,7 +628,7 @@ mod tests {
     fn sprites_wait_for_a_sailor() {
         let crew = Crew::new(Instant::now(), Station::default());
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
-        let a = crew.join(1);
+        let a = crew.join(1, "deck");
         assert_eq!(a.state[..2], [image(1, 3), place(1, 1)]);
         assert_eq!(crew.drawn_by(a.id), [1]);
     }
@@ -535,9 +641,9 @@ mod tests {
             size: (64, 32),
         };
         let crew = Crew::new(Instant::now(), hall.clone());
-        let a = crew.join(1);
+        let a = crew.join(1, "deck");
         assert_eq!(a.station, hall);
-        let gone = crew.join(2);
+        let gone = crew.join(2, "deck");
         drop(gone.batches);
         let foyer = Station {
             name: "foyer".into(),
@@ -561,7 +667,7 @@ mod tests {
             a.batches.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
-        let again = crew.join(1);
+        let again = crew.join(1, "deck");
         assert_eq!(again.station, foyer);
         assert!(!again.twin);
     }
@@ -569,8 +675,8 @@ mod tests {
     #[test]
     fn clear_reaches_everyone_and_frees_the_load() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1);
-        let b = crew.join(1);
+        let a = crew.join(1, "deck");
+        let b = crew.join(1, "deck");
         assert!(b.twin);
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
         take(&a.batches);
@@ -579,5 +685,52 @@ mod tests {
         assert_eq!(take(&a.batches), [Order::Clear]);
         assert_eq!(take(&b.batches), [Order::Clear]);
         assert_eq!(crew.drawn_by(a.id), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn tallies_add_up_per_name_over_stays() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        let before = unix_now();
+        crew.restore(vec![Total {
+            name: "anna".into(),
+            pixels: 100,
+            bytes: 1000,
+            first: 5,
+            last: 6,
+        }]);
+        let anna = crew.join(1, "anna");
+        let bo = crew.join(2, "bo");
+        crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
+        crew.tally(anna.id, 10, 200);
+        crew.tally(anna.id, 25, 500);
+        crew.tally(bo.id, 7, 70);
+        let roster = crew.roster();
+        assert_eq!(
+            roster
+                .iter()
+                .map(|a| (a.name.as_str(), a.pixels, a.bytes, a.sprites))
+                .collect::<Vec<_>>(),
+            [("anna", 25, 500, 1), ("bo", 7, 70, 1)]
+        );
+        assert!(roster.iter().all(|a| a.since >= before));
+        let (seen, totals) = crew.totals();
+        assert_eq!(totals[0].name, "anna");
+        assert_eq!((totals[0].pixels, totals[0].bytes), (125, 1500));
+        assert_eq!((totals[0].first, totals[0].last >= before), (5, true));
+        assert_eq!((totals[1].pixels, totals[1].first >= before), (7, true));
+        // Another stay of the same name adds to it; a count that went back
+        // starts anew from there.
+        crew.leave(anna.id);
+        let again = crew.join(3, "anna");
+        crew.tally(again.id, 4, 40);
+        crew.tally(again.id, 1, 10);
+        crew.tally(again.id, 3, 30);
+        let (changed, totals) = crew.totals();
+        assert!(changed > seen);
+        assert_eq!((totals[0].pixels, totals[0].bytes), (131, 1560));
+        // A sailor gone tallies nothing.
+        crew.tally(anna.id, 1000, 1000);
+        assert_eq!(crew.totals().1[0].pixels, 131);
+        assert_eq!(crew.roster().len(), 2);
     }
 }

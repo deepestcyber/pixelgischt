@@ -22,6 +22,7 @@ use sailor::battery::{Battery, Painter};
 use sailor::captain::{BURST, Orders, Pace, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
+use sailor::output::Tally;
 
 const PACE: Pace = Pace {
     silence: SILENCE,
@@ -53,7 +54,7 @@ fn the_sailor_knows_the_captains_clock() {
     let sailor_clock = Instant::now();
     let stream = TcpStream::connect(captain_addr).unwrap();
     stream.set_nodelay(true).unwrap();
-    let station = login(&mut &stream, &mut &stream, 1).unwrap();
+    let station = login(&mut &stream, &mut &stream, 1, "deck").unwrap();
     let painter = Painter {
         display: station.size,
         pois: Vec::new(),
@@ -63,7 +64,7 @@ fn the_sailor_knows_the_captains_clock() {
     let stop_sailor = Arc::new(AtomicBool::new(false));
     let pinging = {
         let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop_sailor));
-        thread::spawn(move || ping(&mut out, sailor_clock, &stop))
+        thread::spawn(move || ping(&mut out, sailor_clock, &Tally::new(), &stop))
     };
     let obeying = thread::spawn(move || {
         let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);

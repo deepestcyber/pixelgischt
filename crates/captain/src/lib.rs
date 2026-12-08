@@ -10,3 +10,4 @@ pub mod gangway;
 pub mod input;
 pub mod quarters;
 pub mod sailor;
+pub mod stats;

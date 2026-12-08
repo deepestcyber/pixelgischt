@@ -44,8 +44,9 @@ of its own: `Remove`, `Loop`, `Hold`.
 
 | Variant | Fields | Meaning |
 | --- | --- | --- |
-| `Hello` | `version: u32`, `seed: u64` | First message. `version` is 1. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). |
+| `Hello` | `version: u32`, `seed: u64`, `name: String` | First message. `version` is 1. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). `name` is the name its operator gave it, which the captain counts its pixels under and harbour shows in public ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)): ASCII letters, digits, `-`, `_` and `.`, 1 to 24 of them. The captain refuses other names. |
 | `Ping` | `sent: u64` | Asks for the time. `sent` is the sailor's own monotonic clock, in microseconds since the sailor started. First right after `Welcome`, then at least once a second (see [Liveness](#liveness)); the sailor sends a few in quick succession at first, for a good estimate soon. |
+| `Tally` | `pixels: u64`, `bytes: u64` | The `PX` lines and bytes the sailor wrote to the display since it logged in, over all its connections; every 2 seconds. The captain adds what is new to the totals of the sailor's name. Nobody checks the numbers. |
 
 ## Orders: captain to sailor
 
@@ -153,6 +154,7 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): right after `Welcome`, and again whenever a game starts. |
 | `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
 | `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`), the phase: `Free`; `Lobby { game, display, opener, seats, invited }`, `invited` the last game's players for whom seats are kept; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats }`. Seats as `{ number, name }` in the order they came. Right after `Welcome`, and whenever it changes. |
+| `Stats` | `Stats { display, game, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs), per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. After the rest that follows `Welcome`, once there are any, and every 2 seconds while they change. |
 
 A second `Hello`, or anything before the first, ends the connection.
 gangway connects again a second later; what comes while the captain is away
@@ -235,6 +237,9 @@ displays, harbour takes any proper name (lower-case letters, digits and
 | `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display not named |
 | `GET /api/dock?display=NAME...` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, or when a newer request of gangway took over; 400 without displays, with a bad name or more than 64; 403 without the token |
 | `POST /api/answer/ID` | 200; 404 when the phone no longer waits; 403 without the token |
+| `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s: 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without the token |
+| `GET /api/stats` | the `Stats` posted last, with `age` in seconds; `null` before any came |
+| `GET /stats` | the public page with the statistics; it reloads every 10 s and says so when they are a minute old |
 
 Any request gets 503 while 256 others are being served. Behind a reverse
 proxy (`forwarded = true`), the address for the limit is the last entry of

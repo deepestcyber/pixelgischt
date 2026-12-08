@@ -13,6 +13,7 @@ pub mod motion;
 pub mod poi;
 pub mod protocol;
 pub mod quarters;
+pub mod stats;
 
 pub use broadside::Broadside;
 pub use color::Color;

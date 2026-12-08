@@ -157,7 +157,7 @@ fn traffic_in_a_battle() {
             let crew = Crew::new(Instant::now(), Default::default());
             let (ids, joined): (Vec<_>, Vec<Receiver<Batch>>) = (0..sailors)
                 .map(|seed| {
-                    let j = crew.join(seed);
+                    let j = crew.join(seed, "deck");
                     (j.id, j.batches)
                 })
                 .unzip();

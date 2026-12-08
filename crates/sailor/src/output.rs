@@ -20,7 +20,7 @@
 use std::io::{self, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -205,15 +205,47 @@ fn share_of(broadside: &Broadside, offset: usize) -> f64 {
     }
 }
 
+/// What the sailor wrote to the display, over all its connections, since
+/// it started: `PX` lines and bytes (ADR 21).
+#[derive(Debug, Default)]
+pub struct Tally {
+    pixels: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl Tally {
+    pub fn new() -> Tally {
+        Tally::default()
+    }
+
+    /// Counts `written`, whole lines that went to the display.
+    pub fn add(&self, written: &[u8]) {
+        let lines = written.iter().filter(|&&b| b == b'\n').count();
+        self.pixels.fetch_add(lines as u64, Ordering::Relaxed);
+        self.bytes
+            .fetch_add(written.len() as u64, Ordering::Relaxed);
+    }
+
+    /// The `PX` lines and bytes so far.
+    pub fn read(&self) -> (u64, u64) {
+        (
+            self.pixels.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// Fires the fleet's broadsides at `out`, round after round, interleaved,
 /// from where `aim` is, until `stop` is set or a write fails. New broadsides
 /// in the fleet are taken up at the next write, after firing their salvos
 /// once. `aim` is left where it got to; a salvo cut by a failed write is
-/// fired again whole. Every write ends on a whole line.
+/// fired again whole. Every write ends on a whole line; those that succeed
+/// are counted in `tally`.
 pub fn fire(
     out: &mut impl Write,
     fleet: &Fleet,
     aim: &mut Aim,
+    tally: &Tally,
     stop: &AtomicBool,
 ) -> io::Result<()> {
     while !stop.load(Ordering::Relaxed) {
@@ -221,6 +253,7 @@ pub fn fire(
         if !aim.salvos.is_empty() {
             for salvo in &aim.salvos {
                 out.write_all(salvo.bytes())?;
+                tally.add(salvo.bytes());
             }
             aim.salvos.clear();
         }
@@ -230,6 +263,7 @@ pub fn fire(
             continue;
         }
         out.write_all(&aim.buffer)?;
+        tally.add(&aim.buffer);
     }
     Ok(())
 }
@@ -237,13 +271,15 @@ pub fn fire(
 /// One connection to the display, kept up until `stop` is set: connects,
 /// streams, and on failure waits and reconnects, going on at the next line.
 ///
-/// `first` is an already open connection to start with, if any.
+/// `first` is an already open connection to start with, if any. What is
+/// written is counted in `tally`.
 pub fn run_connection(
     display: &str,
     index: usize,
     fleet: &Fleet,
     mut aim: Aim,
     first: Option<TcpStream>,
+    tally: &Tally,
     stop: &AtomicBool,
 ) {
     let mut backoff = MIN_BACKOFF;
@@ -259,7 +295,7 @@ pub fn run_connection(
             }
         };
         let connected = Instant::now();
-        let Err(e) = fire(&mut stream, fleet, &mut aim, stop) else {
+        let Err(e) = fire(&mut stream, fleet, &mut aim, tally, stop) else {
             return;
         };
         // A refused connection still takes the first writes into the socket
@@ -350,7 +386,13 @@ mod tests {
     /// Accepts everything, up to `limit` bytes.
     fn capture(fleet: &Fleet, aim: &mut Aim, limit: usize) -> Vec<u8> {
         let mut sink = Sink::new(limit);
-        let _ = fire(&mut sink, fleet, aim, &AtomicBool::new(false));
+        let _ = fire(
+            &mut sink,
+            fleet,
+            aim,
+            &Tally::new(),
+            &AtomicBool::new(false),
+        );
         sink.written
     }
 
@@ -416,11 +458,42 @@ mod tests {
     }
 
     #[test]
+    fn the_tally_counts_what_was_written_whole() {
+        let fleet = Fleet::new(vec![broadside(40, 40, 1), broadside(7, 7, 2)]);
+        let mut aim = Aim::new(&fleet, 0, 1);
+        let tally = Tally::new();
+        // A few writes, then one cut short, which is not counted.
+        let mut sink = Sink::new(CHUNK * 3 + 5);
+        assert!(fire(&mut sink, &fleet, &mut aim, &tally, &AtomicBool::new(false)).is_err());
+        let (pixels, bytes) = tally.read();
+        assert!(
+            bytes >= CHUNK as u64 && bytes < sink.written.len() as u64,
+            "{bytes}"
+        );
+        let whole = &sink.written[..bytes as usize];
+        assert!(whole.ends_with(b"\n"));
+        assert_eq!(lines(whole).len() as u64, pixels);
+        // Salvos count too.
+        let tally = Tally::new();
+        tally.add(b"PX 1 2 ffffff\nPX 3 4 000000\n");
+        assert_eq!(tally.read(), (2, 28));
+    }
+
+    #[test]
     fn after_a_failed_write_every_broadside_is_at_a_line_start() {
         let fleet = Fleet::new(vec![broadside(40, 40, 1), broadside(7, 7, 2)]);
         let mut aim = Aim::new(&fleet, 0, 1);
         let mut sink = Sink::new(25); // somewhere inside the second line
-        assert!(fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false)).is_err());
+        assert!(
+            fire(
+                &mut sink,
+                &fleet,
+                &mut aim,
+                &Tally::new(),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
         for (b, &offset) in aim.broadsides.iter().zip(&aim.offsets) {
             assert!(is_line_start(b.bytes(), offset));
         }
@@ -503,7 +576,13 @@ mod tests {
         // Swapped right after the first write.
         sink.swap = Some((&fleet, 1, vec![new.clone()]));
         let mut aim = Aim::new(&fleet, 0, 1);
-        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+        let _ = fire(
+            &mut sink,
+            &fleet,
+            &mut aim,
+            &Tally::new(),
+            &AtomicBool::new(false),
+        );
         // Every write ends on a whole line, so what follows a swap, new
         // broadsides or a salvo, never runs into a cut line.
         let lines: Vec<&str> = std::str::from_utf8(&sink.written)
@@ -554,7 +633,13 @@ mod tests {
             });
             let mut aim = Aim::new(&fleet, 0, 1);
             // Ends when the sink is full.
-            let result = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+            let result = fire(
+                &mut sink,
+                &fleet,
+                &mut aim,
+                &Tally::new(),
+                &AtomicBool::new(false),
+            );
             assert!(result.is_err());
         });
         assert!(sink.written.starts_with(line.bytes()));
@@ -572,7 +657,13 @@ mod tests {
         fleet.store(vec![sprite.clone()], Some(second.clone()));
         let round = sprite.bytes().len();
         let mut sink = Sink::new(first.bytes().len() + second.bytes().len() + round * 3);
-        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+        let _ = fire(
+            &mut sink,
+            &fleet,
+            &mut aim,
+            &Tally::new(),
+            &AtomicBool::new(false),
+        );
         let salvos = [first.bytes(), second.bytes()].concat();
         assert!(sink.written.starts_with(&salvos));
         // Then only the sprite, round after round: no salvo again.
@@ -589,9 +680,24 @@ mod tests {
         let mut aim = Aim::new(&fleet, 0, 1);
         fleet.store(vec![sprite.clone()], Some(salvo.clone()));
         let mut cut = Sink::new(10);
-        assert!(fire(&mut cut, &fleet, &mut aim, &AtomicBool::new(false)).is_err());
+        assert!(
+            fire(
+                &mut cut,
+                &fleet,
+                &mut aim,
+                &Tally::new(),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
         let mut sink = Sink::new(salvo.bytes().len() + 5);
-        let _ = fire(&mut sink, &fleet, &mut aim, &AtomicBool::new(false));
+        let _ = fire(
+            &mut sink,
+            &fleet,
+            &mut aim,
+            &Tally::new(),
+            &AtomicBool::new(false),
+        );
         assert!(sink.written.starts_with(salvo.bytes()));
     }
 
@@ -676,7 +782,13 @@ mod tests {
                     rng: Xoshiro256PlusPlus::seed_from_u64(rng.random()),
                     next_swap: rng.random_range(1..=50_000),
                 };
-                let result = fire(&mut out, &fleet, &mut aim, &AtomicBool::new(false));
+                let result = fire(
+                    &mut out,
+                    &fleet,
+                    &mut aim,
+                    &Tally::new(),
+                    &AtomicBool::new(false),
+                );
                 assert!(result.is_err());
                 let text = std::str::from_utf8(&out.written).unwrap();
                 let mut lines: Vec<&str> = text.split('\n').collect();

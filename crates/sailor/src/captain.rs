@@ -16,13 +16,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pixelgischt::protocol::{
-    Order, PING_INTERVAL, ProtocolError, Report, VERSION, read_frame, write_frame,
+    Order, PING_INTERVAL, ProtocolError, Report, TALLY_INTERVAL, VERSION, read_frame, write_frame,
 };
 
 use crate::battery::Battery;
 use crate::clock::Clock;
 use crate::fleet::Fleet;
 pub use crate::orders::Orders;
+use crate::output::Tally;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptainError {
@@ -68,17 +69,20 @@ pub enum Leave {
     Moved(Station),
 }
 
-/// Logs in: says hello with `seed` and reads the captain's answer.
+/// Logs in: says hello with `seed` and `name` and reads the captain's
+/// answer.
 pub fn login(
     input: &mut impl Read,
     out: &mut impl Write,
     seed: u64,
+    name: &str,
 ) -> Result<Station, CaptainError> {
     write_frame(
         out,
         &Report::Hello {
             version: VERSION,
             seed,
+            name: name.to_string(),
         },
     )?;
     out.flush().map_err(ProtocolError::from)?;
@@ -110,8 +114,17 @@ pub const BURST: u32 = 5;
 pub const BURST_GAP: Duration = Duration::from_millis(50);
 
 /// Sends a [`BURST`] of pings, then one every [`PING_INTERVAL`], with the
-/// time since `clock`, until `stop` is set or writing fails.
-pub fn ping(out: &mut impl Write, clock: Instant, stop: &AtomicBool) -> Result<(), ProtocolError> {
+/// time since `clock`, until `stop` is set or writing fails. With a ping
+/// every [`TALLY_INTERVAL`] goes what `tally` counted since this started:
+/// since the login.
+pub fn ping(
+    out: &mut impl Write,
+    clock: Instant,
+    tally: &Tally,
+    stop: &AtomicBool,
+) -> Result<(), ProtocolError> {
+    let base = tally.read();
+    let mut tallied = Instant::now();
     let mut sent = 0;
     while !stop.load(Ordering::Relaxed) {
         write_frame(
@@ -120,6 +133,17 @@ pub fn ping(out: &mut impl Write, clock: Instant, stop: &AtomicBool) -> Result<(
                 sent: micros(clock),
             },
         )?;
+        if tallied.elapsed() >= TALLY_INTERVAL {
+            let (pixels, bytes) = tally.read();
+            write_frame(
+                out,
+                &Report::Tally {
+                    pixels: pixels - base.0,
+                    bytes: bytes - base.1,
+                },
+            )?;
+            tallied = Instant::now();
+        }
         out.flush()?;
         sent += 1;
         let gap = if sent < BURST {
@@ -331,12 +355,13 @@ mod tests {
     #[test]
     fn login_says_hello_and_reads_the_welcome() {
         let mut sent = Vec::new();
-        let station = login(&mut &frames(&[welcome()])[..], &mut sent, 42).unwrap();
+        let station = login(&mut &frames(&[welcome()])[..], &mut sent, 42, "deck").unwrap();
         assert_eq!(
             read_frame::<Report>(&mut &sent[..]).unwrap(),
             Some(Report::Hello {
                 version: VERSION,
-                seed: 42
+                seed: 42,
+                name: "deck".into(),
             })
         );
         assert_eq!(
@@ -351,7 +376,7 @@ mod tests {
     #[test]
     fn login_fails_without_welcome() {
         let mut sink = Vec::new();
-        let mut attempt = |orders: &[Order]| login(&mut &frames(orders)[..], &mut sink, 1);
+        let mut attempt = |orders: &[Order]| login(&mut &frames(orders)[..], &mut sink, 1, "a");
         assert!(matches!(attempt(&[]), Err(CaptainError::Closed)));
         assert!(matches!(
             attempt(&[Order::Tick { n: 0, t: 0 }]),
@@ -362,7 +387,7 @@ mod tests {
             Err(CaptainError::Refused(reason)) if reason == "old"
         ));
         assert!(matches!(
-            login(&mut &[1, 0, 0][..], &mut sink, 1),
+            login(&mut &[1, 0, 0][..], &mut sink, 1, "a"),
             Err(CaptainError::Protocol(ProtocolError::Truncated))
         ));
     }
@@ -384,7 +409,7 @@ mod tests {
                 Ok(())
             }
         }
-        ping(&mut Once(&mut wire, &stop), clock, &stop).unwrap();
+        ping(&mut Once(&mut wire, &stop), clock, &Tally::new(), &stop).unwrap();
         let mut input = &wire[..];
         let Some(Report::Ping { sent }) = read_frame(&mut input).unwrap() else {
             panic!("no ping");
@@ -412,11 +437,55 @@ mod tests {
             }
         }
         let mut noted = Noted(Vec::new(), &stop);
-        ping(&mut noted, Instant::now(), &stop).unwrap();
+        ping(&mut noted, Instant::now(), &Tally::new(), &stop).unwrap();
         assert_eq!(noted.0.len(), BURST as usize);
         for gap in noted.0.windows(2).map(|w| w[1] - w[0]) {
             assert!(gap >= BURST_GAP && gap < PING_INTERVAL / 2, "{gap:?}");
         }
+    }
+
+    #[test]
+    fn tallies_go_with_pings_and_count_from_the_start() {
+        let stop = AtomicBool::new(false);
+        // Written before the login: not this stay's.
+        let tally = Tally::new();
+        tally.add(b"PX 0 0 000000\n");
+        // A writer that writes more pixels with each ping and stops the
+        // pinging once a tally went out.
+        struct Tallied<'a>(Vec<u8>, &'a Tally, &'a AtomicBool);
+        impl Write for Tallied<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.1.add(b"PX 1 1 ffffff\n");
+                let mut input = &self.0[..];
+                while let Ok(Some(report)) = read_frame::<Report>(&mut input) {
+                    if matches!(report, Report::Tally { .. }) {
+                        self.2.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(())
+            }
+        }
+        let mut out = Tallied(Vec::new(), &tally, &stop);
+        let started = Instant::now();
+        ping(&mut out, Instant::now(), &tally, &stop).unwrap();
+        assert!(started.elapsed() >= TALLY_INTERVAL);
+        let mut input = &out.0[..];
+        let mut pings = 0;
+        let mut tallies = Vec::new();
+        while let Some(report) = read_frame::<Report>(&mut input).unwrap() {
+            match report {
+                Report::Ping { .. } => pings += 1,
+                Report::Tally { pixels, bytes } => tallies.push((pixels, bytes)),
+                Report::Hello { .. } => panic!("hello"),
+            }
+        }
+        // One line a ping, before the tally that went with the last.
+        let lines = pings - 1;
+        assert_eq!(tallies, [(lines, lines * 14)]);
     }
 
     const PACE: Pace = Pace {

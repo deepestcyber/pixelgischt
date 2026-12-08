@@ -19,7 +19,7 @@ use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
 use sailor::mover::{self, Mover};
-use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF};
+use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF, Tally};
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
@@ -61,7 +61,8 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 
     let fleet = Arc::new(Fleet::new(broadsides));
     let stop = Arc::new(AtomicBool::new(false));
-    let mut handles = connections(config, &display, &fleet, &stop, Some(first))?;
+    let tally = Arc::new(Tally::new());
+    let mut handles = connections(config, &display, &fleet, &tally, &stop, Some(first))?;
     if let Some(velocity) = config.velocity {
         let mover = Mover::new(battery, velocity, size);
         let (fleet, stop) = (Arc::clone(&fleet), Arc::clone(&stop));
@@ -81,23 +82,29 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 /// moves, does the same at once, on the new display.
 fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
     let seed = config.seed.unwrap_or_else(rand::random);
+    // What the sailor wrote, over all displays and stays.
+    let tally = Arc::new(Tally::new());
     let mut crew: Option<Crew> = None;
     loop {
         let clock = Instant::now();
-        let (stream, station) = log_in(captain, seed);
+        let (stream, station) = log_in(captain, seed, &config.name);
         // The connections to the display stay while it stays the same, so
         // they can still clear what an earlier captain had drawn.
         if crew.as_ref().is_none_or(|crew| crew.station != station) {
             if let Some(old) = crew.take() {
                 old.disband()?;
             }
-            crew = Some(Crew::muster(config, station, seed)?);
+            crew = Some(Crew::muster(config, station, seed, &tally)?);
         }
         let crew = crew.as_mut().expect("mustered above");
         println!(
-            "sailor: following captain {captain}; display {} is {}x{}; \
+            "sailor: following captain {captain} as {}; display {} is {}x{}; \
              {} connection(s), seed {seed}",
-            crew.station.display, crew.station.size.0, crew.station.size.1, config.connections
+            config.name,
+            crew.station.display,
+            crew.station.size.0,
+            crew.station.size.1,
+            config.connections
         );
         let left = crew.serve(&stream, clock);
         crew.orders.abandon(&mut crew.battery);
@@ -122,6 +129,7 @@ struct Crew {
     battery: Battery,
     fleet: Arc<Fleet>,
     orders: Orders,
+    tally: Arc<Tally>,
     /// Sprites drawn anew per second, as they move or animate.
     frame_rate: u32,
     stop: Arc<AtomicBool>,
@@ -131,17 +139,23 @@ struct Crew {
 impl Crew {
     /// Starts the connections to the display at `station`, with nothing to
     /// draw yet.
-    fn muster(config: &Config, station: Station, seed: u64) -> anyhow::Result<Crew> {
+    fn muster(
+        config: &Config,
+        station: Station,
+        seed: u64,
+        tally: &Arc<Tally>,
+    ) -> anyhow::Result<Crew> {
         let (painter, _) = painter(config, station.size, seed);
         let battery = Battery::new(Vec::new(), painter, Color::BLACK);
         let fleet = Arc::new(Fleet::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let handles = connections(config, &station.display, &fleet, &stop, None)?;
+        let handles = connections(config, &station.display, &fleet, tally, &stop, None)?;
         Ok(Crew {
             station,
             battery,
             fleet,
             orders: Orders::default(),
+            tally: Arc::clone(tally),
             frame_rate: config.frame_rate,
             stop,
             handles,
@@ -153,11 +167,11 @@ impl Crew {
     fn serve(&mut self, stream: &TcpStream, clock: Instant) -> anyhow::Result<Leave> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut out = BufWriter::new(stream.try_clone().context("cloning the connection")?);
-        let pinging = Arc::clone(&stop);
+        let (pinging, tally) = (Arc::clone(&stop), Arc::clone(&self.tally));
         let pinger = thread::Builder::new()
             .name("ping".into())
             .spawn(move || {
-                if let Err(e) = captain::ping(&mut out, clock, &pinging) {
+                if let Err(e) = captain::ping(&mut out, clock, &tally, &pinging) {
                     eprintln!("sailor: pinging the captain: {e}");
                 }
             })
@@ -216,6 +230,7 @@ fn connections(
     config: &Config,
     display: &str,
     fleet: &Arc<Fleet>,
+    tally: &Arc<Tally>,
     stop: &Arc<AtomicBool>,
     mut first: Option<TcpStream>,
 ) -> anyhow::Result<Vec<JoinHandle<()>>> {
@@ -223,11 +238,18 @@ fn connections(
     let mut handles = Vec::with_capacity(count + 1);
     for index in 0..count {
         let aim = Aim::new(fleet, index, count);
-        let (display, fleet, stop) = (display.to_string(), Arc::clone(fleet), Arc::clone(stop));
+        let (display, fleet, tally, stop) = (
+            display.to_string(),
+            Arc::clone(fleet),
+            Arc::clone(tally),
+            Arc::clone(stop),
+        );
         let open = first.take();
         let handle = thread::Builder::new()
             .name(format!("connection-{index}"))
-            .spawn(move || output::run_connection(&display, index, &fleet, aim, open, &stop))
+            .spawn(move || {
+                output::run_connection(&display, index, &fleet, aim, open, &tally, &stop)
+            })
             .context("starting a connection thread")?;
         handles.push(handle);
     }
@@ -252,14 +274,14 @@ fn connect_and_query(addr: &str) -> (TcpStream, (u32, u32)) {
     })
 }
 
-/// Connects to the captain and logs in, retrying until it works.
-fn log_in(addr: &str, seed: u64) -> (TcpStream, Station) {
+/// Connects to the captain and logs in as `name`, retrying until it works.
+fn log_in(addr: &str, seed: u64, name: &str) -> (TcpStream, Station) {
     retry(addr, "logging in", |addr| {
         let stream = TcpStream::connect(addr)?;
         stream.set_read_timeout(Some(SILENCE))?;
         // Pings and orders go out at once, not held back to fill a packet.
         stream.set_nodelay(true)?;
-        let station = captain::login(&mut &stream, &mut &stream, seed)?;
+        let station = captain::login(&mut &stream, &mut &stream, seed, name)?;
         Ok((stream, station))
     })
 }

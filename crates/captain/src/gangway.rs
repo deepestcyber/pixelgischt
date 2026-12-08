@@ -15,6 +15,7 @@ use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::gangway::{Hail, Signal, VERSION};
 use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
 use pixelgischt::quarters::Status;
+use pixelgischt::stats::Stats;
 
 use crate::bridge::Call;
 
@@ -43,6 +44,8 @@ pub struct Posted {
     pub rig: Rig,
     /// The state of play.
     pub status: Arc<Status>,
+    /// The sailors' statistics.
+    pub stats: Arc<Stats>,
 }
 
 /// The controller of the game running and what the game set on it, posted
@@ -91,6 +94,16 @@ impl Notice {
         let mut posted = self.lock();
         if *posted.status != status {
             posted.status = Arc::new(status);
+            posted.version += 1;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Posts the sailors' statistics.
+    pub fn stats(&self, stats: Stats) {
+        let mut posted = self.lock();
+        if *posted.stats != stats {
+            posted.stats = Arc::new(stats);
             posted.version += 1;
             self.changed.notify_all();
         }
@@ -218,14 +231,17 @@ fn hear(from: &mut BufReader<TcpStream>, input: &Sender<Call>) -> Result<(), Gan
 }
 
 /// Sends the state of play, the controller posted and what is set on it,
-/// then every change, until `done`: a new controller when a game starts,
-/// all that is set whenever it changes, the state of play whenever it
-/// changes.
+/// and the statistics if there are any yet, then every change, until
+/// `done`: a new controller when a game starts, all that is set whenever it
+/// changes, the state of play and the statistics whenever they change.
 fn tell(out: &mut impl Write, notice: &Notice, done: &AtomicBool) -> Result<(), GangwayError> {
     let mut told = notice.read();
     write_frame(out, &Signal::Status((*told.status).clone()))?;
     write_frame(out, &controller(&told))?;
     write_frame(out, &Signal::Rig(told.rig.clone()))?;
+    if *told.stats != Stats::default() {
+        write_frame(out, &Signal::Stats((*told.stats).clone()))?;
+    }
     while !done.load(Ordering::Relaxed) {
         let Some(posted) = notice.wait(told.version, LOOK) else {
             continue;
@@ -238,6 +254,9 @@ fn tell(out: &mut impl Write, notice: &Notice, done: &AtomicBool) -> Result<(), 
             write_frame(out, &Signal::Rig(posted.rig.clone()))?;
         } else if posted.rig != told.rig {
             write_frame(out, &Signal::Rig(posted.rig.clone()))?;
+        }
+        if posted.stats != told.stats {
+            write_frame(out, &Signal::Stats((*posted.stats).clone()))?;
         }
         told = posted;
     }
@@ -450,6 +469,28 @@ mod tests {
         assert_eq!(next(&mut gangway), Signal::Status(running));
         notice.post(controller("fire"), vec![]);
         assert!(matches!(next(&mut gangway), Signal::Controller { .. }));
+    }
+
+    #[test]
+    fn tells_the_statistics_when_they_change() {
+        let stats = |display: &str| Stats {
+            display: display.into(),
+            ..Stats::default()
+        };
+        let (mut gangway, _events, notice) = start();
+        greet(&mut gangway);
+        // The same again is no news.
+        notice.stats(Stats::default());
+        notice.stats(stats("hall"));
+        assert_eq!(next(&mut gangway), Signal::Stats(stats("hall")));
+        notice.stats(stats("hall"));
+        notice.stats(stats("foyer"));
+        assert_eq!(next(&mut gangway), Signal::Stats(stats("foyer")));
+        // A gangway that logs in later gets them after the rest.
+        let (mut later, _events, notice) = start();
+        notice.stats(stats("hall"));
+        greet(&mut later);
+        assert_eq!(next(&mut later), Signal::Stats(stats("hall")));
     }
 
     #[test]

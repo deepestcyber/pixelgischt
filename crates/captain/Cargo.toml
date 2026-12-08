@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
 helm = { path = "../helm" }
 pixelgischt.workspace = true
 serde.workspace = true

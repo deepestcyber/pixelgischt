@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
 use pixelgischt::quarters::Status;
+use pixelgischt::stats::Stats;
 
 /// The game's ticks a second until the captain says.
 pub const RATE: u32 = 30;
@@ -19,12 +20,15 @@ pub const MAX_TICKETS: usize = 10_000;
 pub const TICKET: std::ops::RangeInclusive<usize> = 16..=64;
 
 /// What the captain said: its displays, its tick rate, the state of play,
-/// the controller of the game running and what the game set on it.
+/// the controller of the game running and what the game set on it, and the
+/// sailors' statistics.
 #[derive(Debug)]
 pub struct Board {
     displays: Mutex<Vec<String>>,
     rate: AtomicU32,
     game: Mutex<Game>,
+    /// The statistics, counted each time they come.
+    stats: Mutex<(u64, Option<Arc<Stats>>)>,
 }
 
 /// The game running, as far as the phones are concerned.
@@ -57,6 +61,7 @@ impl Default for Board {
             displays: Mutex::default(),
             rate: AtomicU32::new(RATE),
             game: Mutex::default(),
+            stats: Mutex::default(),
         }
     }
 }
@@ -96,6 +101,19 @@ impl Board {
             status: Arc::clone(&game.status),
             ..Game::default()
         };
+    }
+
+    /// Posts the sailors' statistics.
+    pub fn stats(&self, stats: Stats) {
+        let mut posted = lock(&self.stats);
+        posted.0 += 1;
+        posted.1 = Some(Arc::new(stats));
+    }
+
+    /// The sailors' statistics, if the captain sent any, and a number that
+    /// changes each time it does.
+    pub fn latest_stats(&self) -> (u64, Option<Arc<Stats>>) {
+        lock(&self.stats).clone()
     }
 
     /// Posts the state of play.
