@@ -125,9 +125,9 @@ trusted, so it must not be able to bring the system down:
 - A game is a world of sprites with state. The captain sets the pace: each tick the game gets
   the time and the players' input and changes its sprites; the captain turns that into orders
   for the crew.
-- A game is a public GitHub repository with a manifest. Anyone at the display can load one from
-  their phone; nothing is built, only the game's Luau runs
-  ([ADR 14](adr/0014-games-loaded-from-github-by-anyone.md)).
+- A game is a directory with a manifest in a public GitHub repository, which can hold many
+  games. Anyone at the display can load one from their phone; nothing is built, only the
+  game's Luau runs ([ADR 14](adr/0014-games-loaded-from-github-by-anyone.md)).
 - One game runs at a time per installation, on its active display.
 
 Two [pioneer games](games/pioneers.md), a labyrinth and Pixel Pirates, sketch what games will ask of the
