@@ -473,8 +473,10 @@ game.
   steers; without a sensor a rocker at the bottom in the middle, between
   the broadside buttons (part 5). Port on the left, starboard on the
   right; while a broadside reloads its button fills up. A bar for the
-  hull, the wind as an arrow relative to the ship's heading; the display
-  keeps showing it absolute.
+  hull; the wind as an arrow pointing as on the display, next to the
+  player's own ship, turned as on the display. (First built relative to
+  the heading; changed after trying it.) A tiny map under the ship shows
+  where it is, and only it, to find one's ship at the start.
 
 Built:
 
@@ -490,9 +492,11 @@ Built:
 - Pixel Pirates: `players = [1, 8]`, `late = true`; 8 ship images, also on
   the phones (`draw.py`); berths from `rules.luau`, a new ship takes the
   one farthest from the ships afloat. Layouts `wheel` (fallback `touch`)
-  with hull, ships, wind, port, rudder, starboard, and `sunk` with a note,
-  "Sail again", "Go ashore" and the ships. The list and the relative wind
-  change at most twice a second, and only when they differ. Balls fired
+  with hull, ships, the player's ship (`boat`), the tiny map (`chart`,
+  an image of 16 x 9 cells, a frame for each), wind, port, rudder,
+  starboard, and `sunk` with a note, "Sail again", "Go ashore" and the
+  ships. The list changes at most twice a second, and only when it
+  differs; the ship when its frame does, the wind with the display's. Balls fired
   before a ship sets sail pass it, so that no ship sinks where it starts.
   `play.sh` opens and starts the game for player 1 and joins player 2.
 - captain: Pixel Pirates on offer by default, next to the tracer; the
@@ -501,7 +505,7 @@ Built:
 Tests: the captain's waiting line (order, display, limit, leaving it, the
 game letting players go, the rematch); `pg.waiting` and `p:leave` in the
 helm and across its wire; Pixel Pirates in the helm: the eight colours,
-berths, the relative wind, reload on the phone, hull, sailing again,
+berths, the wind, the own ship and the map on the phone, reload on the phone, hull, sailing again,
 going ashore by choice and by time, making room for someone waiting,
 greying out, players coming and going, the list by kills.
 

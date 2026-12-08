@@ -18,12 +18,12 @@ use pixelgischt::protocol::{End, Order};
 const BALL: u32 = 1;
 const BAR: u32 = 2;
 const BLAST: u32 = 3;
-const SHIP_BLUE: u32 = 4;
-const SHIP_GREEN: u32 = 6;
-const SHIP_RED: u32 = 10;
-const SINK: u32 = 12;
-const SPLASH: u32 = 13;
-const WIND: u32 = 14;
+const SHIP_BLUE: u32 = 5;
+const SHIP_GREEN: u32 = 7;
+const SHIP_RED: u32 = 11;
+const SINK: u32 = 13;
+const SPLASH: u32 = 14;
+const WIND: u32 = 15;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
@@ -242,7 +242,7 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 14);
+    assert_eq!(images, 15);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
@@ -282,20 +282,84 @@ fn the_ships_set_sail_with_the_wind_across() {
 }
 
 #[test]
-fn the_phones_show_the_wind_as_it_comes_to_the_ship() {
-    let mut sea = Sea::new(&pirates("wind", unchanged), (1920, 1080));
-    sea.tick(&[]);
-    // Blowing east: to Anna heading north, 90° to starboard; to Bo
-    // heading south, 270°.
-    assert_eq!(sea.value(1, "wind"), Some(Value::Number(90.0)));
-    assert_eq!(sea.value(2, "wind"), Some(Value::Number(270.0)));
-    // Anna turns to starboard: the wind comes more from ahead.
-    sea.tick(&[(1, "rudder", 1.0)]);
-    sea.wait(1.0);
-    let Some(Value::Number(wind)) = sea.value(1, "wind") else {
-        panic!("no wind");
+fn the_phones_show_the_wind_as_the_display_does_next_to_the_ship() {
+    let dir = pirates("wind", |text| {
+        rule(text, "wind_every = 30,", "wind_every = 1,")
+    });
+    let mut sea = Sea::new(&dir, (1920, 1080));
+    let boat = |sea: &Sea, p: u32| match sea.value(p, "boat") {
+        Some(Value::Image(item)) => (item.image, item.frame),
+        other => panic!("no boat: {other:?}"),
     };
-    assert!((0.0..90.0).contains(&wind), "{wind}");
+    // Blowing east: 90° clockwise from up, for everyone. Each phone shows
+    // its own ship as the display does: Anna's heading north, Bo's south.
+    assert_eq!(sea.value(1, "wind"), Some(Value::Number(90.0)));
+    assert_eq!(sea.value(2, "wind"), Some(Value::Number(90.0)));
+    assert_eq!(boat(&sea, 1), ("ship_red".into(), 24));
+    assert_eq!(boat(&sea, 2), ("ship_blue".into(), 8));
+    // Anna turns: her ship turns on her phone, the wind stays.
+    let red = sea.sprite(SHIP_RED);
+    sea.tick(&[(1, "rudder", 1.0)]);
+    sea.wait(0.5);
+    let shown = sea
+        .log
+        .iter()
+        .rev()
+        .find_map(|o| match *o {
+            Order::Frame { sprite, frame } if sprite == red => Some(frame),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(shown, 24);
+    assert_eq!(boat(&sea, 1), ("ship_red".into(), shown));
+    assert_eq!(boat(&sea, 2), ("ship_blue".into(), 8));
+    // The wind turns: the phones follow the display's arrow.
+    let wind = sea.sprite(WIND);
+    sea.tick(&[(1, "rudder", 0.0)]);
+    for _ in 0..10 {
+        sea.wait(1.0);
+        let frame = sea
+            .log
+            .iter()
+            .rev()
+            .find_map(|o| match *o {
+                Order::Frame { sprite, frame } if sprite == wind => Some(frame),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let degrees = (frame as f32 * 22.5 + 90.0) % 360.0;
+        assert_eq!(sea.value(1, "wind"), Some(Value::Number(degrees)));
+        assert_eq!(sea.value(2, "wind"), Some(Value::Number(degrees)));
+    }
+}
+
+#[test]
+fn a_tiny_chart_shows_each_player_where_their_ship_is() {
+    let mut sea = Sea::new(&pirates("chart", unchanged), (1920, 1080));
+    let cell = |sea: &Sea, p: u32| match sea.value(p, "chart") {
+        Some(Value::Image(item)) => {
+            assert_eq!(item.image, "chart");
+            item.frame
+        }
+        other => panic!("no chart: {other:?}"),
+    };
+    // 16 x 9 cells of 120 pixels: Anna at 240, 270 heading north, Bo at
+    // 1680, 810 heading south.
+    assert_eq!(cell(&sea, 1), 2 * 16 + 2);
+    assert_eq!(cell(&sea, 2), 6 * 16 + 14);
+    // At 40 pixels a second Anna is a row further north in 1.6 seconds,
+    // Bo a row further south. Their columns stay, give or take the edge
+    // of a cell they sail along.
+    let place = |cell: u32| (cell / 16, cell % 16);
+    sea.wait(1.6);
+    let (row, column) = place(cell(&sea, 1));
+    assert!(row == 1 && (1..=2).contains(&column), "{row} {column}");
+    let (row, column) = place(cell(&sea, 2));
+    assert!(row == 7 && (13..=14).contains(&column), "{row} {column}");
+    // Off the top Anna comes back at the bottom: 424 pixels north of 270
+    // is 949 after the wrap.
+    sea.wait(9.0);
+    assert_eq!(place(cell(&sea, 1)).0, 7);
 }
 
 #[test]

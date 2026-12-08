@@ -124,6 +124,25 @@ def wind():
     return turned(15, 16, paint)
 
 
+def chart(columns, rows):
+    """A tiny map of the display for the phones: one frame for each of
+    `columns` x `rows` cells, row by row, the cell shown as a 2x2 dot within a
+    border."""
+    width, height = 2 * columns + 2, 2 * rows + 2
+    border, sea, dot = (120, 120, 140, 255), (20, 40, 70, 255), (255, 255, 255, 255)
+    frames = []
+    for row in range(rows):
+        for column in range(columns):
+            def pixel(x, y):
+                if x in (0, width - 1) or y in (0, height - 1):
+                    return border
+                if (x - 1) // 2 == column and (y - 1) // 2 == row:
+                    return dot
+                return sea
+            frames.append([[pixel(x, y) for x in range(width)] for y in range(height)])
+    return frames
+
+
 # One colour of sail for each of the 8 ships; main.luau has them too.
 SAILS = {
     "red": (220, 40, 40, 255),
@@ -144,3 +163,4 @@ write("blast.png", blast(16, 6))
 write("sink.png", blast(32, 8))
 write("bar.png", bar())
 write("wind.png", wind())
+write("chart.png", chart(16, 9))

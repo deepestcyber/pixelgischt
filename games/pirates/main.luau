@@ -5,8 +5,8 @@
 -- "port" and "starboard" fire that side's guns, which then need to reload.
 --
 -- A ship sails fastest with the wind across, slower before the wind, and
--- hardly at all into it. The arrow in the top left corner shows where the wind
--- blows. Ships leaving the display come back on the other side.
+-- hardly at all into it. The arrow in the top left corner, and on the phones
+-- next to the player's ship, shows where the wind blows. Ships leaving the display come back on the other side.
 --
 -- A sunk ship's player chooses on the phone: "respawn" sails again,
 -- "ashore" gives up the seat, and nothing within `rules.decide` seconds goes
@@ -92,6 +92,25 @@ local function steer(ship, x, y)
 	ship.bar:move(x - 8, y - SHIP // 2 - 3, ship.vx, ship.vy)
 end
 
+-- The player's own ship on their phone, turned as on the display.
+local function show(ship)
+	pg.player(ship.player):set({ boat = { image = "ship_" .. COLOURS[ship.colour].name, frame = ship.course } })
+end
+
+-- Where the ship is, on the tiny map on its player's phone: one of
+-- CHART_COLUMNS x CHART_ROWS cells, set when it changes.
+local CHART_COLUMNS, CHART_ROWS = 16, 9
+local function chart(ship)
+	local x, y = centre(ship)
+	local column = math.clamp(x * CHART_COLUMNS // pg.width, 0, CHART_COLUMNS - 1)
+	local row = math.clamp(y * CHART_ROWS // pg.height, 0, CHART_ROWS - 1)
+	local cell = row * CHART_COLUMNS + column
+	if cell ~= ship.cell then
+		ship.cell = cell
+		pg.player(ship.player):set({ chart = { image = "chart", frame = cell } })
+	end
+end
+
 -- The berth farthest from the ships afloat.
 local function berth()
 	local best, far = nil, -1
@@ -127,10 +146,12 @@ local function launch(ship)
 	ship.since = pg.time()
 	ship.decide = nil
 	ship.note = nil
-	ship.bearing = nil
 	local player = pg.player(ship.player)
 	player:layout("wheel")
 	player:set({ hull = 1 })
+	show(ship)
+	ship.cell = nil
+	chart(ship)
 	listed.next = 0
 end
 
@@ -279,6 +300,18 @@ local function sail(ship, dt)
 	if changed or wrapped or math.abs(rules.speed * speed(d / rules.directions * TAU) - ship.knots) > 0.5 then
 		steer(ship, x, y)
 	end
+	if changed then
+		show(ship)
+	end
+	chart(ship)
+end
+
+-- The wind's arrow on the display and on every phone, in the same 16
+-- directions; the phones count degrees clockwise from up.
+local function gust()
+	local frame = math.round(wind.angle / TAU * 16) % 16
+	wind.sprite:frame(frame)
+	pg.set({ wind = (frame * 22.5 + 90) % 360 })
 end
 
 local function blow(now)
@@ -287,11 +320,11 @@ local function blow(now)
 	end
 	wind.next = now + rules.wind_every
 	wind.angle = (wind.angle + (math.random() * 2 - 1) * rules.wind_turn) % TAU
-	wind.sprite:frame(math.round(wind.angle / TAU * 16) % 16)
+	gust()
 end
 
--- The ships on every phone, most kills first, and the wind relative to
--- each ship's heading on its player's phone: now and then, not every tick.
+-- The ships on every phone, most kills first: now and then, not every
+-- tick.
 local function list(now)
 	if now < listed.next then
 		return
@@ -324,18 +357,6 @@ local function list(now)
 	if shown ~= listed.shown then
 		listed.shown = shown
 		pg.set({ ships = items })
-	end
-	for _, ship in ships do
-		if ship.afloat then
-			-- Degrees clockwise from ahead, in steps of the ship's directions.
-			local step = 360 / rules.directions
-			local off = math.deg(wind.angle) - ship.course * step
-			local bearing = math.round(off / step) * step % 360
-			if bearing ~= ship.bearing then
-				ship.bearing = bearing
-				pg.player(ship.player):set({ wind = bearing })
-			end
-		end
 	end
 end
 
@@ -372,6 +393,7 @@ end
 
 local function start()
 	wind.sprite = pg.sprite({ image = "wind", layer = BARS, x = 4, y = 4 })
+	gust()
 	for _, player in pg.players() do
 		join(player)
 	end

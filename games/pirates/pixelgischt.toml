@@ -70,8 +70,17 @@ frames = 11
 file = "wind.png"
 frames = 16
 
+# A tiny map of the display for the phones: where the player's ship is, in
+# 16 x 9 cells, row by row.
+[images.chart]
+file = "chart.png"
+frames = 144
+phone = true
+
 # Sailing: steering by turning the phone, or by touch without a motion
-# sensor. The wind is shown as it comes, relative to the ship's heading.
+# sensor. The player's ship turns as on the display, next to the wind's
+# arrow, which points as on the display too; under the ship a tiny map
+# shows where it is.
 [controller.layouts.wheel]
 orientation = "landscape"
 fallback = "touch"
@@ -87,7 +96,17 @@ area = [0, 0, 22, 30]
 name = "ships"
 kind = "list"
 label = "Ships"
-area = [22, 0, 56, 60]
+area = [22, 0, 40, 60]
+
+[[controller.layouts.wheel.controls]]
+name = "boat"
+kind = "image"
+area = [62, 0, 16, 35]
+
+[[controller.layouts.wheel.controls]]
+name = "chart"
+kind = "image"
+area = [62, 35, 16, 25]
 
 [[controller.layouts.wheel.controls]]
 name = "wind"
@@ -129,7 +148,17 @@ area = [0, 0, 22, 30]
 name = "ships"
 kind = "list"
 label = "Ships"
-area = [22, 0, 56, 60]
+area = [22, 0, 40, 60]
+
+[[controller.layouts.touch.controls]]
+name = "boat"
+kind = "image"
+area = [62, 0, 16, 35]
+
+[[controller.layouts.touch.controls]]
+name = "chart"
+kind = "image"
+area = [62, 35, 16, 25]
 
 [[controller.layouts.touch.controls]]
 name = "wind"
