@@ -498,6 +498,8 @@ Built:
   ships. The list changes at most twice a second, and only when it
   differs; the ship when its frame does, the wind with the display's. Balls fired
   before a ship sets sail pass it, so that no ship sinks where it starts.
+  Balls, like ships, come back on the other side when they leave the
+  display: they hit and splash there.
   `play.sh` opens and starts the game for player 1 and joins player 2.
 - captain: Pixel Pirates on offer by default, next to the tracer; the
   tracer stays the figurehead.

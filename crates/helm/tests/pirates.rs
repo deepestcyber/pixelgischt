@@ -67,6 +67,22 @@ fn close(text: String) -> String {
     changed
 }
 
+/// The rules with only `berths`, in Luau, and the ships lying still.
+fn berths(text: String, berths: &str) -> String {
+    let start = text.find("\tberths = {").unwrap();
+    let end = start + text[start..].find("\n\t},\n").unwrap() + "\n\t},\n".len();
+    let mut changed = text[..start].to_string();
+    changed.push_str(&format!("\tberths = {{ {berths} }},\n"));
+    changed.push_str(&text[end..]);
+    rule(changed, "speed = 40,", "speed = 0,")
+}
+
+/// Two berths 20 pixels apart across the right edge of a 60x60 display:
+/// Anna at x 50 heading north, Bo at x 10 heading south.
+fn edge(text: String) -> String {
+    berths(text, "{ 50 / 60, 1 / 2, 270 }, { 10 / 60, 1 / 2, 90 }")
+}
+
 /// Close, lying still, and sunk by one hit: every broadside sinks.
 fn frail(text: String) -> String {
     rule(
@@ -470,6 +486,56 @@ fn a_broadside_close_by_hits() {
             .any(|o| matches!(*o, Order::Frame { sprite, .. } if sprite == red_bar))
     );
     assert_eq!(sea.value(1, "hull"), Some(Value::Number(1.0)));
+}
+
+#[test]
+fn balls_come_back_on_the_other_side_and_hit_there() {
+    let mut sea = Sea::new(&pirates("edge", edge), (60, 60));
+    let bar = placed(&sea.log, BAR)[1];
+    // Anna fires east, over the right edge, at Bo on the left.
+    let balls = placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL);
+    let orders = sea.wait(0.3);
+    // The balls were moved back onto the display ...
+    assert!(
+        orders.iter().any(
+            |o| matches!(*o, Order::Move { sprite, x, .. } if balls.contains(&sprite) && x < 10)
+        ),
+        "{orders:?}"
+    );
+    // ... and hit Bo there.
+    assert!(!placed(&orders, BLAST).is_empty(), "{orders:?}");
+    assert!(
+        orders
+            .iter()
+            .any(|o| matches!(*o, Order::Frame { sprite, frame } if sprite == bar && frame < 10))
+    );
+    assert!(matches!(sea.value(2, "hull"), Some(Value::Number(hull)) if hull < 1.0));
+}
+
+#[test]
+fn balls_splash_on_the_display_after_crossing_an_edge() {
+    let apart = |text| berths(text, "{ 50 / 60, 1 / 6, 270 }, { 10 / 60, 5 / 6, 90 }");
+    let mut sea = Sea::new(&pirates("splash-edge", apart), (60, 60));
+    // Anna fires west, on a line where Bo is not: 220 pixels, over the
+    // left edge more than three times.
+    sea.tick(&[(1, "port", 1.0)]);
+    let orders = sea.wait(1.8);
+    let splashes: Vec<(i32, i32)> = orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place {
+                image: SPLASH,
+                x,
+                y,
+                ..
+            } => Some((x + 6, y + 6)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(splashes.len(), 3, "{orders:?}");
+    for (x, y) in splashes {
+        assert!((0..60).contains(&x) && (0..60).contains(&y), "{x} {y}");
+    }
 }
 
 #[test]

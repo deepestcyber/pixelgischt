@@ -6,7 +6,8 @@
 --
 -- A ship sails fastest with the wind across, slower before the wind, and
 -- hardly at all into it. The arrow in the top left corner, and on the phones
--- next to the player's ship, shows where the wind blows. Ships leaving the display come back on the other side.
+-- next to the player's ship, shows where the wind blows. Ships and balls
+-- leaving the display come back on the other side.
 --
 -- A sunk ship's player chooses on the phone: "respawn" sails again,
 -- "ashore" gives up the seat, and nothing within `rules.decide` seconds goes
@@ -186,8 +187,11 @@ local function fire(ship, side, now)
 			owner = ship,
 			fired = now,
 			ends = now + life,
-			x = bx + vx * life,
-			y = by + vy * life,
+			vx = vx,
+			vy = vy,
+			-- Where it falls into the sea, wrapped onto the display.
+			x = (bx + vx * life) % pg.width,
+			y = (by + vy * life) % pg.height,
 		})
 	end
 end
@@ -236,6 +240,36 @@ local function sink(ship, now, by)
 	count(ship, now)
 end
 
+-- The way from a to b across one side of the display, the short way
+-- round: what is off one edge comes back on the other.
+local function across(a, b, side)
+	return (b - a + side / 2) % side - side / 2
+end
+
+-- A ball off one edge comes back on the other, as ships do; returns its
+-- centre.
+local function wrap(ball)
+	local bx, by = ball.sprite:position()
+	local half = BALL // 2
+	bx += half
+	by += half
+	local x, y = bx, by
+	if x < -half then
+		x += pg.width + BALL
+	elseif x >= pg.width + half then
+		x -= pg.width + BALL
+	end
+	if y < -half then
+		y += pg.height + BALL
+	elseif y >= pg.height + half then
+		y -= pg.height + BALL
+	end
+	if x ~= bx or y ~= by then
+		ball.sprite:move(x - half, y - half, ball.vx, ball.vy)
+	end
+	return x, y
+end
+
 -- Balls that hit a ship, or fall into the sea at the end of their range.
 local function fly(now)
 	local flying = {}
@@ -245,13 +279,12 @@ local function fly(now)
 			burst("splash", ball.x, ball.y, 12)
 			hit = true
 		else
-			local bx, by = ball.sprite:position()
-			bx += BALL // 2
-			by += BALL // 2
+			local bx, by = wrap(ball)
 			for _, ship in ships do
 				if ship ~= ball.owner and ship.afloat and ball.fired >= ship.since then
 					local x, y = centre(ship)
-					if (bx - x) ^ 2 + (by - y) ^ 2 <= rules.hit_radius ^ 2 then
+					local dx, dy = across(x, bx, pg.width), across(y, by, pg.height)
+					if dx ^ 2 + dy ^ 2 <= rules.hit_radius ^ 2 then
 						ball.sprite:remove()
 						burst("blast", bx, by, 15)
 						ship.hp -= 1
