@@ -50,10 +50,9 @@ input as state at a fixed rate. Both stay.
 - **Images on the phone.** An image of the manifest marked `phone = true`
   can be shown on the phones, the same PNG and frames the sailors draw. The
   helm hands those files to the captain with the controller, the captain to
-  gangway, gangway to each phone once per game. Together at most 256 KiB.
-  A ship looks on the phone as on the display as far as it is one image; a
-  ship the game builds from several sprites needs an image of its own for
-  the phone.
+  gangway, gangway to each phone once per game. Images the game makes while
+  it runs, and the limits on all of them, are in
+  [ADR 23](0023-images-made-by-the-game.md).
 - **Capabilities.** The page tells gangway what the phone can do, first
   with its hello and again when it changes: whether it has a motion sensor
   and the player allowed it. On iOS that is known only after the first tap.
@@ -78,9 +77,8 @@ input as state at a fixed rate. Both stay.
   first release.
 - gangway keeps per player its layout, its capabilities and the values the
   game set, so a phone that comes back gets them again.
-- Phone images cost bandwidth once per game and phone, up to 256 KiB; the
-  limit keeps it small enough for a WLAN with many phones.
+- Phone images cost bandwidth once per game and phone; ADR 23 bounds it.
 - A ship drawn from several sprites does not appear on the phone by itself;
-  the game has to supply a picture of it.
+  the game paints a picture of it (ADR 23).
 - Rich output beyond these kinds (free layout, animation, the author's own
   HTML) is still left to a later ADR about sandboxed controllers.

@@ -16,7 +16,8 @@ Decisions: [ADR 18](../adr/0018-controllers-over-webrtc-through-harbour-and-gang
 a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (game lifecycle), [ADR 21](../adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)
 (sailor statistics), [ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
-(layouts, output, phone capabilities). Background: [concept](../concept.md#players-and-controllers),
+(layouts, output, phone capabilities), [ADR 23](../adr/0023-images-made-by-the-game.md)
+(images made by the game). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
 and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
 The captain is [plan 0003](0003-captain-active.md).
@@ -35,6 +36,7 @@ Status values: `open`, `in progress`, `done`.
 | 8 | Figurehead: the display shows itself and how to join | open |
 | 9 | Field tests: Android, several phones, event networks | open |
 | 10 | One installation, several displays | done |
+| 11 | Images made by the game | open |
 
 ## 1. Tracer
 
@@ -361,6 +363,8 @@ Goal: what the prototype did not cover.
 
 - Android Chrome and iPhone Safari: connection, the wheel (its direction,
   the iOS sign, the sensor permission and the fallback without a sensor).
+- What pictures (part 11) cost the input with many phones; the default
+  budget per phone.
 - Several phones on one display at once.
 - A checklist for event networks: WLAN clients reach the wired LAN over
   UDP, no client isolation in the way.
@@ -424,6 +428,27 @@ Notes:
   connections right after taking its sprites off. The game is cleared
   before the move, so there is little left to take off.
 
+## 11. Images made by the game
+
+Status: open
+
+Goal: a game paints images while it runs and shows them on the phones, as
+[ADR 23](../adr/0023-images-made-by-the-game.md) says.
+
+- Luau: `pg.canvas(width, height)` with pixels, rectangles and frames of
+  the game's images drawn on it; `pg.picture(name, canvas)`, replacing and
+  removing by name; canvas pixels counted against the script's memory.
+- helm: encodes pictures and the manifest's phone images as PNG; answers
+  with pictures made and removed. Limits: 512×512 pixels and 64 frames a
+  picture, 256 pictures and phone images, 4 MiB of PNG together, in place
+  of the 256 KiB of part 5.
+- captain and gangway: the newest picture of each name, outside the rig;
+  a phone gets only versions it has not got, within a budget per phone
+  (64 KiB/s by default, configurable), after layout and settings.
+- Page: pictures replaced and removed; controls showing them redrawn.
+- Part 9 measures what pictures cost the input in a full WLAN and sets the
+  budget.
+
 ## Decided
 
 - harbour on the internet, gangway in the LAN next to the captain, WebRTC
@@ -444,6 +469,8 @@ Notes:
 - Controllers have named layouts the game switches, output controls with
   the game's images, and fallbacks for phones without a motion sensor
   (ADR 22). Protocol versions stay at 1 until the first release.
+- Games paint pictures in Luau for the phones; gangway sends each phone
+  the newest version within a budget (ADR 23).
 
 ## Open questions
 
