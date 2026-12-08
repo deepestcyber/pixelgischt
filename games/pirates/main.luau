@@ -18,8 +18,26 @@
 local rules = require("./rules")
 
 local TAU = 2 * math.pi
-local SHIP = 24 -- a ship's image is SHIP x SHIP, centred on the ship
-local BALL = 4
+
+-- Everything on the display at `rules.scale`: pictures drawn at that scale,
+-- sizes, distances and speeds times it.
+assert(rules.scale == 1 or rules.scale == 2, "rules.scale is 1 or 2")
+local SCALE = rules.scale
+local SHIP = 24 * SCALE -- a ship's image is SHIP x SHIP, centred on the ship
+local BALL = 4 * SCALE
+local SPEED = rules.speed * SCALE
+local BALL_SPEED = rules.ball_speed * SCALE
+local RANGE = rules.range * SCALE
+local GUN_SPACING = rules.gun_spacing * SCALE
+local HIT_RADIUS = rules.hit_radius * SCALE
+
+-- The image `name` at the game's scale; on the phones, at scale 2.
+local function image(name)
+	return name .. "_" .. SCALE
+end
+local function phone(name)
+	return name .. "_2"
+end
 
 -- Layers, bottom up.
 local SEA, BALLS, SHIPS, FIRE, BARS = 1, 2, 3, 4, 5
@@ -48,7 +66,7 @@ local function towards(a, b)
 	return (b - a + math.pi) % TAU - math.pi
 end
 
--- How fast a ship sails, as a share of `rules.speed`, by its heading.
+-- How fast a ship sails, as a share of SPEED, by its heading.
 local function speed(heading)
 	local off = math.abs(towards(wind.angle, heading)) -- 0 is before the wind
 	if off <= math.pi / 2 then
@@ -63,15 +81,15 @@ local function direction(heading)
 	return math.round(heading / TAU * rules.directions) % rules.directions
 end
 
--- Plays `image` once, centred on x, y.
-local function burst(image, x, y, fps)
-	local info = pg.images[image]
+-- Plays the image `name` once, centred on x, y.
+local function burst(name, x, y, fps)
+	local info = pg.images[image(name)]
 	local s = pg.sprite({
-		image = image,
-		layer = if image == "splash" then SEA else FIRE,
+		image = image(name),
+		layer = if name == "splash" then SEA else FIRE,
 		x = x - info.width // 2,
 		y = y - info.height // 2,
-		weight = rules.weights[image],
+		weight = rules.weights[name],
 	})
 	s:animate(fps, "remove")
 end
@@ -85,17 +103,17 @@ end
 local function steer(ship, x, y)
 	local d = direction(ship.heading)
 	local angle = d / rules.directions * TAU
-	local v = rules.speed * speed(angle)
+	local v = SPEED * speed(angle)
 	ship.vx, ship.vy = v * math.cos(angle), v * math.sin(angle)
 	ship.course = d
 	ship.knots = v
 	ship.sprite:move(x - SHIP // 2, y - SHIP // 2, ship.vx, ship.vy)
-	ship.bar:move(x - 8, y - SHIP // 2 - 3, ship.vx, ship.vy)
+	ship.bar:move(x - 8 * SCALE, y - SHIP // 2 - 3 * SCALE, ship.vx, ship.vy)
 end
 
 -- The player's own ship on their phone, turned as on the display.
 local function show(ship)
-	pg.player(ship.player):set({ boat = { image = "ship_" .. COLOURS[ship.colour].name, frame = ship.course } })
+	pg.player(ship.player):set({ boat = { image = phone("ship_" .. COLOURS[ship.colour].name), frame = ship.course } })
 end
 
 -- Where the ship is, on the tiny map on its player's phone: one of
@@ -138,8 +156,8 @@ local function launch(ship)
 	ship.hp = rules.hp
 	ship.kills = 0
 	ship.ready = { port = 0, starboard = 0 }
-	ship.sprite = pg.sprite({ image = "ship_" .. COLOURS[ship.colour].name, layer = SHIPS })
-	ship.bar = pg.sprite({ image = "bar", layer = BARS, frame = rules.hp })
+	ship.sprite = pg.sprite({ image = image("ship_" .. COLOURS[ship.colour].name), layer = SHIPS })
+	ship.bar = pg.sprite({ image = image("bar"), layer = BARS, frame = rules.hp })
 	ship.sprite:frame(direction(ship.heading))
 	steer(ship, at.x, at.y)
 	ship.afloat = true
@@ -165,15 +183,15 @@ local function fire(ship, side, now)
 	local ahead = ship.course / rules.directions * TAU
 	local aim = ahead + (if side == "starboard" then math.pi / 2 else -math.pi / 2)
 	local x, y = centre(ship)
-	local life = rules.range / rules.ball_speed
+	local life = RANGE / BALL_SPEED
 	for gun = 1, rules.guns do
-		local along = (gun - (rules.guns + 1) / 2) * rules.gun_spacing
-		local bx = x + along * math.cos(ahead) + 8 * math.cos(aim)
-		local by = y + along * math.sin(ahead) + 8 * math.sin(aim)
-		local vx = rules.ball_speed * math.cos(aim) + ship.vx
-		local vy = rules.ball_speed * math.sin(aim) + ship.vy
+		local along = (gun - (rules.guns + 1) / 2) * GUN_SPACING
+		local bx = x + along * math.cos(ahead) + 8 * SCALE * math.cos(aim)
+		local by = y + along * math.sin(ahead) + 8 * SCALE * math.sin(aim)
+		local vx = BALL_SPEED * math.cos(aim) + ship.vx
+		local vy = BALL_SPEED * math.sin(aim) + ship.vy
 		local sprite = pg.sprite({
-			image = "ball",
+			image = image("ball"),
 			layer = BALLS,
 			x = bx - BALL // 2,
 			y = by - BALL // 2,
@@ -284,7 +302,7 @@ local function fly(now)
 				if ship ~= ball.owner and ship.afloat and ball.fired >= ship.since then
 					local x, y = centre(ship)
 					local dx, dy = across(x, bx, pg.width), across(y, by, pg.height)
-					if dx ^ 2 + dy ^ 2 <= rules.hit_radius ^ 2 then
+					if dx ^ 2 + dy ^ 2 <= HIT_RADIUS ^ 2 then
 						ball.sprite:remove()
 						burst("blast", bx, by, 15)
 						ship.hp -= 1
@@ -330,7 +348,7 @@ local function sail(ship, dt)
 	if changed then
 		ship.sprite:frame(d)
 	end
-	if changed or wrapped or math.abs(rules.speed * speed(d / rules.directions * TAU) - ship.knots) > 0.5 then
+	if changed or wrapped or math.abs(SPEED * speed(d / rules.directions * TAU) - ship.knots) > 0.5 then
 		steer(ship, x, y)
 	end
 	if changed then
@@ -377,7 +395,7 @@ local function list(now)
 	for _, ship in order do
 		local colour = COLOURS[ship.colour]
 		local item = {
-			image = "ship_" .. colour.name,
+			image = phone("ship_" .. colour.name),
 			-- Sunk ships head north.
 			frame = if ship.afloat then ship.course else rules.directions * 3 // 4,
 			text = `{ship.name}: {ship.kills}` .. (if ship.afloat then "" else " (sunk)"),
@@ -425,7 +443,7 @@ local function leave(number)
 end
 
 local function start()
-	wind.sprite = pg.sprite({ image = "wind", layer = BARS, x = 4, y = 4 })
+	wind.sprite = pg.sprite({ image = image("wind"), layer = BARS, x = 4 * SCALE, y = 4 * SCALE })
 	gust()
 	for _, player in pg.players() do
 		join(player)

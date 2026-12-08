@@ -14,16 +14,17 @@ use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
 use pixelgischt::game::{Event, Input, Player};
 use pixelgischt::protocol::{End, Order};
 
-// Image ids: the manifest's images by name, sorted.
+// Image ids: the manifest's images by name, sorted, at scale 1. Each but the
+// chart comes at scale 2 too, with the next id.
 const BALL: u32 = 1;
-const BAR: u32 = 2;
-const BLAST: u32 = 3;
-const SHIP_BLUE: u32 = 5;
-const SHIP_GREEN: u32 = 7;
-const SHIP_RED: u32 = 11;
-const SINK: u32 = 13;
-const SPLASH: u32 = 14;
-const WIND: u32 = 15;
+const BAR: u32 = 3;
+const BLAST: u32 = 5;
+const SHIP_BLUE: u32 = 8;
+const SHIP_GREEN: u32 = 12;
+const SHIP_RED: u32 = 20;
+const SINK: u32 = 24;
+const SPLASH: u32 = 26;
+const WIND: u32 = 28;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
@@ -258,7 +259,7 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 15);
+    assert_eq!(images, 29);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
@@ -311,8 +312,8 @@ fn the_phones_show_the_wind_as_the_display_does_next_to_the_ship() {
     // its own ship as the display does: Anna's heading north, Bo's south.
     assert_eq!(sea.value(1, "wind"), Some(Value::Number(90.0)));
     assert_eq!(sea.value(2, "wind"), Some(Value::Number(90.0)));
-    assert_eq!(boat(&sea, 1), ("ship_red".into(), 24));
-    assert_eq!(boat(&sea, 2), ("ship_blue".into(), 8));
+    assert_eq!(boat(&sea, 1), ("ship_red_2".into(), 24));
+    assert_eq!(boat(&sea, 2), ("ship_blue_2".into(), 8));
     // Anna turns: her ship turns on her phone, the wind stays.
     let red = sea.sprite(SHIP_RED);
     sea.tick(&[(1, "rudder", 1.0)]);
@@ -327,8 +328,8 @@ fn the_phones_show_the_wind_as_the_display_does_next_to_the_ship() {
         })
         .unwrap();
     assert_ne!(shown, 24);
-    assert_eq!(boat(&sea, 1), ("ship_red".into(), shown));
-    assert_eq!(boat(&sea, 2), ("ship_blue".into(), 8));
+    assert_eq!(boat(&sea, 1), ("ship_red_2".into(), shown));
+    assert_eq!(boat(&sea, 2), ("ship_blue_2".into(), 8));
     // The wind turns: the phones follow the display's arrow.
     let wind = sea.sprite(WIND);
     sea.tick(&[(1, "rudder", 0.0)]);
@@ -660,7 +661,7 @@ fn players_come_and_go_with_ships_of_their_own() {
     sea.wait(0.5);
     assert_eq!(sea.listed(), ["Anna: 0", "Bo: 0", "Cy: 0"]);
     let ships = sea.ships();
-    assert_eq!(ships[2].image, "ship_green");
+    assert_eq!(ships[2].image, "ship_green_2");
     assert_eq!(ships[2].colour, "#28be3c");
     // Anna goes, and her ship with her; her colour is free for the next.
     let orders = sea.step(&[Event::Leave(1)], 0, &[]);
@@ -686,7 +687,7 @@ fn eight_ships_each_in_a_colour_of_its_own() {
         })
         .collect();
     images.sort();
-    assert_eq!(images, (SHIP_BLUE..SINK).collect::<Vec<u32>>());
+    assert_eq!(images, (SHIP_BLUE..SINK).step_by(2).collect::<Vec<u32>>());
 }
 
 #[test]
@@ -701,6 +702,98 @@ fn the_list_has_the_most_kills_first_and_kills_count_for_a_life() {
     // Bo's ship heads north in the list, sunk; Anna's as she sails.
     let ships = sea.ships();
     assert_eq!(ships[1].frame, 24);
-    assert_eq!(ships[0].image, "ship_red");
+    assert_eq!(ships[0].image, "ship_red_2");
     assert_eq!(ships[0].colour, "#dc2828");
+}
+
+/// The last move of `sprite` in `orders`: x, y, vx, vy.
+fn last_move(orders: &[Order], sprite: u32) -> (i32, i32, f32, f32) {
+    orders
+        .iter()
+        .rev()
+        .find_map(|o| match *o {
+            Order::Move {
+                sprite: s,
+                x,
+                y,
+                vx,
+                vy,
+                ..
+            } if s == sprite => Some((x, y, vx, vy)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
+    let dir = pirates("scale", |text| rule(text, "scale = 1,", "scale = 2,"));
+    let mut sea = Sea::new(&dir, (1920, 1080));
+    // The pictures drawn at scale 2, the next id each; the wind's arrow
+    // twice as far from the corner.
+    assert!(placed(&sea.log, SHIP_RED).is_empty());
+    let red = sea.sprite(SHIP_RED + 1);
+    sea.sprite(SHIP_BLUE + 1);
+    assert_eq!(placed(&sea.log, BAR + 1).len(), 2);
+    assert!(sea.log.iter().any(|o| matches!(
+        *o,
+        Order::Place { image, x: 8, y: 8, .. } if image == WIND + 1
+    )));
+    // A ship 48 pixels square at the same berth, at 80 pixels a second
+    // with the wind across.
+    let (x, y, vx, vy) = last_move(&sea.log, red);
+    assert_eq!((x, y), (240 - 24, 270 - 24));
+    assert!(vx.abs() < 0.01 && (vy + 80.0).abs() < 0.01, "{vx} {vy}");
+    // The phones show the ships at scale 2, as always.
+    assert!(matches!(
+        sea.value(1, "boat"),
+        Some(Value::Image(item)) if item.image == "ship_red_2"
+    ));
+    // Heading north at 80, firing to starboard: balls of 8 pixels east at
+    // 280 pixels a second, for 440 pixels; they splash at scale 2.
+    let orders = sea.tick(&[(1, "starboard", 1.0)]);
+    assert!(placed(&orders, BALL).is_empty());
+    let balls = placed(&orders, BALL + 1);
+    assert_eq!(balls.len(), 3);
+    let speeds: Vec<f32> = orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place { image, vx, .. } if image == BALL + 1 => Some(vx),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        speeds.iter().all(|vx| (vx - 280.0).abs() < 0.01),
+        "{speeds:?}"
+    );
+    let life = orders
+        .iter()
+        .find_map(|o| match *o {
+            Order::Expire { sprite, t } if sprite == balls[0] => Some(t),
+            _ => None,
+        })
+        .unwrap()
+        - (START + sea.n * TICK);
+    assert!((1_571_000..1_572_000).contains(&life), "{life}");
+    let orders = sea.wait(1.7);
+    assert_eq!(placed(&orders, SPLASH + 1).len(), 3);
+    assert!(placed(&orders, SPLASH).is_empty());
+}
+
+#[test]
+fn a_scale_other_than_1_or_2_is_refused() {
+    let dir = pirates("bad-scale", |text| rule(text, "scale = 1,", "scale = 3,"));
+    let error = Game::load(
+        &dir,
+        (1920, 1080),
+        START,
+        &[player(1, "Anna")],
+        Budget::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error.to_string().contains("rules.scale is 1 or 2"),
+        "{error}"
+    );
 }

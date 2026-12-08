@@ -1,6 +1,9 @@
 -- The numbers that make the game. Speeds in pixels per second, times in seconds,
--- angles in radians.
+-- angles in radians. Sizes, distances and speeds are given at scale 1.
 return {
+	-- 1 or 2: at 2 the pictures come drawn at twice the size and resolution,
+	-- and sizes, distances and speeds are twice those below.
+	scale = 1,
 	directions = 32, -- frames of a ship's image
 	turn = math.rad(60), -- turn rate at full rudder
 	speed = 40, -- with the wind across

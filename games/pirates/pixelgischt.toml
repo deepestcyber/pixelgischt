@@ -5,69 +5,126 @@ entry = "main.luau"
 players = [1, 8]
 late = true
 
-# Drawn by draw.py. Ships and the wind have one frame per direction,
-# clockwise from east. The ships show on the phones too, in the list.
-[images.ship_red]
-file = "ship_red.png"
+# Drawn by draw.py, each at the scales 1 and 2 (NAME_1, NAME_2); the game
+# uses one of them (rules.luau). Ships and the wind have one frame per
+# direction, clockwise from east. The ships show on the phones too, in the
+# list, always at scale 2.
+[images.ship_red_1]
+file = "ship_red_1.png"
+frames = 32
+
+[images.ship_red_2]
+file = "ship_red_2.png"
 frames = 32
 phone = true
 
-[images.ship_blue]
-file = "ship_blue.png"
+[images.ship_blue_1]
+file = "ship_blue_1.png"
+frames = 32
+
+[images.ship_blue_2]
+file = "ship_blue_2.png"
 frames = 32
 phone = true
 
-[images.ship_green]
-file = "ship_green.png"
+[images.ship_green_1]
+file = "ship_green_1.png"
+frames = 32
+
+[images.ship_green_2]
+file = "ship_green_2.png"
 frames = 32
 phone = true
 
-[images.ship_yellow]
-file = "ship_yellow.png"
+[images.ship_yellow_1]
+file = "ship_yellow_1.png"
+frames = 32
+
+[images.ship_yellow_2]
+file = "ship_yellow_2.png"
 frames = 32
 phone = true
 
-[images.ship_orange]
-file = "ship_orange.png"
+[images.ship_orange_1]
+file = "ship_orange_1.png"
+frames = 32
+
+[images.ship_orange_2]
+file = "ship_orange_2.png"
 frames = 32
 phone = true
 
-[images.ship_purple]
-file = "ship_purple.png"
+[images.ship_purple_1]
+file = "ship_purple_1.png"
+frames = 32
+
+[images.ship_purple_2]
+file = "ship_purple_2.png"
 frames = 32
 phone = true
 
-[images.ship_cyan]
-file = "ship_cyan.png"
+[images.ship_cyan_1]
+file = "ship_cyan_1.png"
+frames = 32
+
+[images.ship_cyan_2]
+file = "ship_cyan_2.png"
 frames = 32
 phone = true
 
-[images.ship_pink]
-file = "ship_pink.png"
+[images.ship_pink_1]
+file = "ship_pink_1.png"
+frames = 32
+
+[images.ship_pink_2]
+file = "ship_pink_2.png"
 frames = 32
 phone = true
 
-[images.ball]
-file = "ball.png"
+[images.ball_1]
+file = "ball_1.png"
 
-[images.splash]
-file = "splash.png"
+[images.ball_2]
+file = "ball_2.png"
+
+[images.splash_1]
+file = "splash_1.png"
 frames = 6
 
-[images.blast]
-file = "blast.png"
+[images.splash_2]
+file = "splash_2.png"
 frames = 6
 
-[images.sink]
-file = "sink.png"
+[images.blast_1]
+file = "blast_1.png"
+frames = 6
+
+[images.blast_2]
+file = "blast_2.png"
+frames = 6
+
+[images.sink_1]
+file = "sink_1.png"
 frames = 8
 
-[images.bar]
-file = "bar.png"
+[images.sink_2]
+file = "sink_2.png"
+frames = 8
+
+[images.bar_1]
+file = "bar_1.png"
 frames = 11
 
-[images.wind]
-file = "wind.png"
+[images.bar_2]
+file = "bar_2.png"
+frames = 11
+
+[images.wind_1]
+file = "wind_1.png"
+frames = 16
+
+[images.wind_2]
+file = "wind_2.png"
 frames = 16
 
 # A tiny map of the display for the phones: where the player's ship is, in
