@@ -98,8 +98,9 @@ gets it after the images.
 
 A position may lie partly or wholly off the display. Velocities and frame
 rates that are not finite numbers are errors. Wakes of sprites drawn whole
-are drawn in black; a dark sprite leaves no wake, as the light shows the world
-beneath it.
+are drawn in the world's colours beneath them, the topmost dark sprite's,
+else the map's, and in black where the world has none; a dark sprite leaves
+no wake, as the light shows the world beneath it.
 Changing or removing an unknown sprite is an error, as the captain knows what
 it sent. A sprite that has expired or ended its animation with `Remove` is
 gone, and the captain counts it gone as well; as the sailor's clock and the

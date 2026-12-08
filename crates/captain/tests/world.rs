@@ -94,3 +94,49 @@ fn a_lantern_lights_the_map_and_a_dark_sprite() {
     sailor.finish().unwrap();
     assert_eq!(display.closed().counts.invalid, 0, "invalid lines");
 }
+
+#[test]
+fn a_whole_sprite_leaves_the_map_behind() {
+    let display = Display::new(SIZE);
+    let captain = Captain::idle(&display, SIZE);
+    let sailor = Sailor::new(captain.addr, 1);
+    captain.wait_for_sailors(1);
+    let at = |display: &Display, x, y| display.canvas.get(x, y).map(|p| p.to_u32());
+
+    // A map of red tiles without a lantern: nothing lights it.
+    let map = Order::Map {
+        image: 1,
+        columns: 16,
+        rows: 12,
+        cells: vec![0; 16 * 12],
+    };
+    let place = Order::Place {
+        sprite: 5,
+        image: 2,
+        frame: 0,
+        layer: 0,
+        x: 10,
+        y: 10,
+        vx: 0.0,
+        vy: 0.0,
+        t: 0,
+        dark: false,
+    };
+    captain.crew.order(
+        1,
+        vec![solid(1, 4, 4, RED), solid(2, 3, 3, BLUE), map, place],
+        &[],
+    );
+    display.wait_until("the whole sprite", |d| at(d, 12, 12) == Some(BLUE));
+    // Its wake is the map beneath, not black.
+    captain
+        .crew
+        .order(2, vec![Order::Remove { sprite: 5 }], &[]);
+    display.wait_until("the map in its wake", |d| {
+        (10..13).all(|x| (10..13).all(|y| at(d, x, y) == Some(RED)))
+    });
+
+    captain.stop();
+    sailor.finish().unwrap();
+    assert_eq!(display.closed().counts.invalid, 0, "invalid lines");
+}

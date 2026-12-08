@@ -299,7 +299,8 @@ fn helm(
             changed |= orders.step(now, battery);
         }
         if changed {
-            battery.publish(fleet);
+            // Wakes take the world beneath as it is now.
+            battery.publish_over(fleet, |x, y| orders.world_at(now, x, y));
         }
         if frame_due {
             next_frame += pace.frame;

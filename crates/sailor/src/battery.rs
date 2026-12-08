@@ -8,8 +8,9 @@
 //! ([`crate::captain`]).
 //!
 //! A sprite that moves or is removed leaves its **wake**: the pixels it no
-//! longer covers, sent once in the background colour as a salvo with the next
-//! publish (see [`Fleet`]). A pixel once sent stays until something else is
+//! longer covers, sent once as a salvo with the next publish (see
+//! [`Fleet`]), in the colour of the world beneath (ADR 26) where there is
+//! one, else in the background colour. A pixel once sent stays until something else is
 //! drawn over it, so once is enough. A pixel another sprite covers is left
 //! out of the wake: that sprite sends it.
 //!
@@ -304,8 +305,15 @@ impl Battery {
     }
 
     /// Hands the current broadsides to the fleet, with the wake since the
-    /// last publish as a salvo.
+    /// last publish as a salvo in the background colour.
     pub fn publish(&mut self, fleet: &Fleet) {
+        self.publish_over(fleet, |_, _| None);
+    }
+
+    /// As [`publish`](Battery::publish), over a world: a wake pixel takes
+    /// `world`'s colour there, and the background colour only where it has
+    /// none.
+    pub fn publish_over(&mut self, fleet: &Fleet, world: impl Fn(u32, u32) -> Option<Color>) {
         for index in 0..self.images.len() {
             if self.dirty[index] {
                 self.render(index);
@@ -323,7 +331,7 @@ impl Battery {
                     .zip(at)
                     .any(|(image, &at)| covers(image, at, x, y))
             })
-            .map(|(_, x, y)| (x, y, color))
+            .map(|(_, x, y)| (x, y, world(x, y).unwrap_or(color)))
             .collect();
         let salvo = (!lines.is_empty()).then(|| {
             let mut salvo = Broadside::new();
@@ -649,6 +657,33 @@ pub(crate) mod tests {
         battery.publish(&fleet);
         assert_ne!(Arc::as_ptr(&battery.current[0]), held_ptr);
         assert_eq!(columns(&held[0]), [2, 3]);
+    }
+
+    #[test]
+    fn a_wake_takes_the_world_beneath_where_there_is_one() {
+        let mut battery = battery();
+        let fleet = Fleet::new(battery.broadsides());
+        // Off the 2x2 sprite at 0,0 and the 3x3 at 5,5: the first moves
+        // onto the second's corner, which keeps that pixel covered.
+        battery.place(0, 4, 4);
+        battery.remove(1);
+        let since = fleet.generation();
+        // The world has a colour in the top rows only.
+        battery.publish_over(&fleet, |_, y| (y < 1).then(|| Color::from_u32(0xff0000)));
+        let (_, _, salvos) = fleet.load_since(since);
+        let mut colors: HashMap<(u32, u32), String> = HashMap::new();
+        for salvo in salvos {
+            for ((x, y, color), n) in pixels(&salvo) {
+                assert_eq!(n, 1);
+                colors.insert((x, y), color);
+            }
+        }
+        assert_eq!(colors[&(0, 0)], "ff0000");
+        assert_eq!(colors[&(1, 0)], "ff0000");
+        assert_eq!(colors[&(0, 1)], "000000");
+        assert_eq!(colors[&(7, 7)], "000000");
+        // Covered by the moved sprite again: that sprite sends it.
+        assert!(!colors.contains_key(&(5, 5)));
     }
 
     #[test]

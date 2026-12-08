@@ -355,6 +355,28 @@ impl Orders {
         tile_at(self.map.as_ref(), &self.images, x, y)
     }
 
+    /// The world's colour at display pixel `x`, `y` at `now` (ADR 26): the
+    /// topmost dark sprite's there, else the map's.
+    pub fn world_at(&self, now: u64, x: u32, y: u32) -> Option<Color> {
+        self.sprites
+            .iter()
+            .filter(|(_, s)| s.dark)
+            .filter_map(|(&id, s)| {
+                let (sx, sy) = s.trajectory.at(now);
+                let image = &self.images[&s.image][s.frame as usize];
+                let color = Dark {
+                    image,
+                    x: sx,
+                    y: sy,
+                }
+                .get(x, y)?;
+                Some((u64::from(s.layer) << 32 | u64::from(id), color))
+            })
+            .max_by_key(|&(rank, _)| rank)
+            .map(|(_, color)| color)
+            .or_else(|| self.tile_at(i64::from(x), i64::from(y)))
+    }
+
     /// Brings the battery in line with the orders at `now` on the captain's
     /// clock: sprites gone by themselves are removed, the others drawn
     /// where they are with the frame they show. Returns whether anything
@@ -1106,6 +1128,75 @@ mod tests {
             bridge.run(Order::Douse { lantern: 4 }),
             Err(CaptainError::UnknownLantern(4))
         ));
+    }
+
+    /// Steps to `now`, publishes over the world and returns the salvo's
+    /// pixels with their colours.
+    fn published(bridge: &mut Bridge, fleet: &Fleet, now: u64) -> HashMap<(u32, u32), u32> {
+        bridge.step(now);
+        let since = fleet.generation();
+        let Bridge { orders, battery } = bridge;
+        battery.publish_over(fleet, |x, y| orders.world_at(now, x, y));
+        let (_, _, salvos) = fleet.load_since(since);
+        let mut wake = HashMap::new();
+        for salvo in salvos {
+            for line in std::str::from_utf8(salvo.bytes()).unwrap().lines() {
+                let f: Vec<&str> = line.split(' ').collect();
+                let xy = (f[1].parse().unwrap(), f[2].parse().unwrap());
+                let color = u32::from_str_radix(f[3], 16).unwrap();
+                assert_eq!(wake.insert(xy, color), None, "each pixel once");
+            }
+        }
+        wake
+    }
+
+    #[test]
+    fn whole_sprites_leave_the_world_behind() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        // Red tiles on the left half of the display only.
+        bridge.run(tiles(3)).unwrap();
+        bridge.run(map(5, 5, vec![0; 25])).unwrap();
+        let green = Image::new(2, 2, vec![Some(Color::from_u32(0x00ff00)); 4]).unwrap();
+        bridge.run(image(1, &[solid(2, 2)])).unwrap();
+        bridge.run(image(2, &[green])).unwrap();
+        // A dark sprite at 9,0 and a whole one over it at 8,0, on a higher
+        // layer; another whole one off the map at 14,0.
+        bridge.run(dark_place(9, 2, 9, 0.0)).unwrap();
+        let mut over = place(8, 1, 8, 0.0);
+        if let Order::Place { layer, .. } = &mut over {
+            *layer = 1;
+        }
+        bridge.run(over).unwrap();
+        bridge.run(place(7, 1, 14, 0.0)).unwrap();
+        published(&mut bridge, &fleet, 0);
+        for (sprite, x) in [(8, 12), (7, 16)] {
+            bridge
+                .run(Order::Move {
+                    sprite,
+                    x,
+                    y: 6,
+                    vx: 0.0,
+                    vy: 0.0,
+                    t: 0,
+                })
+                .unwrap();
+        }
+        let wake = published(&mut bridge, &fleet, 1);
+        // On the map, the tile; where the dark sprite is, the dark sprite.
+        assert_eq!(wake[&(8, 0)], 0xff0000);
+        assert_eq!(wake[&(8, 1)], 0xff0000);
+        assert_eq!(wake[&(9, 0)], 0x00ff00);
+        assert_eq!(wake[&(9, 1)], 0x00ff00);
+        // Off the map, the background.
+        assert_eq!(wake[&(14, 0)], 0);
+        assert_eq!(wake[&(15, 1)], 0);
+        assert_eq!(wake.len(), 8);
+        // Once the world is gone, wakes are drawn in the background.
+        bridge.run(Order::Clear).unwrap();
+        let wake = published(&mut bridge, &fleet, 2);
+        assert!(!wake.is_empty());
+        assert!(wake.values().all(|&c| c == 0));
     }
 
     #[test]

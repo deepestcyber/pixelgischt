@@ -147,5 +147,5 @@ For the sprite model, gathered from Pixel Pirates:
   every state on the display is consistent and wakes go out once per tick.
 - **A common clock** for velocities and animations.
 - **Display size** read from the display (`SIZE`) and handed to the game, which adapts to it.
-- **Wakes in black.** Background images, their colours in wakes, and views around points belong
-  to the world model.
+- **Wakes in the world's colours**, black where there is no world
+  ([ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md)).

@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Map: orders, chart, sailors hold it | done |
 | 2 | Lanterns and dark sprites: the sailor sends what is lit | done |
-| 3 | Wakes of whole sprites in the world's colours | open |
+| 3 | Wakes of whole sprites in the world's colours | done |
 | 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | open |
 | 5 | Irrpixel, the game | open |
 | 6 | On drydock with fog: what reads well | open |
@@ -100,7 +100,7 @@ Built:
 
 ## 3. Wakes of whole sprites
 
-Status: open
+Status: done
 
 Goal: a sprite drawn whole, moving over the world, leaves the world
 behind, not black.
@@ -108,6 +108,19 @@ behind, not black.
 - A wake pixel takes the world's colour there (dark sprites, else tiles);
   the background colour only where the world has nothing.
 - Dark sprites leave no wake.
+
+Built:
+
+- `Battery::publish_over` takes the world's colour per wake pixel;
+  `publish` stays for sailors without a captain, in the background colour.
+- `Orders::world_at`: the topmost dark sprite's colour at a pixel, else
+  the tile's. The sailor publishes over it after each step, so a wake
+  takes the world as it is then; after `Clear` the world is gone and wakes
+  are black again.
+- End-to-end test `a_whole_sprite_leaves_the_map_behind`: a sprite removed
+  from an unlit map leaves red tiles on drydock.
+- Found on the way, not changed: sprites removed from the same place in
+  one publish send the shared pixels once per sprite.
 
 ## 4. Game interface
 

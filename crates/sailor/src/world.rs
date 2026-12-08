@@ -20,7 +20,8 @@ pub struct Dark<'a> {
 }
 
 impl Dark<'_> {
-    fn get(&self, x: u32, y: u32) -> Option<Color> {
+    /// Its colour at display pixel `x`, `y`, if it draws one there.
+    pub fn get(&self, x: u32, y: u32) -> Option<Color> {
         let sx = i64::from(x) - i64::from(self.x);
         let sy = i64::from(y) - i64::from(self.y);
         match (u32::try_from(sx), u32::try_from(sy)) {
