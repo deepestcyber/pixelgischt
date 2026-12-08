@@ -47,12 +47,14 @@ fn main() -> anyhow::Result<()> {
         let manifest =
             Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
         println!("captain: offering {id}: {}", manifest.name);
+        let settings = manifest.offered_settings();
         berths.push(Berth {
             offering: Offering {
                 id,
                 name: manifest.name,
                 players: manifest.players,
                 late: manifest.late,
+                settings,
             },
             dir,
         });

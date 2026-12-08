@@ -662,6 +662,27 @@ function action(label, request, enabled = true, quiet = false) {
   return b;
 }
 
+// A game's settings as chosen (ADR 27): for the opener, a row of choices
+// for each, the chosen one lit; for everyone else what was chosen.
+function choices(g, chosen, opener) {
+  const rows = [];
+  for (const s of g.settings || []) {
+    const index = s.name in chosen ? chosen[s.name] : s.default;
+    const row = el("div", undefined, "row");
+    row.append(el("span", s.label));
+    if (opener) {
+      s.choices.forEach((c, i) => {
+        const b = action(c.label, { set: { setting: s.name, value: c.value } }, true, i !== index);
+        row.append(b);
+      });
+    } else {
+      row.append(el("span", (s.choices[index] || { label: "?" }).label, "note"));
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 function people(phase, opener) {
   const box = el("div");
   for (const s of phase.seats) {
@@ -717,6 +738,8 @@ function screen() {
         : "Seats are kept for the last players for a while.", "note"));
     }
     parts.push(el("h2", "Aboard"), people(l, l.opener));
+    const chosen = choices(g, l.settings, seated(l) && l.opener === player);
+    if (chosen.length) parts.push(el("h2", "Settings"), ...chosen);
     const row = el("div", undefined, "row");
     if (!seated(l)) {
       if (here(l.display) && !queued) {
@@ -774,7 +797,7 @@ function screen() {
       } else if (here(w.display) && !placed) {
         row.append(action("Join", { queue: w.opener }, w.seats.length < g.players[1]));
       }
-      parts.push(row);
+      parts.push(row, ...choices(g, w.settings, w.opener === player));
     }
     if (!placed && status.queue.length < 8) {
       parts.push(el("div", "Open one for after this game, here:", "note"));

@@ -20,9 +20,10 @@ use pixelgischt::controller::{
 };
 use pixelgischt::game::{Event, Input, Outcome, Player as Seat, Weights};
 use pixelgischt::protocol::{End, MAX_CELLS, Order};
+use pixelgischt::settings::Chosen;
 
 use crate::deck::{Deck, Light, Limits, Picture, Spec};
-use crate::manifest::{self, Manifest, ManifestError};
+use crate::manifest::{self, Manifest, ManifestError, SettingValue};
 
 /// How long one call into the script may take.
 #[derive(Clone, Copy, Debug)]
@@ -536,9 +537,11 @@ impl Game {
         size: (u32, u32),
         t: u64,
         players: &[Seat],
+        settings: &Chosen,
         budget: Budget,
     ) -> Result<(Game, String, Vec<Order>), GameError> {
         let manifest = Manifest::read(dir)?;
+        let values = manifest.values(settings)?;
         let mut orders = Vec::new();
         let mut pictures = HashMap::new();
         for (id, name) in (1..).zip(manifest.images.keys()) {
@@ -582,7 +585,17 @@ impl Game {
             }
         });
         let globals = lua.globals();
-        globals.set("pg", interface(&lua, &deck, &panel, size)?)?;
+        let pg = interface(&lua, &deck, &panel, size)?;
+        let chosen = lua.create_table()?;
+        for (name, value) in values {
+            match value {
+                SettingValue::Integer(n) => chosen.set(name, n)?,
+                SettingValue::Text(t) => chosen.set(name, t)?,
+            }
+        }
+        chosen.set_readonly(true);
+        pg.set("settings", chosen)?;
+        globals.set("pg", pg)?;
         globals.set("require", require(&lua, dir.to_path_buf())?)?;
         globals.set(
             "print",
@@ -967,8 +980,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_settings_chosen_are_in_pg_settings_and_stay_as_they_are() {
+        let manifest = b"name = \"Test\"\nentry = \"main.luau\"\n\
+            [settings.scale]\nlabel = \"Size\"\n\
+            choices = [{ value = 1, label = \"Small\" }, { value = 2, label = \"Large\" }]\n\
+            [settings.mode]\nlabel = \"Mode\"\ndefault = \"storm\"\n\
+            choices = [{ value = \"calm\", label = \"Calm\" }, { value = \"storm\", label = \"Storm\" }]\n";
+        let script = b"assert(pg.settings.scale == 2, tostring(pg.settings.scale))\n\
+            assert(type(pg.settings.scale) == \"number\")\n\
+            assert(pg.settings.mode == \"storm\", pg.settings.mode)\n\
+            assert(not pcall(function() pg.settings.scale = 1 end))\n\
+            assert(not pcall(function() pg.settings.other = 1 end))\n\
+            return { tick = function() end }";
+        let dir = game_dir(&[(FILE, manifest), ("main.luau", script)]);
+        let chosen = Chosen::from([("scale".into(), 1)]);
+        Game::load(&dir, (64, 48), START, &[], &chosen, quick()).unwrap();
+        // What the game does not have is refused.
+        for wrong in [("speed", 0), ("scale", 2)] {
+            let chosen = Chosen::from([(wrong.0.into(), wrong.1)]);
+            let error = Game::load(&dir, (64, 48), START, &[], &chosen, quick())
+                .err()
+                .unwrap();
+            assert!(
+                matches!(error, GameError::Manifest(ManifestError::Settings(_))),
+                "{error}"
+            );
+        }
+        // A game without settings has an empty table.
+        load("assert(next(pg.settings) == nil)\nreturn { tick = function() end }").unwrap();
+    }
+
     fn load(script: &str) -> Result<(Game, String, Vec<Order>), GameError> {
-        Game::load(&game(script, &[]), (64, 48), START, &[], quick())
+        Game::load(
+            &game(script, &[]),
+            (64, 48),
+            START,
+            &[],
+            &Chosen::new(),
+            quick(),
+        )
     }
 
     #[test]
@@ -1274,7 +1325,7 @@ mod tests {
             "#,
             &[("lib/helper.luau", b"print('loaded') return { answer = 42 }")],
         );
-        Game::load(&dir, (64, 48), START, &[], quick()).unwrap();
+        Game::load(&dir, (64, 48), START, &[], &Chosen::new(), quick()).unwrap();
     }
 
     /// A game with a controller of two layouts and the phone image `ship`.
@@ -1326,7 +1377,7 @@ area = [50, 50, 50, 50]
             ("main.luau", script.as_bytes()),
             ("ship.png", &image),
         ]);
-        Game::load(&dir, (64, 48), START, players, quick())
+        Game::load(&dir, (64, 48), START, players, &Chosen::new(), quick())
     }
 
     fn number(v: f32) -> Setting {

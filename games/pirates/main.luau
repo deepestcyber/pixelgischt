@@ -19,10 +19,9 @@ local rules = require("./rules")
 
 local TAU = 2 * math.pi
 
--- Everything on the display at `rules.scale`: pictures drawn at that scale,
--- sizes, distances and speeds times it.
-assert(rules.scale == 1 or rules.scale == 2, "rules.scale is 1 or 2")
-local SCALE = rules.scale
+-- Everything on the display at the scale chosen in the lobby: pictures drawn
+-- at that scale, sizes, distances and speeds times it.
+local SCALE = pg.settings.scale
 local SHIP = 24 * SCALE -- a ship's image is SHIP x SHIP, centred on the ship
 local BALL = 4 * SCALE
 local SPEED = rules.speed * SCALE

@@ -240,6 +240,7 @@ fn the_player_names_themself_asks_and_sees_the_state_of_play() {
             opener: 1,
             seats: vec![],
             invited: vec![],
+            settings: [("laps".to_string(), 1)].into(),
         },
         queue: vec![],
     };

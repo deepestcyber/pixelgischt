@@ -5,8 +5,15 @@ entry = "main.luau"
 players = [1, 8]
 late = true
 
+# Chosen in the lobby: at "Large" the ships, balls and all else on the
+# display are twice the size, drawn at twice the resolution, and twice as
+# fast.
+[settings.scale]
+label = "Size"
+choices = [{ value = 1, label = "Small" }, { value = 2, label = "Large" }]
+
 # Drawn by draw.py, each at the scales 1 and 2 (NAME_1, NAME_2); the game
-# uses one of them (rules.luau). Ships and the wind have one frame per
+# uses the one chosen in the lobby. Ships and the wind have one frame per
 # direction, clockwise from east. The ships show on the phones too, in the
 # list, always at scale 2.
 [images.ship_red_1]

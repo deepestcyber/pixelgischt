@@ -337,15 +337,19 @@ fn sail(
             Err(RecvTimeoutError::Timeout) => Err(Over::Late(within)),
         }
     };
-    let players = match wanted {
-        Wanted::Game { players, .. } => players.clone(),
-        _ => Vec::new(),
+    // The figurehead: nobody, every setting at its default.
+    let (players, settings) = match wanted {
+        Wanted::Game {
+            players, settings, ..
+        } => (players.clone(), settings.clone()),
+        _ => Default::default(),
     };
     let start = Command::Start {
         width: size.0,
         height: size.1,
         t: crew.now(),
         players,
+        settings,
     };
     let Answer::Ready {
         name,
@@ -909,6 +913,7 @@ mod tests {
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
             offering: Offering {
+                settings: Vec::new(),
                 id: "race".into(),
                 name: "Race".into(),
                 players: [1, 3],
@@ -976,6 +981,60 @@ mod tests {
     }
 
     #[test]
+    fn the_game_starts_with_the_settings_chosen_in_its_lobby() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck").batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        // A game that puts its dot where its setting says.
+        let dir = game(
+            "set",
+            "return { start = function() pg.sprite{image = \"dot\", x = pg.settings.x} end, \
+             tick = function() end }",
+        );
+        let manifest = std::fs::read_to_string(dir.join("pixelgischt.toml")).unwrap()
+            + "[settings.x]\nlabel = \"X\"\n\
+               choices = [{ value = 20, label = \"Near\" }, { value = 30, label = \"Far\" }]\n";
+        std::fs::write(dir.join("pixelgischt.toml"), manifest).unwrap();
+        let offered = helm::manifest::Manifest::read(&dir)
+            .unwrap()
+            .offered_settings();
+        let berth = Berth {
+            offering: Offering {
+                id: "set".into(),
+                name: "Set".into(),
+                players: [1, 2],
+                late: false,
+                settings: offered,
+            },
+            dir,
+        };
+        let mut quarters = Quarters::new(played("figurehead", 10), vec![berth], Rules::default());
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt) = (&crew, &notice, &stop);
+            scope.spawn(move || {
+                bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
+            });
+            assert_eq!(placed(&batches), 10);
+            // The opener chooses far, and starts.
+            send.send(request(9, Request::Open("set".into()))).unwrap();
+            send.send(request(
+                9,
+                Request::Set {
+                    setting: "x".into(),
+                    value: "30".into(),
+                },
+            ))
+            .unwrap();
+            send.send(request(9, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 30);
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn opening_a_game_at_another_display_moves_the_crew_there() {
         let crew = Crew::new(Instant::now(), hall());
         let batches = crew.join(1, "deck").batches;
@@ -983,6 +1042,7 @@ mod tests {
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
             offering: Offering {
+                settings: Vec::new(),
                 id: "race".into(),
                 name: "Race".into(),
                 players: [2, 3],

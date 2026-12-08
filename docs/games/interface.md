@@ -38,9 +38,33 @@ frames = 4
   images together have at most 256 KiB.
 - `controller`: what the players get on their phones (see
   [The controller](#the-controller)); none when left out.
+- `settings`: what the opener of a lobby chooses (see
+  [Settings](#settings)); none when left out.
 
 Only the files the manifest names, and the scripts loaded with `require`,
 are read. Paths stay inside the directory.
+
+## Settings
+
+A game may let the opener of its lobby choose how it is played
+([ADR 27](../adr/0027-game-settings-chosen-in-the-lobby.md)). Each setting
+has a name, a label and its choices, shown in the order of the manifest:
+
+```toml
+[settings.scale]
+label = "Size"
+choices = [{ value = 1, label = "Small" }, { value = 2, label = "Large" }]
+default = 1
+```
+
+- `value`: an integer, or a string of letters, digits, `_` and `-`; each
+  once in a setting.
+- `label`: of the setting and of each choice, 1 to 32 characters.
+- `default`: one of the values; the first choice when left out.
+- At most 8 settings, each with 1 to 8 choices.
+
+The script reads the values chosen from `pg.settings`. Without a lobby,
+as for the figurehead, every setting is at its default.
 
 ## The controller
 
@@ -174,6 +198,7 @@ them. Changes made in one call reach the display together.
 | Name | What |
 | --- | --- |
 | `pg.width`, `pg.height` | The display's size in pixels. |
+| `pg.settings.NAME` | The value chosen for each [setting](#settings), the same for the whole game. |
 | `pg.images.NAME` | `{ width, height, frames }` of each image of the manifest; `width` is one frame's. |
 | `pg.time()` | Seconds since the game started. Stays the same within one call. |
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
@@ -313,6 +338,7 @@ figurehead starts anew.
 | Manifest, each script | 256 KiB |
 | Each image file | 4 MiB |
 | Images | 256 |
+| Settings, choices of each | 8, 8 |
 
 An error raised in the script fails the game too.
 
@@ -333,8 +359,9 @@ is played. The figurehead takes anyone's input.
 Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
 What phones ask for works there too: `open PLAYER GAME`, `join PLAYER`,
-`queue PLAYER OPENER`, `start PLAYER`, `leave PLAYER`, `end PLAYER TOKEN`,
-such as `open 1 tracer` and `start 1`; a player there is called `Player N`
+`queue PLAYER OPENER`, `set PLAYER SETTING VALUE`, `start PLAYER`,
+`leave PLAYER`, `end PLAYER TOKEN`, such as `open 1 pirates`,
+`set 1 scale 2` and `start 1`; a player there is called `Player N`
 and is at the display the crew is at.
 
 The operator's token comes from the environment, `CAPTAIN_OPERATOR_TOKEN`

@@ -10,17 +10,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{Change, Controller, Item, Picture};
 use crate::protocol::Order;
+use crate::settings::Chosen;
 
 /// From captain to helm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     /// The first message: the display's size, the captain's time `t` at
-    /// which the game starts, and the players seated in it.
+    /// which the game starts, the players seated in it, and the settings
+    /// chosen in its lobby (ADR 27), those not given at their defaults.
     Start {
         width: u32,
         height: u32,
         t: u64,
         players: Vec<Player>,
+        settings: Chosen,
     },
     /// Tick `n` at time `t`, with the players who joined or left, the
     /// input since the last, and how many players wait for a seat.
@@ -113,6 +116,7 @@ mod tests {
                     number: 1,
                     name: "Anna".into(),
                 }],
+                settings: Chosen::from([("scale".into(), 1)]),
             },
             Command::Tick {
                 n: 3,

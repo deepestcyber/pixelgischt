@@ -10,9 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use helm::game::{Budget, Game};
+use helm::manifest::Manifest;
 use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
 use pixelgischt::game::{Event, Input, Player};
 use pixelgischt::protocol::{End, Order};
+use pixelgischt::settings::Chosen;
 
 // Image ids: the manifest's images by name, sorted, at scale 1. Each but the
 // chart comes at scale 2 too, with the next id.
@@ -119,8 +121,13 @@ impl Sea {
     }
 
     fn with(dir: &Path, size: (u32, u32), players: &[Player]) -> Sea {
+        Sea::set(dir, size, players, &Chosen::new())
+    }
+
+    /// The game with `players` seated and `settings` chosen in its lobby.
+    fn set(dir: &Path, size: (u32, u32), players: &[Player], settings: &Chosen) -> Sea {
         let (mut game, name, orders) =
-            Game::load(dir, size, START, players, Budget::default()).unwrap();
+            Game::load(dir, size, START, players, settings, Budget::default()).unwrap();
         assert_eq!(name, "Pixel Pirates");
         let mut rig = Rig::default();
         for change in game.changes() {
@@ -727,8 +734,13 @@ fn last_move(orders: &[Order], sprite: u32) -> (i32, i32, f32, f32) {
 
 #[test]
 fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
-    let dir = pirates("scale", |text| rule(text, "scale = 1,", "scale = 2,"));
-    let mut sea = Sea::new(&dir, (1920, 1080));
+    // Large: the second choice.
+    let mut sea = Sea::set(
+        &pirates("scale", unchanged),
+        (1920, 1080),
+        &[player(1, "Anna"), player(2, "Bo")],
+        &Chosen::from([("scale".into(), 1)]),
+    );
     // The pictures drawn at scale 2, the next id each; the wind's arrow
     // twice as far from the corner.
     assert!(placed(&sea.log, SHIP_RED).is_empty());
@@ -781,19 +793,20 @@ fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
 }
 
 #[test]
-fn a_scale_other_than_1_or_2_is_refused() {
-    let dir = pirates("bad-scale", |text| rule(text, "scale = 1,", "scale = 3,"));
-    let error = Game::load(
-        &dir,
-        (1920, 1080),
-        START,
-        &[player(1, "Anna")],
-        Budget::default(),
-    )
-    .err()
-    .unwrap();
-    assert!(
-        error.to_string().contains("rules.scale is 1 or 2"),
-        "{error}"
-    );
+fn the_size_is_chosen_in_the_lobby_small_by_default() {
+    let manifest = Manifest::read(&pirates("offered", unchanged)).unwrap();
+    let offered = manifest.offered_settings();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].name, "scale");
+    assert_eq!(offered[0].label, "Size");
+    let choices: Vec<(&str, &str)> = offered[0]
+        .choices
+        .iter()
+        .map(|c| (c.value.as_str(), c.label.as_str()))
+        .collect();
+    assert_eq!(choices, [("1", "Small"), ("2", "Large")]);
+    assert_eq!(offered[0].default, 0);
+    // Not chosen: small, the pictures at scale 1.
+    let sea = Sea::new(&pirates("small", unchanged), (1920, 1080));
+    assert_eq!(placed(&sea.log, SHIP_RED).len(), 1);
 }

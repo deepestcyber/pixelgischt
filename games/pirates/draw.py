@@ -5,7 +5,7 @@ expects. Directions count clockwise from east, as on the display, where y points
 
 Every image on the display comes at the scales 1 and 2, as NAME_1.png and NAME_2.png:
 the same picture, twice the size and drawn at twice the resolution, not with its pixels
-doubled. Sizes are given at scale 1; the game picks the scale (rules.luau).
+doubled. Sizes are given at scale 1; the players choose the scale in the lobby.
 """
 
 import math

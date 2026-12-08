@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use pixelgischt::controller::MOTION;
 use pixelgischt::game::{Event, Input, Outcome, Player};
 use pixelgischt::quarters::{self, Offering, Phase, Request, Status, Waiting};
+use pixelgischt::settings::{self, Chosen};
 
 /// Lobbies waiting in the queue, at most.
 pub const MAX_QUEUE: usize = 8;
@@ -62,11 +63,13 @@ pub struct Berth {
 pub enum Wanted {
     /// The figurehead, while nothing is played.
     Figurehead { run: u64, dir: PathBuf },
-    /// A game, with the players seated when it starts.
+    /// A game, with the players seated when it starts and the settings
+    /// chosen in its lobby.
     Game {
         run: u64,
         dir: PathBuf,
         players: Vec<Player>,
+        settings: Chosen,
     },
     /// Nothing: the game is over and its helm gone; the display keeps what
     /// it shows.
@@ -101,6 +104,8 @@ struct Lobby {
     /// The last game's players, for whom seats are kept until `until`.
     invited: Vec<u32>,
     until: Option<Instant>,
+    /// The settings chosen (ADR 27).
+    settings: Chosen,
 }
 
 impl Lobby {
@@ -126,6 +131,7 @@ struct Queued {
     display: String,
     opener: u32,
     seats: Vec<u32>,
+    settings: Chosen,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +146,7 @@ enum State {
         /// Waiting for a seat, first first.
         waiting: Vec<u32>,
         last: Instant,
+        settings: Chosen,
     },
     Over {
         game: usize,
@@ -152,6 +159,7 @@ enum State {
         since: Instant,
         /// Whether the game's helm still runs.
         held: bool,
+        settings: Chosen,
     },
 }
 
@@ -244,6 +252,11 @@ impl Quarters {
         numbers.iter().map(|&n| self.player(n)).collect()
     }
 
+    /// Every setting of `game` at its default.
+    fn defaults(&self, game: usize) -> Chosen {
+        settings::defaults(&self.games[game].offering.settings)
+    }
+
     fn most(&self, game: usize) -> usize {
         self.games[game].offering.players[1] as usize
     }
@@ -270,7 +283,27 @@ impl Quarters {
             Request::Start => self.start_by(player, now),
             Request::Leave => self.leave(player, now),
             Request::End(token) => self.end_by(&token, now),
+            Request::Set { setting, value } => self.set(player, &setting, &value),
         }
+    }
+
+    /// The opener of a lobby, or of a lobby waiting in the queue, chooses
+    /// `value` for `setting`.
+    fn set(&mut self, player: u32, setting: &str, value: &str) -> Result<(), String> {
+        let (game, settings) = match &mut self.state {
+            State::Lobby(l) if l.seats.contains(&player) && l.opener() == player => {
+                (l.game, &mut l.settings)
+            }
+            _ => match self.queue.iter_mut().find(|q| q.opener == player) {
+                Some(q) => (q.game, &mut q.settings),
+                None => return Err("only the opener chooses the settings".into()),
+            },
+        };
+        let offered = &self.games[game].offering.settings;
+        let choice = settings::find(offered, setting, value)
+            .ok_or_else(|| format!("the game has no setting {setting:?} of {value:?}"))?;
+        settings.insert(setting.to_string(), choice);
+        Ok(())
     }
 
     fn open(&mut self, player: u32, id: &str, now: Instant) -> Result<(), String> {
@@ -294,6 +327,7 @@ impl Quarters {
                 since: now,
                 invited: Vec::new(),
                 until: None,
+                settings: self.defaults(game),
             });
             self.full(now);
             return Ok(());
@@ -306,6 +340,7 @@ impl Quarters {
             display,
             opener: player,
             seats: vec![player],
+            settings: self.defaults(game),
         });
         Ok(())
     }
@@ -518,6 +553,7 @@ impl Quarters {
                 seats: l.seats.clone(),
                 waiting: Vec::new(),
                 last: now,
+                settings: l.settings.clone(),
             };
             self.run += 1;
             self.events.clear();
@@ -531,6 +567,7 @@ impl Quarters {
             opener,
             seats,
             waiting,
+            settings,
             ..
         } = &self.state
         {
@@ -543,6 +580,7 @@ impl Quarters {
                 outcome,
                 since: now,
                 held,
+                settings: settings.clone(),
             };
         }
     }
@@ -571,6 +609,7 @@ impl Quarters {
             since: now,
             invited: Vec::new(),
             until: None,
+            settings: queued.settings,
         };
         if let Some((display, players)) = last
             && display == lobby.display
@@ -596,6 +635,7 @@ impl Quarters {
             opener,
             mut seats,
             waiting,
+            settings,
             ..
         } = std::mem::replace(&mut self.state, State::Free)
         else {
@@ -615,6 +655,8 @@ impl Quarters {
                 since: now,
                 invited: seats,
                 until: Some(now + self.rules.rematch),
+                // The same game again, as it was set.
+                settings,
             });
         }
     }
@@ -691,19 +733,30 @@ impl Quarters {
     /// What the bridge should run.
     pub fn wanted(&self) -> Wanted {
         let run = self.run;
-        let game = |game: usize, seats: &[u32]| Wanted::Game {
+        let game = |game: usize, seats: &[u32], settings: &Chosen| Wanted::Game {
             run,
             dir: self.games[game].dir.clone(),
             players: self.players(seats),
+            settings: settings.clone(),
         };
         match &self.state {
             State::Free | State::Lobby(_) => Wanted::Figurehead {
                 run,
                 dir: self.figurehead.clone(),
             },
-            State::Running { game: g, seats, .. } => game(*g, seats),
+            State::Running {
+                game: g,
+                seats,
+                settings,
+                ..
+            } => game(*g, seats, settings),
             State::Over { held: false, .. } => Wanted::Hold { run },
-            State::Over { game: g, seats, .. } => game(*g, seats),
+            State::Over {
+                game: g,
+                seats,
+                settings,
+                ..
+            } => game(*g, seats, settings),
         }
     }
 
@@ -718,6 +771,7 @@ impl Quarters {
                 opener: l.opener(),
                 seats: self.players(&l.seats),
                 invited: l.invited.clone(),
+                settings: l.settings.clone(),
             },
             State::Running {
                 game,
@@ -756,6 +810,7 @@ impl Quarters {
                     display: q.display.clone(),
                     opener: q.opener,
                     seats: self.players(&q.seats),
+                    settings: q.settings.clone(),
                 })
                 .collect(),
         }
@@ -771,6 +826,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pixelgischt::settings::{Choice, Setting};
 
     fn berth(id: &str, players: [u32; 2], late: bool) -> Berth {
         Berth {
@@ -779,9 +835,24 @@ mod tests {
                 name: id.to_uppercase(),
                 players,
                 late,
+                settings: Vec::new(),
             },
             dir: PathBuf::from(format!("games/{id}")),
         }
+    }
+
+    /// The race's one setting: its length, short by default.
+    fn laps() -> Vec<Setting> {
+        let choice = |value: &str| Choice {
+            value: value.into(),
+            label: value.into(),
+        };
+        vec![Setting {
+            name: "laps".into(),
+            label: "Laps".into(),
+            choices: vec![choice("3"), choice("10")],
+            default: 0,
+        }]
     }
 
     /// Duel for exactly two, race for one to three and late joiners; the
@@ -789,7 +860,11 @@ mod tests {
     fn quarters() -> (Quarters, Instant) {
         let mut q = Quarters::new(
             "games/figurehead".into(),
-            vec![berth("duel", [2, 2], false), berth("race", [1, 3], true)],
+            vec![berth("duel", [2, 2], false), {
+                let mut race = berth("race", [1, 3], true);
+                race.offering.settings = laps();
+                race
+            }],
             Rules::default(),
         );
         q.moved("hall");
@@ -868,6 +943,7 @@ mod tests {
                     name: "Anna".into()
                 }],
                 invited: vec![],
+                settings: Chosen::new(),
             }
         );
         // The figurehead still runs.
@@ -893,6 +969,7 @@ mod tests {
                         name: "Player 3".into()
                     },
                 ],
+                settings: Chosen::new(),
             }
         );
         assert!(q.take_events().is_empty());
@@ -1244,6 +1321,7 @@ mod tests {
                 opener: 1,
                 seats: vec![],
                 invited: vec![1, 2],
+                settings: Chosen::from([("laps".into(), 0)]),
             }
         );
         assert_eq!(
@@ -1336,6 +1414,7 @@ mod tests {
                 opener: 3,
                 seats: seats(&[3]),
                 invited: vec![1, 2],
+                settings: Chosen::from([("laps".into(), 0)]),
             }
         );
         // At another display, no rematch.
@@ -1402,6 +1481,72 @@ mod tests {
     }
 
     #[test]
+    fn the_opener_chooses_the_settings_and_the_game_starts_with_them() {
+        let (mut q, t) = quarters();
+        let set = |value: &str| Request::Set {
+            setting: "laps".into(),
+            value: value.into(),
+        };
+        let settings = |q: &Quarters| match phase(q) {
+            Phase::Lobby { settings, .. } => settings,
+            other => panic!("no lobby: {other:?}"),
+        };
+        // Nothing to set without a lobby.
+        assert!(q.request(1, set("10"), t).is_err());
+        // Opened at the defaults.
+        q.request(1, open("race"), t).unwrap();
+        assert_eq!(settings(&q), Chosen::from([("laps".into(), 0)]));
+        q.request(2, Request::Join, t).unwrap();
+        // Only the opener, only what the game has.
+        assert_eq!(
+            q.request(2, set("10"), t),
+            Err("only the opener chooses the settings".into())
+        );
+        assert!(q.request(1, set("5"), t).is_err());
+        let other = Request::Set {
+            setting: "speed".into(),
+            value: "3".into(),
+        };
+        assert!(q.request(1, other, t).is_err());
+        assert_eq!(settings(&q), Chosen::from([("laps".into(), 0)]));
+        q.request(1, set("10"), t).unwrap();
+        assert_eq!(settings(&q), Chosen::from([("laps".into(), 1)]));
+        // The game starts with them, and keeps them while it runs.
+        q.request(1, Request::Start, t).unwrap();
+        let wanted = |q: &Quarters| match q.wanted() {
+            Wanted::Game { settings, .. } => settings,
+            other => panic!("no game: {other:?}"),
+        };
+        assert_eq!(wanted(&q), Chosen::from([("laps".into(), 1)]));
+        assert!(q.request(1, set("3"), t).is_err());
+        // A lobby waiting in the queue: its opener chooses, at the
+        // defaults first.
+        q.request(3, open("race"), t).unwrap();
+        q.request(4, Request::Queue(3), t).unwrap();
+        assert_eq!(status_queue(&q), Chosen::from([("laps".into(), 0)]));
+        assert!(q.request(4, set("10"), t).is_err());
+        q.request(3, set("10"), t).unwrap();
+        assert_eq!(status_queue(&q), Chosen::from([("laps".into(), 1)]));
+        // Over: the queued lobby comes with its settings, and starts with
+        // them.
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        assert_eq!(settings(&q), Chosen::from([("laps".into(), 1)]));
+        q.request(3, Request::Start, t + secs(10)).unwrap();
+        assert_eq!(wanted(&q), Chosen::from([("laps".into(), 1)]));
+        // Over again with nobody queued: the rematch is set as the game was.
+        q.over(q.wanted().run(), Outcome::default(), t + secs(10));
+        q.tick(t + secs(20));
+        assert!(matches!(phase(&q), Phase::Lobby { .. }));
+        assert_eq!(settings(&q), Chosen::from([("laps".into(), 1)]));
+    }
+
+    /// The settings of the first lobby waiting in the queue.
+    fn status_queue(q: &Quarters) -> Chosen {
+        q.status().queue[0].settings.clone()
+    }
+
+    #[test]
     fn tokens_compare_whole() {
         assert!(same(b"abc", b"abc"));
         assert!(!same(b"abc", b"abd"));
@@ -1415,11 +1560,13 @@ mod tests {
             run,
             dir: "a".into(),
             players: vec![],
+            settings: Chosen::new(),
         };
         assert!(game(1).same(&Wanted::Game {
             run: 1,
             dir: "a".into(),
             players: seats(&[1]),
+            settings: Chosen::from([("laps".into(), 1)]),
         }));
         assert!(!game(1).same(&game(2)));
         assert!(!game(1).same(&Wanted::Hold { run: 1 }));

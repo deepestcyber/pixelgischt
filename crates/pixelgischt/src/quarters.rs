@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::game::{Outcome, Player};
+use crate::settings::{Chosen, Setting};
 
 /// The longest name of a player, in characters.
 pub const MAX_PLAYER_NAME: usize = 16;
@@ -30,6 +31,10 @@ pub enum Request {
     Queue(u32),
     /// Ends the lobby or the game running: only with the operator's token.
     End(String),
+    /// Chooses `value`, as the manifest writes it, for the setting
+    /// `setting` of the player's lobby or waiting lobby; only its opener
+    /// (ADR 27).
+    Set { setting: String, value: String },
 }
 
 /// Without the operator's token, which goes into no log.
@@ -42,6 +47,11 @@ impl std::fmt::Debug for Request {
             Request::Leave => f.write_str("Leave"),
             Request::Queue(opener) => f.debug_tuple("Queue").field(opener).finish(),
             Request::End(_) => f.write_str("End(…)"),
+            Request::Set { setting, value } => f
+                .debug_struct("Set")
+                .field("setting", setting)
+                .field("value", value)
+                .finish(),
         }
     }
 }
@@ -54,6 +64,8 @@ pub struct Waiting {
     pub display: String,
     pub opener: u32,
     pub seats: Vec<Player>,
+    /// The settings chosen, by name: the index of each choice.
+    pub settings: Chosen,
 }
 
 /// A game on offer.
@@ -66,6 +78,8 @@ pub struct Offering {
     pub players: [u32; 2],
     /// Whether players may join while it runs.
     pub late: bool,
+    /// What the opener of its lobby chooses (ADR 27).
+    pub settings: Vec<Setting>,
 }
 
 /// Where the installation stands. Each game is at a display: its lobby
@@ -84,6 +98,8 @@ pub enum Phase {
         opener: u32,
         seats: Vec<Player>,
         invited: Vec<u32>,
+        /// The settings chosen, by name: the index of each choice.
+        settings: Chosen,
     },
     /// Game `game` is played by `seats`; `waiting` wait for a seat, first
     /// first.
@@ -148,6 +164,7 @@ pub fn name(given: &str, player: u32) -> String {
 mod tests {
     use super::*;
     use crate::protocol::{read_frame, write_frame};
+    use crate::settings::Choice;
 
     #[test]
     fn names_are_made_fit_to_show() {
@@ -173,6 +190,15 @@ mod tests {
                 name: "Tracer".into(),
                 players: [1, 8],
                 late: true,
+                settings: vec![Setting {
+                    name: "scale".into(),
+                    label: "Size".into(),
+                    choices: vec![Choice {
+                        value: "1".into(),
+                        label: "Small".into(),
+                    }],
+                    default: 0,
+                }],
             }],
             phase: Phase::Lobby {
                 game: "tracer".into(),
@@ -180,12 +206,14 @@ mod tests {
                 opener: 1,
                 seats: vec![anna.clone()],
                 invited: vec![2],
+                settings: Chosen::from([("scale".into(), 0)]),
             },
             queue: vec![Waiting {
                 game: "tracer".into(),
                 display: "foyer".into(),
                 opener: 3,
                 seats: vec![],
+                settings: Chosen::new(),
             }],
         };
         let mut wire = Vec::new();
@@ -203,7 +231,7 @@ mod tests {
         let json = serde_json::to_string(&status).unwrap();
         assert!(
             json.contains(
-                r#""phase":{"lobby":{"game":"tracer","display":"hall","opener":1,"seats":[{"number":1,"name":"Anna"}],"invited":[2]}}"#
+                r#""phase":{"lobby":{"game":"tracer","display":"hall","opener":1,"seats":[{"number":1,"name":"Anna"}],"invited":[2],"settings":{"scale":0}}}"#
             ),
             "{json}"
         );
@@ -224,6 +252,17 @@ mod tests {
             serde_json::from_str::<Request>(r#"{"end":"secret"}"#).unwrap(),
             Request::End("secret".into())
         );
+        let set = Request::Set {
+            setting: "scale".into(),
+            value: "2".into(),
+        };
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"set":{"setting":"scale","value":"2"}}"#).unwrap(),
+            set
+        );
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &set).unwrap();
+        assert_eq!(read_frame::<Request>(&mut &wire[..]).unwrap(), Some(set));
     }
 
     #[test]

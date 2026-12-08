@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use pixelgischt::Image;
 use pixelgischt::controller::{self, Control, Controller, Layout, Orientation, Picture};
 use pixelgischt::load::{self, LoadError};
+use pixelgischt::settings::{self, Choice, MAX_CHOICES, MAX_SETTINGS, Setting};
 use serde::{Deserialize, Deserializer};
 
 /// The manifest's file name.
@@ -57,6 +58,8 @@ pub enum ManifestError {
     Pictures(usize),
     #[error("{FILE}: players {0:?}: from 1 to at most {MAX_PLAYERS}, the fewest first")]
     Players([u32; 2]),
+    #[error("{FILE}: settings: {0}")]
+    Settings(String),
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -84,6 +87,147 @@ pub struct Manifest {
     /// The controls on the players' phones.
     #[serde(default, deserialize_with = "controller")]
     pub controller: Controller,
+    /// What the opener of a lobby chooses, in the order of the file
+    /// (ADR 27).
+    #[serde(default, deserialize_with = "game_settings")]
+    pub settings: Vec<GameSetting>,
+}
+
+/// A setting with the values of its choices, which only the game sees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameSetting {
+    pub name: String,
+    pub label: String,
+    /// Each choice's value and label.
+    pub choices: Vec<(SettingValue, String)>,
+    /// The index of the default choice.
+    pub default: usize,
+}
+
+/// The value of a choice: an integer or a string, as the manifest writes it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Integer(i64),
+    Text(String),
+}
+
+impl std::fmt::Display for SettingValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettingValue::Integer(n) => write!(f, "{n}"),
+            SettingValue::Text(t) => f.write_str(t),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenSetting {
+    label: String,
+    choices: Vec<WrittenChoice>,
+    #[serde(default)]
+    default: Option<SettingValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenChoice {
+    value: SettingValue,
+    label: String,
+}
+
+fn game_settings<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<GameSetting>, D::Error> {
+    use serde::de::Error;
+    let written = BTreeMap::<String, toml::Spanned<WrittenSetting>>::deserialize(deserializer)?;
+    // In the order of the file: toml hands tables out by name.
+    let mut written: Vec<_> = written.into_iter().collect();
+    written.sort_by_key(|(_, s)| s.span().start);
+    written
+        .into_iter()
+        .map(|(name, s)| {
+            let s = s.into_inner();
+            let choices: Vec<(SettingValue, String)> =
+                s.choices.into_iter().map(|c| (c.value, c.label)).collect();
+            let default = match &s.default {
+                None => 0,
+                Some(value) => choices
+                    .iter()
+                    .position(|(v, _)| v == value)
+                    .ok_or_else(|| {
+                        D::Error::custom(format!(
+                            "setting {name:?}: the default {value} is none of its choices"
+                        ))
+                    })?,
+            };
+            Ok(GameSetting {
+                name,
+                label: s.label,
+                choices,
+                default,
+            })
+        })
+        .collect()
+}
+
+impl GameSetting {
+    /// The setting as the players see it.
+    pub fn offered(&self) -> Setting {
+        Setting {
+            name: self.name.clone(),
+            label: self.label.clone(),
+            choices: self
+                .choices
+                .iter()
+                .map(|(value, label)| Choice {
+                    value: value.to_string(),
+                    label: label.clone(),
+                })
+                .collect(),
+            default: self.default as u32,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if !controller::plain(name) {
+            return Err(format!(
+                "name {name:?}: letters, digits, _ and -, 1 to {} of them",
+                controller::MAX_NAME
+            ));
+        }
+        let label =
+            |text: &str| !text.trim().is_empty() && text.chars().count() <= controller::MAX_LABEL;
+        if !label(&self.label) {
+            return Err(format!(
+                "setting {name:?}: a label of 1 to {} characters",
+                controller::MAX_LABEL
+            ));
+        }
+        if self.choices.is_empty() || self.choices.len() > MAX_CHOICES {
+            return Err(format!("setting {name:?}: 1 to {MAX_CHOICES} choices"));
+        }
+        for (i, (value, text)) in self.choices.iter().enumerate() {
+            if let SettingValue::Text(t) = value
+                && !controller::plain(t)
+            {
+                return Err(format!(
+                    "setting {name:?}: value {t:?}: letters, digits, _ and -, 1 to {} of them",
+                    controller::MAX_NAME
+                ));
+            }
+            if !label(text) {
+                return Err(format!(
+                    "setting {name:?}: choice {value}: a label of 1 to {} characters",
+                    controller::MAX_LABEL
+                ));
+            }
+            if self.choices[..i].iter().any(|(v, _)| v == value) {
+                return Err(format!("setting {name:?}: value {value} twice"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[controller]` as written: named layouts in `layouts`, in the order of
@@ -194,11 +338,41 @@ impl Manifest {
             .controller
             .check()
             .map_err(ManifestError::Controller)?;
+        if manifest.settings.len() > MAX_SETTINGS {
+            return Err(ManifestError::Settings(format!(
+                "{} settings, more than the {MAX_SETTINGS} allowed",
+                manifest.settings.len()
+            )));
+        }
+        for setting in &manifest.settings {
+            setting.check().map_err(ManifestError::Settings)?;
+        }
         within(dir, &manifest.entry)?;
         for image in manifest.images.values() {
             within(dir, &image.file)?;
         }
         Ok(manifest)
+    }
+
+    /// The settings as the players see them.
+    pub fn offered_settings(&self) -> Vec<Setting> {
+        self.settings.iter().map(GameSetting::offered).collect()
+    }
+
+    /// The value of every setting by its name, as `chosen` chose or at its
+    /// default. Fails on a setting the game does not have or a choice out
+    /// of range.
+    pub fn values(
+        &self,
+        chosen: &settings::Chosen,
+    ) -> Result<Vec<(String, SettingValue)>, ManifestError> {
+        let whole = settings::complete(&self.offered_settings(), chosen)
+            .map_err(ManifestError::Settings)?;
+        Ok(self
+            .settings
+            .iter()
+            .map(|s| (s.name.clone(), s.choices[whole[&s.name] as usize].0.clone()))
+            .collect())
     }
 
     /// The images the phones may show, as their files are; together at
@@ -298,6 +472,7 @@ fn limit(path: &Path, max: u64) -> Result<(), ManifestError> {
 pub(crate) mod tests {
     use super::*;
     use pixelgischt::controller::Kind;
+    use pixelgischt::settings::Chosen;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A fresh directory for a test game.
@@ -446,6 +621,108 @@ pub(crate) mod tests {
             manifest.pictures(&dir),
             Err(ManifestError::Pictures(_))
         ));
+    }
+
+    #[test]
+    fn reads_settings_in_their_order_with_their_defaults() {
+        let dir = game_dir(&[(
+            FILE,
+            b"name = \"x\"\nentry = \"m\"\n\
+              [settings.scale]\nlabel = \"Size\"\n\
+              choices = [{ value = 1, label = \"Small\" }, { value = 2, label = \"Large\" }]\n\
+              default = 2\n\
+              [settings.mode]\nlabel = \"Mode\"\n\
+              choices = [{ value = \"calm\", label = \"Calm\" }, { value = \"storm\", label = \"Storm\" }]\n",
+        )]);
+        let manifest = Manifest::read(&dir).unwrap();
+        let offered = manifest.offered_settings();
+        let names: Vec<&str> = offered.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["scale", "mode"]);
+        assert_eq!(offered[0].label, "Size");
+        assert_eq!(offered[0].default, 1);
+        assert_eq!(offered[0].choices[1].value, "2");
+        assert_eq!(offered[0].choices[1].label, "Large");
+        // Without a default, the first choice.
+        assert_eq!(offered[1].default, 0);
+        assert_eq!(offered[1].choices[1].value, "storm");
+        // The values behind the choices: chosen, or at the defaults.
+        assert_eq!(
+            manifest
+                .values(&Chosen::from([("mode".into(), 1)]))
+                .unwrap(),
+            [
+                ("scale".to_string(), SettingValue::Integer(2)),
+                ("mode".to_string(), SettingValue::Text("storm".into())),
+            ]
+        );
+        assert!(matches!(
+            manifest.values(&Chosen::from([("speed".into(), 0)])),
+            Err(ManifestError::Settings(_))
+        ));
+        assert!(matches!(
+            manifest.values(&Chosen::from([("scale".into(), 2)])),
+            Err(ManifestError::Settings(_))
+        ));
+        // A game without settings.
+        let plain = game_dir(&[(FILE, b"name = \"x\"\nentry = \"m\"\n")]);
+        assert!(Manifest::read(&plain).unwrap().settings.is_empty());
+    }
+
+    #[test]
+    fn refuses_bad_settings() {
+        let read = |setting: &str| {
+            let text = format!("name = \"x\"\nentry = \"m\"\n{setting}");
+            Manifest::read(&game_dir(&[(FILE, text.as_bytes())]))
+        };
+        let two = "choices = [{ value = 1, label = \"One\" }, { value = 2, label = \"Two\" }]";
+        assert!(read(&format!("[settings.scale]\nlabel = \"Size\"\n{two}")).is_ok());
+        let settings = |setting: &str| matches!(read(setting), Err(ManifestError::Settings(_)));
+        let parse = |setting: &str| matches!(read(setting), Err(ManifestError::Parse(_)));
+        // Names, labels and values as for controls.
+        assert!(settings(&format!(
+            "[settings.\"a b\"]\nlabel = \"Size\"\n{two}"
+        )));
+        assert!(settings(&format!("[settings.scale]\nlabel = \" \"\n{two}")));
+        assert!(settings(&format!(
+            "[settings.scale]\nlabel = \"{}\"\n{two}",
+            "x".repeat(controller::MAX_LABEL + 1)
+        )));
+        assert!(settings(
+            "[settings.scale]\nlabel = \"Size\"\nchoices = [{ value = \"a b\", label = \"A\" }]"
+        ));
+        assert!(settings(
+            "[settings.scale]\nlabel = \"Size\"\nchoices = [{ value = 1, label = \"\" }]"
+        ));
+        // Choices: 1 to 8, each value once.
+        assert!(settings("[settings.scale]\nlabel = \"Size\"\nchoices = []"));
+        let nine: Vec<String> = (0..=MAX_CHOICES)
+            .map(|n| format!("{{ value = {n}, label = \"N\" }}"))
+            .collect();
+        assert!(settings(&format!(
+            "[settings.scale]\nlabel = \"Size\"\nchoices = [{}]",
+            nine.join(", ")
+        )));
+        assert!(settings(
+            "[settings.scale]\nlabel = \"Size\"\n\
+             choices = [{ value = 1, label = \"A\" }, { value = 1, label = \"B\" }]"
+        ));
+        // At most 8 settings.
+        let many: String = (0..=MAX_SETTINGS)
+            .map(|n| format!("[settings.s{n}]\nlabel = \"S\"\n{two}\n"))
+            .collect();
+        assert!(settings(&many));
+        // A default that is no choice, values neither integers nor
+        // strings, fields unknown or missing.
+        assert!(parse(&format!(
+            "[settings.scale]\nlabel = \"Size\"\n{two}\ndefault = 3"
+        )));
+        assert!(parse(
+            "[settings.scale]\nlabel = \"Size\"\nchoices = [{ value = 1.5, label = \"A\" }]"
+        ));
+        assert!(parse(&format!(
+            "[settings.scale]\nlabel = \"Size\"\n{two}\nhint = \"x\""
+        )));
+        assert!(parse(&format!("[settings.scale]\n{two}")));
     }
 
     #[test]

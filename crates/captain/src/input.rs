@@ -5,7 +5,8 @@
 //! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; `display NAME`,
 //! which moves the crew to another display; or what a player asks for:
 //! `open PLAYER GAME`, `join PLAYER`, `start PLAYER`, `leave PLAYER`,
-//! `queue PLAYER OPENER` (a seat in the waiting lobby of OPENER), `end
+//! `queue PLAYER OPENER` (a seat in the waiting lobby of OPENER), `set
+//! PLAYER SETTING VALUE` (the opener's choice for a game setting), `end
 //! PLAYER TOKEN` (the operator's). A player here is called `Player N` and
 //! is at the display the crew is at. The port answers `ok` or `error: ...`
 //! for each line it reads; whether a request is granted, the captain's log
@@ -33,7 +34,7 @@ pub fn parse(line: &str) -> Result<Call, String> {
             .map_err(|_| format!("player {word:?} is not a number"))
     };
     let first = line.split_whitespace().next();
-    if let Some(verb @ ("open" | "join" | "start" | "leave" | "queue" | "end")) = first {
+    if let Some(verb @ ("open" | "join" | "start" | "leave" | "queue" | "set" | "end")) = first {
         words.next();
         let number = player(words.next())?;
         let request = match verb {
@@ -44,6 +45,13 @@ pub fn parse(line: &str) -> Result<Call, String> {
                 player(words.next()).map_err(|_| "expected queue PLAYER OPENER".to_string())?,
             ),
             "end" => Request::End(words.next().ok_or("expected end PLAYER TOKEN")?.to_string()),
+            "set" => match (words.next(), words.next()) {
+                (Some(setting), Some(value)) => Request::Set {
+                    setting: setting.into(),
+                    value: value.into(),
+                },
+                _ => return Err("expected set PLAYER SETTING VALUE".into()),
+            },
             _ => Request::Leave,
         };
         if words.next().is_some() {
@@ -184,6 +192,18 @@ mod tests {
         assert!(parse("queue 5 x").is_err());
         assert_eq!(parse("end 1 abc"), request(1, Request::End("abc".into())));
         assert!(parse("end 1").is_err());
+        assert_eq!(
+            parse("set 1 scale 2"),
+            request(
+                1,
+                Request::Set {
+                    setting: "scale".into(),
+                    value: "2".into()
+                }
+            )
+        );
+        assert!(parse("set 1 scale").is_err());
+        assert!(parse("set 1 scale 2 3").is_err());
     }
 
     #[test]

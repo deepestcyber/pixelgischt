@@ -13,6 +13,7 @@ pub mod load;
 pub mod motion;
 pub mod protocol;
 pub mod quarters;
+pub mod settings;
 pub mod stats;
 
 pub use broadside::Broadside;

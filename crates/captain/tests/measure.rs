@@ -161,8 +161,15 @@ fn traffic_in_a_battle() {
                     (j.id, j.batches)
                 })
                 .unzip();
-            let (mut game, _, orders) =
-                Game::load(&dir, SIZE, crew.now(), &[], Budget::default()).unwrap();
+            let (mut game, _, orders) = Game::load(
+                &dir,
+                SIZE,
+                crew.now(),
+                &[],
+                &Default::default(),
+                Budget::default(),
+            )
+            .unwrap();
             let weights = game.weights();
             let mut sent = orders.len();
             crew.order(1, orders, &weights);

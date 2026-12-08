@@ -35,14 +35,16 @@ pub fn run(
         height,
         t,
         players,
+        settings,
     }) = read_frame(input)?
     else {
         return Err(HelmError::NoStart);
     };
-    let (mut game, name, orders) = match Game::load(dir, (width, height), t, &players, budget) {
-        Ok(loaded) => loaded,
-        Err(e) => return fail(out, e.to_string()),
-    };
+    let (mut game, name, orders) =
+        match Game::load(dir, (width, height), t, &players, &settings, budget) {
+            Ok(loaded) => loaded,
+            Err(e) => return fail(out, e.to_string()),
+        };
     let weights = game.weights();
     answer(
         out,
@@ -111,6 +113,7 @@ mod tests {
     use crate::manifest::FILE;
     use crate::manifest::tests::game_dir;
     use pixelgischt::game::Input;
+    use pixelgischt::settings::Chosen;
 
     fn commands(commands: &[Command]) -> Vec<u8> {
         let mut wire = Vec::new();
@@ -140,6 +143,7 @@ mod tests {
         height: 10,
         t: 0,
         players: vec![],
+        settings: Chosen::new(),
     };
 
     fn tick(n: u64, input: Vec<Input>) -> Command {
@@ -207,6 +211,7 @@ mod tests {
                 number: 1,
                 name: "Anna".into(),
             }],
+            settings: Chosen::new(),
         };
         let waiting = Command::Tick {
             n: 2,
@@ -240,6 +245,46 @@ mod tests {
         );
         assert!(matches!(failed, Err(HelmError::Failed(_))));
         assert!(matches!(answers(&out)[..], [Answer::Failed { .. }]));
+    }
+
+    #[test]
+    fn the_game_starts_with_the_settings_given() {
+        let dir = game_dir(&[
+            (
+                FILE,
+                b"name = \"Run\"\nentry = \"main.luau\"\n[settings.scale]\nlabel = \"Size\"\n\
+                  choices = [{ value = 1, label = \"Small\" }, { value = 2, label = \"Large\" }]\n",
+            ),
+            (
+                "main.luau",
+                b"assert(pg.settings.scale == 2)\nreturn { tick = function() end }",
+            ),
+        ]);
+        let start = |choice: u32| Command::Start {
+            width: 10,
+            height: 10,
+            t: 0,
+            players: vec![],
+            settings: Chosen::from([("scale".into(), choice)]),
+        };
+        let mut out = Vec::new();
+        run(
+            &dir,
+            &mut &commands(&[start(1)])[..],
+            &mut out,
+            Budget::default(),
+        )
+        .unwrap();
+        assert!(matches!(answers(&out)[..], [Answer::Ready { .. }]));
+        // A choice the game does not have: reported, nothing run.
+        let mut out = Vec::new();
+        let failed = run(
+            &dir,
+            &mut &commands(&[start(5)])[..],
+            &mut out,
+            Budget::default(),
+        );
+        assert!(matches!(failed, Err(HelmError::Failed(reason)) if reason.contains("scale")));
     }
 
     #[test]

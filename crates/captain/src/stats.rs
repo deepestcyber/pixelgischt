@@ -328,6 +328,7 @@ mod tests {
     #[test]
     fn the_game_is_named_while_it_runs() {
         let offering = Offering {
+            settings: Vec::new(),
             id: "pirates".into(),
             name: "Pixel Pirates".into(),
             players: [1, 8],
