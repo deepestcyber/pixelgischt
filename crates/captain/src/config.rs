@@ -3,8 +3,9 @@
 //! ```toml
 //! # Shown while nothing is played; by default games/tracer.
 //! figurehead = "games/tracer"
-//! # The games on offer; by default games/tracer and games/pirates.
-//! games = ["games/tracer", "games/pirates"]
+//! # The games on offer; by default games/tracer, games/pirates and
+//! # games/irrpixel.
+//! games = ["games/tracer", "games/pirates", "games/irrpixel"]
 //! # Where the sailors' totals are kept; by default nowhere.
 //! stats = "/var/lib/pixelgischt/totals"
 //!
@@ -54,8 +55,8 @@ pub struct Config {
     pub listen: String,
 
     /// A game on offer: a directory with a `pixelgischt.toml`; repeat for
-    /// several. Its id is the directory's name. By default games/tracer and
-    /// games/pirates.
+    /// several. Its id is the directory's name. By default games/tracer,
+    /// games/pirates and games/irrpixel.
     #[arg(long = "game", value_name = "DIRECTORY")]
     pub games: Vec<PathBuf>,
 
@@ -165,7 +166,7 @@ pub struct Games {
 const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 
 /// The games on offer where none are given.
-const DEFAULT_GAMES: [&str; 2] = ["games/tracer", "games/pirates"];
+const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
 impl Config {
     /// The displays as NAME and HOST:PORT, the first active at start: from
@@ -301,6 +302,7 @@ mod tests {
                 offered: vec![
                     ("tracer".into(), "games/tracer".into()),
                     ("pirates".into(), "games/pirates".into()),
+                    ("irrpixel".into(), "games/irrpixel".into()),
                 ],
             }
         );

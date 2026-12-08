@@ -20,7 +20,7 @@ sprites, seen by lanterns ([ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.m
 
 ## Labyrinth
 
-A single-player game. Its approach is to be thought through again (see below).
+A single-player game, built as Irrpixel (see the end of this section).
 
 - A maze covers the whole display. It is generated at random for every game.
 - The player steers a figure that moves freely, pixel by pixel, and cannot pass walls.
@@ -63,7 +63,8 @@ exactly its outline and clears behind itself). The Labyrinth waits until this is
 
 Decided in [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a game may have a world of a
 map of tiles and dark sprites, seen by lanterns, with sprites drawn whole above it. The Labyrinth
-is being built as Irrpixel, for one player, in [plan 0006](../development/0006-irrpixel-active.md).
+is built as Irrpixel, for one player ([games/irrpixel](../../games/irrpixel/),
+[plan 0006](../development/0006-irrpixel-active.md)).
 
 ## Pixel Pirates
 

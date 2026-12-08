@@ -1,0 +1,95 @@
+# Irrpixel: one player finds the way out of a dark maze, with a light of
+# their own and a few torches to set down (docs/games/pioneers.md, plan 0006
+# part 5).
+name = "Irrpixel"
+entry = "main.luau"
+players = [1, 1]
+
+# Drawn by draw.py. The tiles of the maze: floor, wall, exit.
+[images.tiles]
+file = "tiles.png"
+frames = 3
+
+[images.player]
+file = "player.png"
+
+# A torch's flame, flickering.
+[images.torch]
+file = "torch.png"
+frames = 3
+
+# 0 to 9, then a colon, for the time.
+[images.digits]
+file = "digits.png"
+frames = 11
+
+# Walking with eight arrows, held; a torch set down where the player stands.
+[controller]
+orientation = "landscape"
+
+[[controller.controls]]
+name = "up_left"
+kind = "button"
+label = "↖"
+area = [0, 2, 15, 31]
+
+[[controller.controls]]
+name = "up"
+kind = "button"
+label = "↑"
+area = [16, 2, 15, 31]
+
+[[controller.controls]]
+name = "up_right"
+kind = "button"
+label = "↗"
+area = [32, 2, 15, 31]
+
+[[controller.controls]]
+name = "left"
+kind = "button"
+label = "←"
+area = [0, 34, 15, 31]
+
+[[controller.controls]]
+name = "right"
+kind = "button"
+label = "→"
+area = [32, 34, 15, 31]
+
+[[controller.controls]]
+name = "down_left"
+kind = "button"
+label = "↙"
+area = [0, 66, 15, 31]
+
+[[controller.controls]]
+name = "down"
+kind = "button"
+label = "↓"
+area = [16, 66, 15, 31]
+
+[[controller.controls]]
+name = "down_right"
+kind = "button"
+label = "↘"
+area = [32, 66, 15, 31]
+
+[[controller.controls]]
+name = "time"
+kind = "text"
+label = "Time"
+area = [52, 4, 22, 30]
+
+[[controller.controls]]
+name = "torches"
+kind = "text"
+label = "Torches"
+area = [76, 4, 22, 30]
+
+[[controller.controls]]
+name = "torch"
+kind = "button"
+label = "Torch"
+colour = "#f08c14"
+area = [60, 45, 36, 50]

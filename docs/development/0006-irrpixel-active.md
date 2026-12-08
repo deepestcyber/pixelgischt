@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Lanterns and dark sprites: the sailor sends what is lit | done |
 | 3 | Wakes of whole sprites in the world's colours | done |
 | 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | done |
-| 5 | Irrpixel, the game | open |
+| 5 | Irrpixel, the game | done |
 | 6 | On drydock with fog: what reads well | open |
 
 ## 1. Map
@@ -156,7 +156,7 @@ Built:
 
 ## 5. Irrpixel
 
-Status: open
+Status: done
 
 Goal: the game, for one player.
 
@@ -170,6 +170,28 @@ Goal: the game, for one player.
 - A controller to steer and set torches; the game ends at the exit with
   the time taken.
 - Sizes of corridors and walls follow from what reads well (part 6).
+
+Built, in `games/irrpixel`:
+
+- The maze is a random tree of rooms on a grid of 8-pixel tiles, as large
+  as fits the display below three rows for the clock (`maze.luau`). The
+  exit is a green door in the outer wall; the player starts in a room at
+  least half as far from it as the farthest.
+- The player, a dark sprite of 5 × 5 with a lantern following it, walks
+  with eight arrows on the phone, held, at 30 pixels a second.
+  Walking into a corner a few pixels off, the player slips round it.
+- Five torches a game: dark, flickering sprites with a lantern that dims
+  to nothing over 40 seconds and then goes out.
+- The time runs above the maze as sprites drawn whole, and on the phone,
+  with the torches left. Reaching the exit ends the game with the time.
+- The numbers are in `rules.luau`; `seed` makes the same maze every time,
+  for tests. `play.sh` plays it from the keyboard.
+- Tests in `crates/helm/tests/irrpixel.rs`: the maze has one way out, the
+  walls hold, a player walking the way out ends the game with the time,
+  slipping round a corner, torches, the clock.
+- On drydock with fog, two sailors: the light around the player and the
+  torches shows the maze, which fades back into the fog behind.
+- The captain offers it by default, next to the tracer and the pirates.
 
 ## 6. On drydock with fog
 
