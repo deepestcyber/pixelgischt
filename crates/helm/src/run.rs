@@ -44,7 +44,9 @@ pub fn run(
             name,
             orders,
             weights,
-            controller: game.controller().clone(),
+            controller: game.controller(),
+            pictures: game.pictures().to_vec(),
+            changes: game.changes(),
         },
     )?;
     while let Some(command) = read_frame(input)? {
@@ -53,7 +55,16 @@ pub fn run(
             Command::Tick { n, t, input } => match game.tick(t, &input) {
                 Ok(orders) => {
                     let weights = game.weights();
-                    answer(out, &Answer::Orders { n, orders, weights })?
+                    let changes = game.changes();
+                    answer(
+                        out,
+                        &Answer::Orders {
+                            n,
+                            orders,
+                            weights,
+                            changes,
+                        },
+                    )?
                 }
                 Err(e) => return fail(out, e.to_string()),
             },
@@ -137,11 +148,14 @@ mod tests {
                     orders: vec![],
                     weights: vec![],
                     controller: Default::default(),
+                    pictures: vec![],
+                    changes: vec![],
                 },
                 Answer::Orders {
                     n: 1,
                     orders: vec![],
                     weights: vec![],
+                    changes: vec![],
                 },
             ]
         );

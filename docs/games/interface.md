@@ -26,7 +26,9 @@ frames = 4
 - `entry`: the script that is run, relative to the directory.
 - `images`: each by the name the script uses. `file` is a PNG; with
   `frames` greater than 1 the PNG holds the frames side by side, all of the
-  same width. Fully transparent pixels are not drawn.
+  same width. Fully transparent pixels are not drawn. With `phone = true`
+  the phones may show it too (see [The controller](#the-controller)); such
+  images together have at most 256 KiB.
 - `controller`: what the players get on their phones (see
   [The controller](#the-controller)); none when left out.
 
@@ -36,7 +38,9 @@ are read. Paths stay inside the directory.
 ## The controller
 
 The players' phones show the controls the manifest describes; no code of
-the game runs on them. The tracer's:
+the game runs on them
+([ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)).
+The tracer's, one layout:
 
 ```toml
 [controller]
@@ -49,28 +53,74 @@ label = "Turn"
 area = [0, 0, 100, 100]
 ```
 
-- `orientation`: how the phone is held, `"landscape"` (the default) or
-  `"portrait"`. The page asks the player to turn the phone when it is held
-  the other way.
-- `controls`: at most 16, each with
-  - `name`: what the game sees in its input; letters, digits, `_` and `-`,
-    at most 32, each name once.
-  - `kind`: `"button"`, `"slider"` or `"wheel"`.
+A game with phases, or for phones without a motion sensor, has several
+layouts, by name, in `[controller.layouts.NAME]`; every player starts in the
+first. The form above is one layout called `main`.
+
+```toml
+[controller.layouts.battle]
+orientation = "landscape"
+fallback = "touch"           # for phones without a motion sensor
+
+[[controller.layouts.battle.controls]]
+name = "rudder"
+kind = "wheel"
+area = [25, 30, 50, 70]
+
+[controller.layouts.touch]
+orientation = "landscape"
+
+[[controller.layouts.touch.controls]]
+name = "rudder"
+kind = "rocker"
+area = [25, 70, 50, 30]
+```
+
+- A layout has `orientation`, `"landscape"` (the default) or
+  `"portrait"`: the page asks the player to turn the phone when it is held
+  the other way. `fallback` names the layout a phone without a motion
+  sensor gets in its place; only a layout with a wheel has one, and the
+  fallback has no wheel.
+- At most 8 layouts, names of letters, digits, `_` and `-`, at most 32.
+- `controls`: at most 16 in a layout, each with
+  - `name`: what the game sees in its input and sets by; letters, digits,
+    `_` and `-`, at most 32, each name once in a layout; not `motion`. A
+    name in several layouts is of the same sort in each: a button, an axis
+    (slider, wheel, rocker), or the same kind that shows.
+  - `kind`: one of the kinds below.
   - `area`: where it is on the screen, `[x, y, width, height]` in percent
     of the screen, within it.
   - `label`: shown on it, at most 32 characters; none when left out.
   - `colour`: `"#rgb"` or `"#rrggbb"`; the page's own when left out.
   - `range`: a slider's `[low, high]`, `[-1, 1]` when left out.
+  - `spring`: a slider that goes back to the middle when let go.
 
-What each kind brings to `tick`, at most once a tick for each control:
+Kinds the player works, and what they bring to `tick`, at most once a tick
+for each control:
 
 | Kind | Input |
 | --- | --- |
-| `button` | Value 1 for each press, 0 when it is let go. A press and release within one tick bring both. At most 10 presses a tick. |
-| `slider` | Its value within `range`, when it changed. Stays where the player leaves it; starts at 0, or at `low` when 0 is not in the range. |
-| `wheel` | The phone turned like a steering wheel, from -1 (45° left) to 1 (45° right), when it changed. Where the phone has no motion sensor it is a slider that springs back to 0. |
+| `button` | Value 1 for each press, 0 when it is let go, or when it leaves the layout while held. A press and release within one tick bring both. At most 10 presses a tick. |
+| `slider` | Its value within `range`, when it changed. Stays where the player leaves it, or with `spring` goes back to the middle; starts at the middle with `spring`, else at 0, or at `low` when 0 is not in the range. |
+| `wheel` | The phone turned like a steering wheel, from -1 (45° left) to 1 (45° right), when it changed. Needs a motion sensor; without one, and without a fallback, it is a slider that springs back to 0. |
+| `rocker` | Two halves: -1 while the left is held, 1 while the right, 0 for neither or both, when it changed. Steers like a wheel by touch. |
 
-The controller changes when another game starts; the phones get the new one.
+Kinds that show what the game sets (see [`pg`](#pg)):
+
+| Kind | Shows | Value |
+| --- | --- | --- |
+| `text` | A text, with the label above it | A string or a number, at most 256 characters |
+| `bar` | A bar filled in `colour` | 0 to 1 |
+| `direction` | An arrow | Degrees clockwise from up |
+| `list` | Items, one under the other | A list of up to 64 `{ image, frame, text, colour }`, each part may be left out; `text` at most 32 characters |
+| `image` | One frame of an image | The image's name, or `{ image, frame }` |
+
+Images on the phones are those with `phone = true`, drawn as they are, a
+pixel as a block.
+
+Input from a control that is hidden or disabled, or not in the player's
+layout, does not reach the game. The controller changes when another game
+starts; the phones get the new one, in its first layout.
 
 ## The script
 
@@ -101,6 +151,9 @@ the display together.
 | `pg.images.NAME` | `{ width, height, frames }` of each image of the manifest; `width` is one frame's. |
 | `pg.time()` | Seconds since the game started. Stays the same within one call. |
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
+| `pg.layout(name)` | Shows layout `name` to every player, also those who come later. |
+| `pg.set{ ... }` | Sets controls for every player, also those who come later. |
+| `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p.motion`, whether their phone has a motion sensor; `p.number`. |
 
 `pg.sprite` takes `image` (a name from the manifest; required), `frame`
 (from 0), `layer` (0 to 65535, higher is drawn over lower), `x`, `y` (top
@@ -112,6 +165,30 @@ and at most 1, which is the default: every sailor draws it. A sprite drawn by
 more sailors is renewed more often against the fog. Many short-lived
 sprites, such as cannonballs, can take a smaller share, so that each sailor
 has fewer sprites to draw; at least one sailor draws every sprite.
+
+What is set for everyone overrides what was set for single players
+before; what is set for one player then overrides it for them. `set` takes
+controls by name, each with its value (see
+[The controller](#the-controller)), or with a table of `value`, `shown`
+(false hides it), `enabled` (false greys it out) and `cooldown` (seconds,
+at most 3600, during which the phone shows the control filling up and takes
+no presses):
+
+```lua
+pg.set{ hull = 0.7, note = "Ready?" }
+pg.player(2):set{ port = { cooldown = 2.5 }, players = {
+	{ image = "ship", frame = 1, text = "Anna", colour = "#c33" },
+} }
+pg.player(2):layout("battle")
+```
+
+A name, layout or value that does not fit fails the game. At most 1000
+such changes in one call.
+
+When a player's phone is welcomed, when that changes and when a game
+starts, the game gets the input `motion`: 1 when the phone has a motion
+sensor the player allowed, 0 when not. On iOS the phone asks with the
+first tap. `pg.player(n).motion` tells it from then on.
 
 ### Sprites
 

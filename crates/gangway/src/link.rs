@@ -30,8 +30,12 @@ pub enum LinkError {
 pub enum Happening {
     /// A data channel opened.
     Open { id: ChannelId, label: String },
-    /// A message came on a channel.
-    Data { id: ChannelId, data: Vec<u8> },
+    /// A message came on a channel, text or binary.
+    Data {
+        id: ChannelId,
+        binary: bool,
+        data: Vec<u8>,
+    },
     /// A channel closed.
     Closed(ChannelId),
     /// The other side is gone.
@@ -109,6 +113,15 @@ impl Link {
         }
     }
 
+    /// Sends `data` as a binary message on channel `id`; false when the
+    /// channel is not open or its buffer is full.
+    pub fn send_binary(&mut self, id: ChannelId, data: &[u8]) -> Result<bool, LinkError> {
+        match self.rtc.channel(id) {
+            Some(mut channel) => Ok(channel.write(true, data)?),
+            None => Ok(false),
+        }
+    }
+
     /// Drives the link for at most `wait`, and returns as soon as something
     /// happened.
     pub fn poll(&mut self, wait: Duration) -> Result<Vec<Happening>, LinkError> {
@@ -147,6 +160,7 @@ impl Link {
                     Event::ChannelOpen(id, label) => happened.push(Happening::Open { id, label }),
                     Event::ChannelData(data) => happened.push(Happening::Data {
                         id: data.id,
+                        binary: data.binary,
                         data: data.data,
                     }),
                     Event::ChannelClose(id) => happened.push(Happening::Closed(id)),

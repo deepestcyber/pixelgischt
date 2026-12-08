@@ -6,9 +6,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use pixelgischt::Image;
-use pixelgischt::controller::Controller;
+use pixelgischt::controller::{self, Control, Controller, Layout, Orientation, Picture};
 use pixelgischt::load::{self, LoadError};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// The manifest's file name.
 pub const FILE: &str = "pixelgischt.toml";
@@ -47,6 +47,11 @@ pub enum ManifestError {
     Load { name: String, source: LoadError },
     #[error("{FILE}: controller: {0}")]
     Controller(String),
+    #[error(
+        "{FILE}: the images for the phones have {0} bytes, more than the {max} allowed",
+        max = controller::MAX_PICTURES
+    )]
+    Pictures(usize),
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -66,8 +71,76 @@ pub struct Manifest {
     #[serde(default)]
     pub images: BTreeMap<String, ImageFile>,
     /// The controls on the players' phones.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "controller")]
     pub controller: Controller,
+}
+
+/// `[controller]` as written: named layouts in `layouts`, in the order of
+/// the file, or the controls of one layout, `main`, right in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    #[serde(default)]
+    orientation: Option<Orientation>,
+    #[serde(default)]
+    controls: Option<Vec<Control>>,
+    #[serde(default)]
+    layouts: Option<Layouts>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenLayout {
+    #[serde(default)]
+    orientation: Orientation,
+    #[serde(default)]
+    fallback: Option<String>,
+    #[serde(default)]
+    controls: Vec<Control>,
+}
+
+/// The layouts by name, each with where it stands in the file.
+type Layouts = BTreeMap<String, toml::Spanned<WrittenLayout>>;
+
+fn controller<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Controller, D::Error> {
+    use serde::de::Error;
+    let written = Written::deserialize(deserializer)?;
+    let layouts = match (written.layouts, written.controls) {
+        (Some(_), Some(_)) => {
+            return Err(D::Error::custom(
+                "controls go either in layouts or right in [controller], not both",
+            ));
+        }
+        (Some(_), None) if written.orientation.is_some() => {
+            return Err(D::Error::custom(
+                "with layouts, each layout has its own orientation",
+            ));
+        }
+        (Some(layouts), None) => {
+            // In the order of the file: toml hands tables out by name.
+            let mut layouts: Vec<_> = layouts.into_iter().collect();
+            layouts.sort_by_key(|(_, l)| l.span().start);
+            layouts
+                .into_iter()
+                .map(|(name, l)| {
+                    let l = l.into_inner();
+                    Layout {
+                        name,
+                        orientation: l.orientation,
+                        fallback: l.fallback,
+                        controls: l.controls,
+                    }
+                })
+                .collect()
+        }
+        (None, controls) => vec![Layout {
+            name: "main".into(),
+            orientation: written.orientation.unwrap_or_default(),
+            fallback: None,
+            controls: controls.unwrap_or_default(),
+        }],
+    };
+    Ok(Controller { layouts })
 }
 
 /// An image: a PNG file, its frames side by side, each as wide as the file
@@ -78,6 +151,9 @@ pub struct ImageFile {
     pub file: String,
     #[serde(default = "one")]
     pub frames: u32,
+    /// Whether the phones may show it.
+    #[serde(default)]
+    pub phone: bool,
 }
 
 fn one() -> u32 {
@@ -104,6 +180,28 @@ impl Manifest {
             within(dir, &image.file)?;
         }
         Ok(manifest)
+    }
+
+    /// The images the phones may show, as their files are; together at
+    /// most [`controller::MAX_PICTURES`] bytes.
+    pub fn pictures(&self, dir: &Path) -> Result<Vec<Picture>, ManifestError> {
+        let mut pictures = Vec::new();
+        let mut total = 0;
+        for (name, image) in self.images.iter().filter(|(_, i)| i.phone) {
+            let path = within(dir, &image.file)?;
+            limit(&path, MAX_IMAGE_FILE)?;
+            let png = fs::read(&path).map_err(|source| ManifestError::Read { path, source })?;
+            total += png.len();
+            if total > controller::MAX_PICTURES {
+                return Err(ManifestError::Pictures(total));
+            }
+            pictures.push(Picture {
+                name: name.clone(),
+                frames: image.frames,
+                png,
+            });
+        }
+        Ok(pictures)
     }
 
     /// Loads the image `name` names: its frames.
@@ -180,7 +278,7 @@ fn limit(path: &Path, max: u64) -> Result<(), ManifestError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use pixelgischt::controller::{Kind, Orientation};
+    use pixelgischt::controller::Kind;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A fresh directory for a test game.
@@ -247,8 +345,12 @@ pub(crate) mod tests {
               area = [30, 0, 70, 100]\nrange = [0, 1]\n",
         )]);
         let controller = Manifest::read(&dir).unwrap().controller;
-        assert_eq!(controller.orientation, Orientation::Portrait);
-        assert_eq!(controller.controls.len(), 2);
+        // One layout, `main`.
+        assert_eq!(controller.layouts.len(), 1);
+        let main = &controller.layouts[0];
+        assert_eq!(main.name, "main");
+        assert_eq!(main.orientation, Orientation::Portrait);
+        assert_eq!(main.controls.len(), 2);
         let port = controller.control("port").unwrap();
         assert_eq!(port.kind, Kind::Button);
         assert_eq!(port.area, [0.0, 50.0, 30.0, 50.0]);
@@ -260,6 +362,61 @@ pub(crate) mod tests {
             Manifest::read(&plain).unwrap().controller,
             Controller::default()
         );
+    }
+
+    #[test]
+    fn reads_layouts_in_their_order() {
+        let dir = game_dir(&[(
+            FILE,
+            b"name = \"Pirates\"\nentry = \"main.luau\"\n\
+              [controller.layouts.wheel]\nfallback = \"touch\"\n\
+              [[controller.layouts.wheel.controls]]\nname = \"rudder\"\nkind = \"wheel\"\n\
+              area = [0, 0, 100, 100]\n\
+              [controller.layouts.touch]\norientation = \"portrait\"\n\
+              [[controller.layouts.touch.controls]]\nname = \"rudder\"\nkind = \"rocker\"\n\
+              area = [0, 0, 100, 100]\n\
+              [controller.layouts.after]\n",
+        )]);
+        let controller = Manifest::read(&dir).unwrap().controller;
+        let names: Vec<&str> = controller.layouts.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["wheel", "touch", "after"]);
+        assert_eq!(controller.layouts[0].fallback.as_deref(), Some("touch"));
+        assert_eq!(controller.layouts[1].orientation, Orientation::Portrait);
+        assert_eq!(controller.layouts[1].controls[0].kind, Kind::Rocker);
+        assert!(controller.layouts[2].controls.is_empty());
+    }
+
+    #[test]
+    fn reads_the_pictures_for_the_phones() {
+        let dir = game_dir(&[
+            (
+                FILE,
+                b"name = \"x\"\nentry = \"m\"\n[images.ship]\nfile = \"s.png\"\nframes = 2\n\
+                  phone = true\n[images.ball]\nfile = \"s.png\"\n",
+            ),
+            ("s.png", &png(4, 2)),
+        ]);
+        let manifest = Manifest::read(&dir).unwrap();
+        let pictures = manifest.pictures(&dir).unwrap();
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0].name, "ship");
+        assert_eq!(pictures[0].frames, 2);
+        assert_eq!(pictures[0].png, png(4, 2));
+        // Too many bytes together.
+        let big = vec![0; controller::MAX_PICTURES / 2 + 1];
+        let dir = game_dir(&[
+            (
+                FILE,
+                b"name = \"x\"\nentry = \"m\"\n[images.a]\nfile = \"a.png\"\nphone = true\n\
+                  [images.b]\nfile = \"a.png\"\nphone = true\n",
+            ),
+            ("a.png", &big),
+        ]);
+        let manifest = Manifest::read(&dir).unwrap();
+        assert!(matches!(
+            manifest.pictures(&dir),
+            Err(ManifestError::Pictures(_))
+        ));
     }
 
     #[test]
@@ -284,6 +441,19 @@ pub(crate) mod tests {
             read("name = \"a\"\nkind = \"button\"\narea = [0, 0, 10, 10]\nsize = 3"),
             Err(ManifestError::Parse(_))
         ));
+        let whole = |text: &str| {
+            let text = format!("name = \"x\"\nentry = \"m\"\n{text}");
+            Manifest::read(&game_dir(&[(FILE, text.as_bytes())]))
+        };
+        let both = "[[controller.controls]]\nname = \"a\"\nkind = \"button\"\n\
+                    area = [0, 0, 10, 10]\n[controller.layouts.x]\n";
+        assert!(matches!(whole(both), Err(ManifestError::Parse(_))));
+        let turned = "[controller]\norientation = \"portrait\"\n[controller.layouts.x]\n";
+        assert!(matches!(whole(turned), Err(ManifestError::Parse(_))));
+        let lost = "[controller.layouts.x]\nfallback = \"y\"\n";
+        assert!(matches!(whole(lost), Err(ManifestError::Controller(_))));
+        let odd = "[controller.layouts.x]\nspeed = 1\n";
+        assert!(matches!(whole(odd), Err(ManifestError::Parse(_))));
     }
 
     #[test]

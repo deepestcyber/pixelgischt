@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::controller::Controller;
+use crate::controller::{Controller, Picture, Rig};
 use crate::game::Input;
 
 /// The version of this protocol.
@@ -34,9 +34,15 @@ pub enum Signal {
     /// Answer to a `Hello` the captain does not take; it closes the
     /// connection.
     Refused { reason: String },
-    /// The controller of the game now running, after `Welcome` and when a
-    /// game starts.
-    Controller(Controller),
+    /// The controller of the game now running, with the images the phones
+    /// may show; after `Welcome` and when a game starts.
+    Controller {
+        controller: Controller,
+        pictures: Vec<Picture>,
+    },
+    /// What the game set on its players' controllers, all of it: after
+    /// `Controller` and whenever it changes.
+    Rig(Rig),
 }
 
 #[cfg(test)]
@@ -63,7 +69,11 @@ mod tests {
                 displays: vec!["hall".into(), "foyer".into()],
                 rate: 30,
             },
-            Signal::Controller(Controller::default()),
+            Signal::Controller {
+                controller: Controller::default(),
+                pictures: vec![],
+            },
+            Signal::Rig(Rig::default()),
             Signal::Refused {
                 reason: "old".into(),
             },

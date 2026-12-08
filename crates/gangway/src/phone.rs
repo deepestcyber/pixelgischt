@@ -1,23 +1,26 @@
-//! One player's phone: what it says on its channels, and how its controls
-//! become input for the game (ADR 19).
+//! One player's phone: what it says on its channels, what it is shown, and
+//! how its controls become input for the game (ADRs 19 and 22).
 //!
 //! The page opens two channels: `ctl`, reliable and ordered, for greeting,
-//! the controller and state; `input`, unreliable and unordered, for the
-//! state of its controls on every frame. Messages are JSON. Once per tick
-//! of the game, gangway turns the newest state into input.
+//! the controller, what the game sets and the game's images; `input`,
+//! unreliable and unordered, for the state of its controls on every frame.
+//! Messages are JSON, the images binary. Once per tick of the game, gangway
+//! brings the phone up to date and turns the newest state into input.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use pixelgischt::controller::{Controller, Kind, MAX_CONTROLS, MAX_NAME};
+use pixelgischt::controller::{
+    Class, Controller, Layout, MAX_CONTROLS, MAX_NAME, MOTION, Picture, Setting,
+};
 use pixelgischt::game::Input;
 use pixelgischt::gangway::Hail;
 use serde::{Deserialize, Serialize};
 use str0m::channel::ChannelId;
 
-use crate::board::{Board, Seats};
+use crate::board::{Board, Seats, View};
 use crate::link::{Happening, Link, LinkError};
 
 /// The version of the messages between page and gangway. The page sends its
@@ -33,13 +36,28 @@ pub const CONTROL: &str = "ctl";
 /// The label of the unreliable channel for the controls' state.
 pub const INPUT: &str = "input";
 
+/// The most bytes of an image in one binary message.
+pub const CHUNK: usize = 16 * 1024;
+
+/// The most bytes waiting to go to a phone; a phone further behind is let
+/// go.
+pub const MAX_WAITING: usize = 2 << 20;
+
 /// From phone to gangway, on `ctl`.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FromPhone {
-    /// The page's version, and the seat token it keeps, so that it is the
-    /// same player when it comes back.
-    Hello { version: u32, seat: String },
+    /// The page's version, the seat token it keeps, so that it is the same
+    /// player when it comes back, and whether the phone has a motion sensor
+    /// the player allowed.
+    Hello {
+        version: u32,
+        seat: String,
+        #[serde(default)]
+        motion: bool,
+    },
+    /// Whether the phone has a motion sensor now, when that changed.
+    Motion(bool),
 }
 
 /// From gangway to phone, on `ctl`.
@@ -52,8 +70,49 @@ pub enum ToPhone {
     Refused {
         reason: String,
     },
-    /// The controls to show, after `welcome` and when another game starts.
-    Controller(Controller),
+    /// The game's controller, after `welcome` and when another game starts;
+    /// the images it names follow in binary messages.
+    Game {
+        controller: Controller,
+        pictures: Vec<PictureInfo>,
+    },
+    /// The layout to show, by name; none when the game has none.
+    Layout(Option<String>),
+    /// What is set on controls, by name, each in full; a cooldown with the
+    /// seconds left of it.
+    Set(BTreeMap<String, Setting>),
+}
+
+/// An image the phone gets, in binary messages of up to [`CHUNK`] bytes:
+/// the length of the name (one byte), the name, the offset and the whole
+/// size (each four bytes, big-endian), then the bytes.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct PictureInfo {
+    pub name: String,
+    pub frames: u32,
+    pub size: usize,
+}
+
+/// The binary messages that carry `picture`.
+pub fn chunks(picture: &Picture) -> Vec<Vec<u8>> {
+    let name = picture.name.as_bytes();
+    let total = u32::try_from(picture.png.len()).expect("images are small");
+    let len = u8::try_from(name.len()).expect("image names are short");
+    picture
+        .png
+        .chunks(CHUNK)
+        .enumerate()
+        .map(|(i, bytes)| {
+            let offset = u32::try_from(i * CHUNK).expect("images are small");
+            let mut message = Vec::with_capacity(9 + name.len() + bytes.len());
+            message.push(len);
+            message.extend_from_slice(name);
+            message.extend_from_slice(&offset.to_be_bytes());
+            message.extend_from_slice(&total.to_be_bytes());
+            message.extend_from_slice(bytes);
+            message
+        })
+        .collect()
 }
 
 /// The state of a phone's controls, on `input`: buttons as counters of
@@ -105,12 +164,18 @@ impl Controls {
         true
     }
 
-    /// The input since the last tick, for the controls of `controller`: for
-    /// a button, value 1 for each step of its counter and 0 when it is let
-    /// go; for a slider or wheel its value, within its range, when it
-    /// changed. Controls the controller does not have bring nothing.
-    pub fn tick(&mut self, controller: &Controller) -> Vec<Input> {
-        let Some(state) = &self.newest else {
+    /// The input since the last tick, for the controls of `layout`: for a
+    /// button, value 1 for each step of its counter and 0 when it is let
+    /// go; for an axis its value, within its bounds, when it changed.
+    /// Controls the layout does not have bring nothing, nor those hidden
+    /// or disabled by `settings`; a button held when it left the layout is
+    /// let go.
+    pub fn tick(
+        &mut self,
+        layout: Option<&Layout>,
+        settings: &BTreeMap<String, Setting>,
+    ) -> Vec<Input> {
+        let (Some(state), Some(layout)) = (&self.newest, layout) else {
             return Vec::new();
         };
         let mut input = Vec::new();
@@ -121,14 +186,19 @@ impl Controls {
                 value,
             });
         };
-        for control in &controller.controls {
+        for control in &layout.controls {
             let name = control.name.as_str();
-            match control.kind {
-                Kind::Button => {
+            let usable = settings.get(name).is_none_or(Setting::usable);
+            match control.kind.class() {
+                Class::Button => {
                     let Some(&(count, held)) = state.buttons.get(name) else {
                         continue;
                     };
                     let (before, was_held) = self.buttons.get(name).copied().unwrap_or_default();
+                    self.buttons.insert(name.to_string(), (count, held));
+                    if !usable {
+                        continue;
+                    }
                     // A counter going back is a new start, without presses.
                     let presses = count.saturating_sub(before).min(MAX_PRESSES);
                     for _ in 0..presses {
@@ -137,25 +207,28 @@ impl Controls {
                     if !held && (was_held || presses > 0) {
                         event(name, 0.0);
                     }
-                    self.buttons.insert(name.to_string(), (count, held));
                 }
-                Kind::Slider | Kind::Wheel => {
+                Class::Axis => {
                     let Some(&value) = state.axes.get(name) else {
                         continue;
                     };
-                    if !value.is_finite() {
+                    if !value.is_finite() || !usable {
                         continue;
                     }
-                    let [low, high] = match control.kind {
-                        Kind::Wheel => [-1.0, 1.0],
-                        _ => control.range,
-                    };
+                    let [low, high] = control.bounds();
                     let value = value.clamp(low, high);
                     if self.axes.get(name) != Some(&value) {
                         event(name, value);
                         self.axes.insert(name.to_string(), value);
                     }
                 }
+                Class::Output(_) => {}
+            }
+        }
+        for (name, (_, held)) in &mut self.buttons {
+            if *held && layout.control(name).is_none() {
+                *held = false;
+                event(name, 0.0);
             }
         }
         input
@@ -166,13 +239,165 @@ impl Controls {
 pub enum PhoneError {
     #[error(transparent)]
     Link(#[from] LinkError),
+    #[error("the phone takes too long to take what it is sent")]
+    Behind,
+}
+
+/// What waits to go to the phone on `ctl`, in order: text and binary
+/// messages. The channel takes only so much at a time.
+#[derive(Debug, Default)]
+struct Outbox {
+    messages: VecDeque<(bool, Vec<u8>)>,
+    bytes: usize,
+}
+
+impl Outbox {
+    fn text(&mut self, message: &ToPhone) {
+        let text = serde_json::to_vec(message).expect("plain messages encode");
+        self.push(false, text);
+    }
+
+    fn push(&mut self, binary: bool, data: Vec<u8>) {
+        self.bytes += data.len();
+        self.messages.push_back((binary, data));
+    }
+
+    /// Forgets the images waiting.
+    fn drop_binary(&mut self) {
+        self.messages.retain(|(binary, _)| !binary);
+        self.bytes = self.messages.iter().map(|(_, d)| d.len()).sum();
+    }
+
+    /// Hands the channel what it takes.
+    fn flush(&mut self, link: &mut Link, id: ChannelId) -> Result<(), PhoneError> {
+        while let Some((binary, data)) = self.messages.front() {
+            let taken = if *binary {
+                link.send_binary(id, data)?
+            } else {
+                link.send(id, data)?
+            };
+            if !taken {
+                break;
+            }
+            self.bytes -= data.len();
+            self.messages.pop_front();
+        }
+        if self.bytes > MAX_WAITING {
+            return Err(PhoneError::Behind);
+        }
+        Ok(())
+    }
+}
+
+/// What the phone was shown.
+#[derive(Debug, Default)]
+struct Shown {
+    /// The game and the board's version.
+    seen: Option<(u64, u64)>,
+    layout: Option<String>,
+    /// Each cooldown with its whole seconds, to tell news.
+    settings: BTreeMap<String, Setting>,
+    view: View,
+}
+
+/// Brings the phone of `player` up to date with `board`: the controller of
+/// a new game with its images, the layout, what changed on the controls.
+/// `again` forces a new look, after the phone's motion sensor changed.
+fn update(
+    board: &Board,
+    player: u32,
+    motion: bool,
+    again: bool,
+    shown: &mut Shown,
+    outbox: &mut Outbox,
+    hails: &Sender<Hail>,
+) -> bool {
+    let version = board.version();
+    if !again && shown.seen.is_some_and(|(_, v)| v == version) {
+        return true;
+    }
+    let game = board.game();
+    if shown.seen.is_none_or(|(n, _)| n != game.n) {
+        outbox.drop_binary();
+        outbox.text(&ToPhone::Game {
+            controller: (*game.controller).clone(),
+            pictures: game
+                .pictures
+                .iter()
+                .map(|p| PictureInfo {
+                    name: p.name.clone(),
+                    frames: p.frames,
+                    size: p.png.len(),
+                })
+                .collect(),
+        });
+        for picture in game.pictures.iter() {
+            for chunk in chunks(picture) {
+                outbox.push(true, chunk);
+            }
+        }
+        *shown = Shown::default();
+        // A new game learns of the phone's sensor.
+        if !tell_motion(hails, player, motion) {
+            return false;
+        }
+    }
+    let view = board.view(player, motion);
+    let layout = view.layout.as_ref().map(|l| l.name.clone());
+    if layout != shown.layout || shown.seen.is_none() {
+        outbox.text(&ToPhone::Layout(layout.clone()));
+        shown.layout = layout;
+    }
+    let whole = whole(&view.settings);
+    let mut changed = BTreeMap::new();
+    for name in whole.keys().chain(shown.settings.keys()) {
+        let now = whole.get(name).cloned().unwrap_or_default();
+        if shown.settings.get(name).cloned().unwrap_or_default() != now {
+            changed.insert(
+                name.clone(),
+                view.settings.get(name).cloned().unwrap_or_default(),
+            );
+        }
+    }
+    if !changed.is_empty() {
+        outbox.text(&ToPhone::Set(changed));
+    }
+    shown.settings = whole;
+    shown.view = view;
+    shown.seen = Some((game.n, game.version));
+    true
+}
+
+/// `settings` with the seconds of each cooldown left out: what is left of
+/// it changes all the time, and only a new one is news.
+fn whole(settings: &BTreeMap<String, Setting>) -> BTreeMap<String, Setting> {
+    settings
+        .iter()
+        .map(|(name, setting)| {
+            let mut setting = setting.clone();
+            if let Some(c) = setting.cooldown.as_mut() {
+                c.seconds = 0.0;
+            }
+            (name.clone(), setting)
+        })
+        .collect()
+}
+
+/// Tells the game whether `player`'s phone has a motion sensor; false when
+/// the captain is gone.
+fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
+    let input = Input {
+        player,
+        control: MOTION.into(),
+        value: if motion { 1.0 } else { 0.0 },
+    };
+    hails.send(Hail::Input(input)).is_ok()
 }
 
 /// Serves a phone opened at `display` until it goes, the captain is gone
 /// (`hails` closed) or `stop` is set. Its hello names its seat, which
-/// makes it a player and brings it aboard; then it gets the controller of
-/// the game on `board`, anew when it changes, and once per tick of the game
-/// its controls become input.
+/// makes it a player and brings it aboard; then, once per tick of the game
+/// on `board`, it is brought up to date and its controls become input.
 pub fn serve(
     mut link: Link,
     display: &str,
@@ -184,8 +409,10 @@ pub fn serve(
     let mut ctl: Option<ChannelId> = None;
     let mut state: Option<ChannelId> = None;
     let mut controls: Option<Controls> = None;
-    // The controller shown, with the counter of changes it came with.
-    let mut shown: Option<(u64, Controller)> = None;
+    let mut outbox = Outbox::default();
+    let mut shown = Shown::default();
+    let mut motion = false;
+    let mut again = false;
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let wait = next
@@ -196,41 +423,57 @@ pub fn serve(
                 Happening::Open { id, label } if label == CONTROL => ctl = Some(id),
                 Happening::Open { id, label } if label == INPUT => state = Some(id),
                 Happening::Open { .. } => {}
-                Happening::Data { id, data } if Some(id) == ctl => {
-                    let Ok(FromPhone::Hello { version, seat }) = serde_json::from_slice(&data)
-                    else {
-                        continue;
-                    };
-                    let player = seats.take(&seat);
-                    let reply = match (version == VERSION, player) {
-                        (false, _) => ToPhone::Refused {
-                            reason: "this page is out of date: reload it".into(),
-                        },
-                        (true, None) => ToPhone::Refused {
-                            reason: "the page's seat is not one".into(),
-                        },
-                        (true, Some(player)) => ToPhone::Welcome { player },
-                    };
-                    send(&mut link, id, &reply)?;
-                    let Some(player) = player.filter(|_| version == VERSION) else {
-                        continue;
-                    };
-                    // Aboard once; a second hello changes nothing.
-                    if controls.is_none() {
-                        println!("gangway: player {player} is aboard at display {display}");
-                        controls = Some(Controls::new(player));
-                        let aboard = Hail::Aboard {
-                            player,
-                            display: display.to_string(),
+                Happening::Data {
+                    id,
+                    binary: false,
+                    data,
+                } if Some(id) == ctl => match serde_json::from_slice(&data) {
+                    Ok(FromPhone::Hello {
+                        version,
+                        seat,
+                        motion: sensor,
+                    }) => {
+                        let player = seats.take(&seat);
+                        let reply = match (version == VERSION, player) {
+                            (false, _) => ToPhone::Refused {
+                                reason: "this page is out of date: reload it".into(),
+                            },
+                            (true, None) => ToPhone::Refused {
+                                reason: "the page's seat is not one".into(),
+                            },
+                            (true, Some(player)) => ToPhone::Welcome { player },
                         };
-                        if hails.send(aboard).is_err() {
+                        outbox.text(&reply);
+                        let Some(player) = player.filter(|_| version == VERSION) else {
+                            continue;
+                        };
+                        motion = sensor;
+                        // Aboard once; a second hello changes nothing.
+                        if controls.is_none() {
+                            println!("gangway: player {player} is aboard at display {display}");
+                            controls = Some(Controls::new(player));
+                            let aboard = Hail::Aboard {
+                                player,
+                                display: display.to_string(),
+                            };
+                            if hails.send(aboard).is_err() {
+                                return Ok(());
+                            }
+                        }
+                        // Everything anew after the welcome.
+                        shown = Shown::default();
+                    }
+                    Ok(FromPhone::Motion(sensor)) if controls.is_some() && sensor != motion => {
+                        motion = sensor;
+                        again = true;
+                        let player = controls.as_ref().expect("checked").player;
+                        if !tell_motion(hails, player, motion) {
                             return Ok(());
                         }
                     }
-                    // The controller follows the welcome.
-                    shown = None;
-                }
-                Happening::Data { id, data } if Some(id) == state => {
+                    _ => {}
+                },
+                Happening::Data { id, data, .. } if Some(id) == state => {
                     if let (Some(controls), Ok(message)) =
                         (controls.as_mut(), serde_json::from_slice::<State>(&data))
                     {
@@ -243,23 +486,29 @@ pub fn serve(
                 Happening::Gone => return Ok(()),
             }
         }
+        if let Some(id) = ctl {
+            outbox.flush(&mut link, id)?;
+        }
         if Instant::now() < next {
             continue;
         }
         next = Instant::now() + Duration::from_secs(1) / board.rate();
-        let (Some(controls), Some(ctl)) = (controls.as_mut(), ctl) else {
+        let Some(controls) = controls.as_mut() else {
             continue;
         };
-        if shown
-            .as_ref()
-            .is_none_or(|(seen, _)| *seen != board.changes())
-        {
-            let posted = board.controller();
-            send(&mut link, ctl, &ToPhone::Controller(posted.1.clone()))?;
-            shown = Some(posted);
+        if !update(
+            board,
+            controls.player,
+            motion,
+            again,
+            &mut shown,
+            &mut outbox,
+            hails,
+        ) {
+            return Ok(());
         }
-        let controller = &shown.as_ref().expect("shown above").1;
-        for event in controls.tick(controller) {
+        again = false;
+        for event in controls.tick(shown.view.layout.as_ref(), &shown.view.settings) {
             if hails.send(Hail::Input(event)).is_err() {
                 return Ok(());
             }
@@ -268,16 +517,10 @@ pub fn serve(
     Ok(())
 }
 
-fn send(link: &mut Link, id: ChannelId, message: &ToPhone) -> Result<(), PhoneError> {
-    let text = serde_json::to_vec(message).expect("plain messages encode");
-    link.send(id, &text)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::controller::Control;
+    use pixelgischt::controller::{Control, Kind};
 
     fn control(name: &str, kind: Kind, range: [f32; 2]) -> Control {
         Control {
@@ -287,20 +530,29 @@ mod tests {
             colour: String::new(),
             area: [0.0, 0.0, 10.0, 10.0],
             range,
+            spring: false,
         }
     }
 
-    /// Buttons `turn` and `go`, slider `sail` from 0 to 1, wheel `rudder`.
-    fn controller() -> Controller {
-        Controller {
+    /// Buttons `turn` and `go`, slider `sail` from 0 to 1, wheel `rudder`,
+    /// rocker `trim`, bar `hull`.
+    fn layout() -> Layout {
+        Layout {
+            name: "main".into(),
             controls: vec![
                 control("turn", Kind::Button, [-1.0, 1.0]),
                 control("go", Kind::Button, [-1.0, 1.0]),
                 control("sail", Kind::Slider, [0.0, 1.0]),
-                control("rudder", Kind::Wheel, [-1.0, 1.0]),
+                control("rudder", Kind::Wheel, [0.0, 1.0]),
+                control("trim", Kind::Rocker, [0.0, 1.0]),
+                control("hull", Kind::Bar, [-1.0, 1.0]),
             ],
-            ..Controller::default()
+            ..Layout::default()
         }
+    }
+
+    fn none() -> BTreeMap<String, Setting> {
+        BTreeMap::new()
     }
 
     fn state(seq: u64, buttons: &[(&str, u32, bool)], axes: &[(&str, f32)]) -> State {
@@ -324,7 +576,7 @@ mod tests {
     /// Takes `state` and ticks.
     fn tick(controls: &mut Controls, state: State) -> Vec<Input> {
         controls.receive(state);
-        controls.tick(&controller())
+        controls.tick(Some(&layout()), &none())
     }
 
     #[test]
@@ -365,7 +617,7 @@ mod tests {
         // 2 was lost; 3 carries all.
         assert!(controls.receive(state(3, &[("turn", 3, false)], &[("sail", 0.4)])));
         assert_eq!(
-            events(&controls.tick(&controller())),
+            events(&controls.tick(Some(&layout()), &none())),
             [
                 ("turn", 1.0),
                 ("turn", 1.0),
@@ -375,7 +627,7 @@ mod tests {
             ]
         );
         // No new message: the last state holds, and brings nothing new.
-        assert!(controls.tick(&controller()).is_empty());
+        assert!(controls.tick(Some(&layout()), &none()).is_empty());
     }
 
     #[test]
@@ -391,9 +643,15 @@ mod tests {
             state(1, &[], &[("sail", 1.0), ("rudder", -3.0)]),
         );
         assert_eq!(events(&input), [("rudder", -1.0)]);
+        // A wheel and a rocker go from -1 to 1, whatever their range says.
         let input = tick(
             &mut controls,
-            state(2, &[], &[("sail", f32::NAN), ("rudder", -1.0)]),
+            state(3, &[], &[("rudder", 2.0), ("trim", -1.0), ("hull", 1.0)]),
+        );
+        assert_eq!(events(&input), [("rudder", 1.0), ("trim", -1.0)]);
+        let input = tick(
+            &mut controls,
+            state(4, &[], &[("sail", f32::NAN), ("rudder", 1.0)]),
         );
         assert!(input.is_empty());
     }
@@ -418,7 +676,7 @@ mod tests {
         assert!(controls.receive(state(5, &[("turn", 1, false)], &[])));
         assert!(!controls.receive(state(4, &[("turn", 3, false)], &[])));
         assert!(!controls.receive(state(5, &[("turn", 3, false)], &[])));
-        assert_eq!(controls.tick(&controller()).len(), 2);
+        assert_eq!(controls.tick(Some(&layout()), &none()).len(), 2);
     }
 
     #[test]
@@ -451,18 +709,60 @@ mod tests {
             serde_json::from_str::<FromPhone>(r#"{"hello":{"version":1,"seat":"abc"}}"#).unwrap(),
             FromPhone::Hello {
                 version: 1,
-                seat: "abc".into()
+                seat: "abc".into(),
+                motion: false,
             }
+        );
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(
+                r#"{"hello":{"version":1,"seat":"abc","motion":true}}"#
+            )
+            .unwrap(),
+            FromPhone::Hello {
+                version: 1,
+                seat: "abc".into(),
+                motion: true,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),
+            FromPhone::Motion(true)
+        );
+        assert_eq!(
+            serde_json::to_string(&ToPhone::Layout(Some("battle".into()))).unwrap(),
+            r#"{"layout":"battle"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ToPhone::Layout(None)).unwrap(),
+            r#"{"layout":null}"#
+        );
+        let set = ToPhone::Set(BTreeMap::from([(
+            "hull".to_string(),
+            Setting {
+                value: Some(pixelgischt::controller::Value::Number(0.5)),
+                ..Setting::default()
+            },
+        )]));
+        assert_eq!(
+            serde_json::to_string(&set).unwrap(),
+            r#"{"set":{"hull":{"value":{"number":0.5},"shown":null,"enabled":null,"cooldown":null}}}"#
         );
         assert!(serde_json::from_str::<FromPhone>(r#"{"hello":{"version":1}}"#).is_err());
         assert_eq!(
             serde_json::to_string(&ToPhone::Welcome { player: 2 }).unwrap(),
             r#"{"welcome":{"player":2}}"#
         );
-        assert!(
-            serde_json::to_string(&ToPhone::Controller(Controller::default()))
-                .unwrap()
-                .starts_with(r#"{"controller":{"orientation":"landscape""#)
+        let game = ToPhone::Game {
+            controller: Controller::default(),
+            pictures: vec![PictureInfo {
+                name: "ship".into(),
+                frames: 4,
+                size: 100,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_string(&game).unwrap(),
+            r#"{"game":{"controller":{"layouts":[]},"pictures":[{"name":"ship","frames":4,"size":100}]}}"#
         );
         assert_eq!(
             serde_json::from_str::<State>(
@@ -480,5 +780,77 @@ mod tests {
         assert!(
             serde_json::from_str::<State>(r#"{"seq":1,"buttons":{"turn":[-1,false]}}"#).is_err()
         );
+    }
+
+    #[test]
+    fn hidden_and_disabled_controls_bring_nothing() {
+        let mut controls = Controls::new(1);
+        let off = |shown, enabled| Setting {
+            shown,
+            enabled,
+            ..Setting::default()
+        };
+        let settings = BTreeMap::from([
+            ("turn".to_string(), off(Some(false), None)),
+            ("sail".to_string(), off(None, Some(false))),
+        ]);
+        controls.receive(state(0, &[("turn", 2, false)], &[("sail", 0.5)]));
+        assert!(controls.tick(Some(&layout()), &settings).is_empty());
+        // Presses while it was off do not come later.
+        controls.receive(state(1, &[("turn", 3, false)], &[("sail", 0.5)]));
+        assert_eq!(
+            events(&controls.tick(Some(&layout()), &none())),
+            [("turn", 1.0), ("turn", 0.0), ("sail", 0.5)]
+        );
+        // No layout, no input.
+        controls.receive(state(2, &[("turn", 4, false)], &[]));
+        assert!(controls.tick(None, &none()).is_empty());
+    }
+
+    #[test]
+    fn pictures_go_in_chunks() {
+        let png: Vec<u8> = (0..CHUNK + 10).map(|i| i as u8).collect();
+        let picture = Picture {
+            name: "ship".into(),
+            frames: 2,
+            png: png.clone(),
+        };
+        let chunks = chunks(&picture);
+        assert_eq!(chunks.len(), 2);
+        let header = |chunk: &[u8]| {
+            let len = chunk[0] as usize;
+            let name = std::str::from_utf8(&chunk[1..1 + len]).unwrap().to_string();
+            let at = 1 + len;
+            let offset = u32::from_be_bytes(chunk[at..at + 4].try_into().unwrap());
+            let total = u32::from_be_bytes(chunk[at + 4..at + 8].try_into().unwrap());
+            (name, offset, total, chunk[at + 8..].to_vec())
+        };
+        let (name, offset, total, first) = header(&chunks[0]);
+        assert_eq!(
+            (name.as_str(), offset, total as usize),
+            ("ship", 0, png.len())
+        );
+        let (_, offset, _, second) = header(&chunks[1]);
+        assert_eq!(offset as usize, CHUNK);
+        assert_eq!([first, second].concat(), png);
+    }
+
+    #[test]
+    fn a_button_held_when_the_layout_changes_is_let_go() {
+        let mut controls = Controls::new(1);
+        controls.receive(state(0, &[("turn", 1, true)], &[]));
+        assert_eq!(
+            events(&controls.tick(Some(&layout()), &none())),
+            [("turn", 1.0)]
+        );
+        let other = Layout {
+            name: "other".into(),
+            ..Layout::default()
+        };
+        assert_eq!(
+            events(&controls.tick(Some(&other), &none())),
+            [("turn", 0.0)]
+        );
+        assert!(controls.tick(Some(&other), &none()).is_empty());
     }
 }

@@ -271,6 +271,8 @@ fn sail(
         orders,
         weights,
         controller,
+        pictures,
+        changes,
     } = ask(to, &start, pace.start)?
     else {
         return Err(Over::OutOfTurn);
@@ -281,7 +283,8 @@ fn sail(
     if let Some(station) = hear(calls, crew, displays, None) {
         return Ok(Some(station));
     }
-    notice.post(controller);
+    notice.post(controller, pictures);
+    notice.change(&changes);
     *n += 1;
     crew.order(*n, orders, &weights);
     let mut next = Instant::now() + pace.tick;
@@ -309,7 +312,9 @@ fn sail(
                 n: answered,
                 orders,
                 weights,
+                changes,
             } if answered == *n => {
+                notice.change(&changes);
                 // A tick without orders sends nothing.
                 if !orders.is_empty() {
                     crew.order(*n, orders, &weights);
@@ -531,6 +536,8 @@ mod tests {
                         orders: vec![],
                         weights: vec![],
                         controller: Default::default(),
+                        pictures: vec![],
+                        changes: vec![],
                     };
                     write_frame(&mut to_captain, &ready).unwrap();
                 }
@@ -649,8 +656,28 @@ mod tests {
         handle.join().unwrap();
     }
 
+    /// A game whose start sets its bar `hull` for everyone, and whose ticks
+    /// set it for player 1.
+    fn rigged() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("captain-rigged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pixelgischt.toml"),
+            "name = \"Rigged\"\nentry = \"main.luau\"\n\
+             [[controller.controls]]\nname = \"hull\"\nkind = \"bar\"\narea = [0, 0, 100, 100]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.luau"),
+            "return { start = function() pg.set{ hull = 1 } end,\n\
+             tick = function() pg.player(1):set{ hull = 0.5 } end }",
+        )
+        .unwrap();
+        dir
+    }
+
     #[test]
-    fn the_games_controller_is_posted() {
+    fn the_games_controller_and_changes_are_posted() {
         let crew = Crew::new(Instant::now(), hall());
         let (_send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
@@ -658,7 +685,7 @@ mod tests {
             let (crew, notice, halt) = (&crew, &notice, &stop);
             scope.spawn(move || {
                 command(
-                    &helms(tracer()),
+                    &helms(rigged()),
                     crew,
                     &displays(),
                     &calls,
@@ -667,10 +694,20 @@ mod tests {
                     halt,
                 );
             });
-            let posted = notice.wait(0, Duration::from_secs(5));
+            let posted = notice.wait(0, Duration::from_secs(5)).expect("a game");
+            assert_eq!(posted.controller.layouts[0].controls[0].name, "hull");
+            let bar = |v: f32| pixelgischt::controller::Setting {
+                value: Some(pixelgischt::controller::Value::Number(v)),
+                ..Default::default()
+            };
+            assert_eq!(posted.rig.settings["hull"], bar(1.0));
+            let ticked = notice
+                .wait(posted.version, Duration::from_secs(5))
+                .expect("a tick's change");
             stop.store(true, Ordering::Relaxed);
-            let (_, controller) = posted.expect("a controller");
-            assert_eq!(controller.controls[0].name, "turn");
+            assert_eq!(ticked.game, posted.game);
+            assert_eq!(ticked.rig.settings_of(1)["hull"], bar(0.5));
+            assert_eq!(ticked.rig.settings_of(2)["hull"], bar(1.0));
         });
     }
 }

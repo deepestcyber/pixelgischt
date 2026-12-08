@@ -1,6 +1,7 @@
 //! The link to gangway (ADR 18): gangway logs in over TCP, learns the
-//! displays' names, the tick rate and the controller of the game running,
-//! and passes on what the players do on their phones.
+//! displays' names, the tick rate, the controller of the game running and
+//! what the game set on it (ADR 22), and passes on what the players do on
+//! their phones.
 
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -10,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use pixelgischt::controller::Controller;
+use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::gangway::{Hail, Signal, VERSION};
 use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
 
@@ -29,11 +30,23 @@ pub enum GangwayError {
 /// How often a gangway's writer looks whether its reader is done.
 const LOOK: Duration = Duration::from_millis(100);
 
-/// The controller of the game running, posted by the bridge for gangway.
+/// The controller of the game running and what the game set on it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Posted {
+    /// Counts the games posted.
+    pub game: u64,
+    /// Counts the changes, games included.
+    pub version: u64,
+    pub controller: Arc<Controller>,
+    pub pictures: Arc<Vec<Picture>>,
+    pub rig: Rig,
+}
+
+/// The controller of the game running and what the game set on it, posted
+/// by the bridge for gangway.
 #[derive(Debug, Default)]
 pub struct Notice {
-    /// A counter of changes, and the controller.
-    posted: Mutex<(u64, Controller)>,
+    posted: Mutex<Posted>,
     changed: Condvar,
 }
 
@@ -42,33 +55,51 @@ impl Notice {
         Notice::default()
     }
 
-    /// Posts `controller`, if it is not posted already.
-    pub fn post(&self, controller: Controller) {
+    /// Posts the controller of a game that starts, with the images the
+    /// phones may show; nothing is set on it yet.
+    pub fn post(&self, controller: Controller, pictures: Vec<Picture>) {
         let mut posted = self.lock();
-        if posted.1 != controller {
-            posted.0 += 1;
-            posted.1 = controller;
+        posted.game += 1;
+        posted.version += 1;
+        posted.controller = Arc::new(controller);
+        posted.pictures = Arc::new(pictures);
+        posted.rig = Rig::default();
+        self.changed.notify_all();
+    }
+
+    /// Posts what the game changed on the controller.
+    pub fn change(&self, changes: &[Change]) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut posted = self.lock();
+        let before = posted.rig.clone();
+        for change in changes {
+            posted.rig.apply(change);
+        }
+        if posted.rig != before {
+            posted.version += 1;
             self.changed.notify_all();
         }
     }
 
-    /// The controller posted, with the counter of changes.
-    pub fn read(&self) -> (u64, Controller) {
+    /// What is posted.
+    pub fn read(&self) -> Posted {
         self.lock().clone()
     }
 
-    /// Waits at most `timeout` for a change after `seen`; the new
-    /// controller, if one came.
-    pub fn wait(&self, seen: u64, timeout: Duration) -> Option<(u64, Controller)> {
+    /// Waits at most `timeout` for a change after version `seen`; what is
+    /// posted, if something changed.
+    pub fn wait(&self, seen: u64, timeout: Duration) -> Option<Posted> {
         let posted = self.lock();
         let (posted, _) = self
             .changed
-            .wait_timeout_while(posted, timeout, |p| p.0 == seen)
+            .wait_timeout_while(posted, timeout, |p| p.version == seen)
             .unwrap_or_else(|e| e.into_inner());
-        (posted.0 != seen).then(|| posted.clone())
+        (posted.version != seen).then(|| posted.clone())
     }
 
-    fn lock(&self) -> MutexGuard<'_, (u64, Controller)> {
+    fn lock(&self) -> MutexGuard<'_, Posted> {
         self.posted.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -164,23 +195,39 @@ fn hear(from: &mut BufReader<TcpStream>, input: &Sender<Call>) -> Result<(), Gan
     Ok(())
 }
 
-/// Sends the controller posted, then every new one, until `done`.
+/// Sends the controller posted and what is set on it, then every change,
+/// until `done`: a new controller when a game starts, all that is set
+/// whenever it changes.
 fn tell(out: &mut impl Write, notice: &Notice, done: &AtomicBool) -> Result<(), GangwayError> {
-    let (mut seen, controller) = notice.read();
-    write_frame(out, &Signal::Controller(controller))?;
+    let mut told = notice.read();
+    write_frame(out, &controller(&told))?;
+    write_frame(out, &Signal::Rig(told.rig.clone()))?;
     while !done.load(Ordering::Relaxed) {
-        if let Some((changed, controller)) = notice.wait(seen, LOOK) {
-            seen = changed;
-            write_frame(out, &Signal::Controller(controller))?;
+        let Some(posted) = notice.wait(told.version, LOOK) else {
+            continue;
+        };
+        if posted.game != told.game {
+            write_frame(out, &controller(&posted))?;
+            write_frame(out, &Signal::Rig(posted.rig.clone()))?;
+        } else if posted.rig != told.rig {
+            write_frame(out, &Signal::Rig(posted.rig.clone()))?;
         }
+        told = posted;
     }
     Ok(())
+}
+
+fn controller(posted: &Posted) -> Signal {
+    Signal::Controller {
+        controller: (*posted.controller).clone(),
+        pictures: (*posted.pictures).clone(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::controller::{Control, Kind};
+    use pixelgischt::controller::{Control, Kind, Layout, Setting, Value};
     use pixelgischt::game::Input;
     use std::sync::mpsc;
 
@@ -208,20 +255,56 @@ mod tests {
 
     fn controller(name: &str) -> Controller {
         Controller {
-            controls: vec![Control {
-                name: name.into(),
-                kind: Kind::Button,
-                label: String::new(),
-                colour: String::new(),
-                area: [0.0, 0.0, 100.0, 100.0],
-                range: [-1.0, 1.0],
+            layouts: vec![Layout {
+                name: "main".into(),
+                controls: vec![Control {
+                    name: name.into(),
+                    kind: Kind::Button,
+                    label: String::new(),
+                    colour: String::new(),
+                    area: [0.0, 0.0, 100.0, 100.0],
+                    range: [-1.0, 1.0],
+                    spring: false,
+                }],
+                ..Layout::default()
             }],
-            ..Controller::default()
         }
     }
 
-    /// Says hello and reads the welcome and the controller posted.
-    fn greet(gangway: &mut TcpStream) -> Controller {
+    fn picture() -> Picture {
+        Picture {
+            name: "ship".into(),
+            frames: 1,
+            png: vec![1, 2, 3],
+        }
+    }
+
+    fn hull(value: f32) -> Change {
+        Change::Set {
+            player: None,
+            control: "hull".into(),
+            setting: Setting {
+                value: Some(Value::Number(value)),
+                ..Setting::default()
+            },
+        }
+    }
+
+    fn rig(changes: &[Change]) -> Rig {
+        let mut rig = Rig::default();
+        for change in changes {
+            rig.apply(change);
+        }
+        rig
+    }
+
+    fn next(gangway: &mut TcpStream) -> Signal {
+        read_frame::<Signal>(gangway).unwrap().expect("a signal")
+    }
+
+    /// Says hello and reads the welcome, the controller posted and what is
+    /// set on it.
+    fn greet(gangway: &mut TcpStream) -> (Controller, Rig) {
         write_frame(gangway, &Hail::Hello { version: VERSION }).unwrap();
         assert_eq!(
             read_frame::<Signal>(gangway).unwrap(),
@@ -230,8 +313,12 @@ mod tests {
                 rate: 30,
             })
         );
-        match read_frame::<Signal>(gangway).unwrap() {
-            Some(Signal::Controller(controller)) => controller,
+        let controller = match next(gangway) {
+            Signal::Controller { controller, .. } => controller,
+            other => panic!("{other:?}"),
+        };
+        match next(gangway) {
+            Signal::Rig(rig) => (controller, rig),
             other => panic!("{other:?}"),
         }
     }
@@ -239,7 +326,7 @@ mod tests {
     #[test]
     fn tells_the_terms_and_passes_input_on() {
         let (mut gangway, events, _notice) = start();
-        assert_eq!(greet(&mut gangway), Controller::default());
+        assert_eq!(greet(&mut gangway), (Controller::default(), Rig::default()));
         let aboard = Hail::Aboard {
             player: 1,
             display: "foyer".into(),
@@ -260,30 +347,61 @@ mod tests {
     }
 
     #[test]
-    fn tells_each_new_controller() {
+    fn tells_each_new_controller_and_what_is_set_on_it() {
         let (mut gangway, _events, notice) = start();
-        notice.post(controller("turn"));
-        assert_eq!(greet(&mut gangway), controller("turn"));
-        // The same again is no news; another is.
-        notice.post(controller("turn"));
-        notice.post(controller("fire"));
+        notice.post(controller("turn"), vec![picture()]);
+        notice.change(&[hull(0.5)]);
+        assert_eq!(greet(&mut gangway), (controller("turn"), rig(&[hull(0.5)])));
+        // Nothing new is no news.
+        notice.change(&[]);
+        notice.change(&[hull(0.5)]);
+        notice.change(&[hull(0.25)]);
+        assert_eq!(next(&mut gangway), Signal::Rig(rig(&[hull(0.25)])));
+        // Another game: its controller and an empty rig.
+        notice.post(controller("fire"), vec![]);
         assert_eq!(
-            read_frame::<Signal>(&mut gangway).unwrap(),
-            Some(Signal::Controller(controller("fire")))
+            next(&mut gangway),
+            Signal::Controller {
+                controller: controller("fire"),
+                pictures: vec![]
+            }
+        );
+        assert_eq!(next(&mut gangway), Signal::Rig(Rig::default()));
+    }
+
+    #[test]
+    fn the_pictures_go_with_the_controller() {
+        let (mut gangway, _events, notice) = start();
+        notice.post(controller("turn"), vec![picture()]);
+        write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
+        next(&mut gangway);
+        assert_eq!(
+            next(&mut gangway),
+            Signal::Controller {
+                controller: controller("turn"),
+                pictures: vec![picture()]
+            }
         );
     }
 
     #[test]
     fn a_notice_waits_for_news() {
         let notice = Notice::new();
-        let (seen, posted) = notice.read();
-        assert_eq!(posted, Controller::default());
-        assert_eq!(notice.wait(seen, Duration::from_millis(10)), None);
-        notice.post(controller("turn"));
-        assert_eq!(
-            notice.wait(seen, Duration::from_millis(10)),
-            Some((seen + 1, controller("turn")))
-        );
+        let posted = notice.read();
+        assert_eq!(*posted.controller, Controller::default());
+        assert_eq!(notice.wait(posted.version, Duration::from_millis(10)), None);
+        notice.post(controller("turn"), vec![]);
+        let news = notice
+            .wait(posted.version, Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(news.game, posted.game + 1);
+        assert_eq!(*news.controller, controller("turn"));
+        notice.change(&[hull(1.0)]);
+        let more = notice
+            .wait(news.version, Duration::from_millis(10))
+            .unwrap();
+        assert_eq!(more.game, news.game);
+        assert_eq!(more.rig, rig(&[hull(1.0)]));
     }
 
     #[test]

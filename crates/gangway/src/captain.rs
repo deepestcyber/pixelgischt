@@ -93,7 +93,11 @@ pub fn serve(
 fn listen(from: &mut BufReader<TcpStream>, board: &Board) -> Result<(), CaptainError> {
     loop {
         match read_frame::<Signal>(from)? {
-            Some(Signal::Controller(controller)) => board.post(controller),
+            Some(Signal::Controller {
+                controller,
+                pictures,
+            }) => board.post(controller, pictures),
+            Some(Signal::Rig(rig)) => board.rig(rig),
             Some(other) => return Err(CaptainError::OutOfTurn(other)),
             None => return Err(CaptainError::Closed),
         }

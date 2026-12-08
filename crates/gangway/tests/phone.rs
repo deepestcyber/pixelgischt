@@ -1,11 +1,13 @@
 //! A phone connects to gangway over WebRTC, is greeted by its seat, gets
-//! the game's controller, and its controls become input once per tick.
+//! the game's controller, layout, settings and images, and its controls
+//! become input once per tick.
 
 // `allow-unwrap-in-tests` covers `#[test]` functions only, not the helper.
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -15,25 +17,53 @@ use std::time::{Duration, Instant};
 use common::{LOCAL, Phone};
 use gangway::board::{Board, Seats};
 use gangway::link::Link;
-use gangway::phone::{self, ToPhone, VERSION};
-use pixelgischt::controller::{Control, Controller, Kind, Orientation};
+use gangway::phone::{self, CHUNK, PictureInfo, ToPhone, VERSION};
+use pixelgischt::controller::{
+    Change, Control, Controller, Kind, Layout, MOTION, Orientation, Picture, Rig, Setting, Value,
+};
 use pixelgischt::game::Input;
 use pixelgischt::gangway::Hail;
 
 const SEAT: &str = "seat0123456789ab";
 
-/// A controller with one button, `turn`.
+fn control(name: &str, kind: Kind) -> Control {
+    Control {
+        name: name.into(),
+        kind,
+        label: String::new(),
+        colour: String::new(),
+        area: [0.0, 0.0, 100.0, 50.0],
+        range: [-1.0, 1.0],
+        spring: false,
+    }
+}
+
+/// A controller of one layout, `main`, with one button, `turn`.
 fn turn() -> Controller {
     Controller {
-        orientation: Orientation::Portrait,
-        controls: vec![Control {
-            name: "turn".into(),
-            kind: Kind::Button,
-            label: "Turn".into(),
-            colour: String::new(),
-            area: [0.0, 0.0, 100.0, 100.0],
-            range: [-1.0, 1.0],
+        layouts: vec![Layout {
+            name: "main".into(),
+            orientation: Orientation::Portrait,
+            fallback: None,
+            controls: vec![control("turn", Kind::Button)],
         }],
+    }
+}
+
+/// Layouts `wheel`, with a wheel and falling back to `touch`, with a
+/// rocker; both show the bar `hull`.
+fn ship() -> Controller {
+    let layout = |name: &str, rudder, fallback: Option<&str>| Layout {
+        name: name.into(),
+        orientation: Orientation::Landscape,
+        fallback: fallback.map(Into::into),
+        controls: vec![control("rudder", rudder), control("hull", Kind::Bar)],
+    };
+    Controller {
+        layouts: vec![
+            layout("wheel", Kind::Wheel, Some("touch")),
+            layout("touch", Kind::Rocker, None),
+        ],
     }
 }
 
@@ -46,12 +76,12 @@ struct Gangway {
 }
 
 impl Gangway {
-    /// A gangway whose captain posted the `turn` controller, and the input
-    /// it passes on.
-    fn new() -> (Gangway, mpsc::Receiver<Hail>) {
+    /// A gangway whose captain posted `controller`, and the input it
+    /// passes on.
+    fn new(controller: Controller, pictures: Vec<Picture>) -> (Gangway, mpsc::Receiver<Hail>) {
         let board = Arc::new(Board::new());
         board.welcome(vec!["hall".into()], 50);
-        board.post(turn());
+        board.post(controller, pictures);
         let (hails, input) = mpsc::channel();
         let gangway = Gangway {
             board,
@@ -89,40 +119,62 @@ impl Gangway {
     }
 }
 
-/// The next input, while the phone keeps its link going.
-fn next(phone: &mut Phone, input: &mpsc::Receiver<Hail>) -> Hail {
+/// The next hail, while the phone keeps its link going; with `motion`, also
+/// the phone's motion sensor as input.
+fn hail(phone: &mut Phone, input: &mpsc::Receiver<Hail>, motion: bool) -> Hail {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(hail) = input.try_recv() {
-            return hail;
+            let sensor = matches!(&hail, Hail::Input(i) if i.control == MOTION);
+            if motion || !sensor {
+                return hail;
+            }
+            continue;
         }
         assert!(Instant::now() < deadline, "no input came");
         phone.link.poll(Duration::from_millis(10)).unwrap();
     }
 }
 
-/// Nothing comes for a while.
+/// The next hail but the motion sensor.
+fn next(phone: &mut Phone, input: &mpsc::Receiver<Hail>) -> Hail {
+    hail(phone, input, false)
+}
+
+/// Nothing comes for a while, but perhaps the motion sensor.
 fn quiet(phone: &mut Phone, input: &mpsc::Receiver<Hail>) {
     for _ in 0..20 {
         phone.link.poll(Duration::from_millis(10)).unwrap();
     }
-    assert!(input.try_recv().is_err());
+    while let Ok(hail) = input.try_recv() {
+        assert!(
+            matches!(&hail, Hail::Input(i) if i.control == MOTION),
+            "{hail:?}"
+        );
+    }
 }
 
-fn turned(player: u32, value: f32) -> Hail {
+fn event(player: u32, control: &str, value: f32) -> Hail {
     Hail::Input(Input {
         player,
-        control: "turn".into(),
+        control: control.into(),
         value,
     })
 }
 
 #[test]
 fn the_player_comes_aboard_and_presses_become_input() {
-    let (gangway, input) = Gangway::new();
+    let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     assert_eq!(phone.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
-    assert_eq!(phone.next(), ToPhone::Controller(turn()));
+    assert_eq!(
+        phone.next(),
+        ToPhone::Game {
+            controller: turn(),
+            pictures: vec![]
+        }
+    );
+    assert_eq!(phone.next(), ToPhone::Layout(Some("main".into())));
     assert_eq!(
         next(&mut phone, &input),
         Hail::Aboard {
@@ -130,25 +182,27 @@ fn the_player_comes_aboard_and_presses_become_input() {
             display: "hall".into()
         }
     );
-    // Greeted again: aboard already, and the controller comes again.
+    // The game learns that the phone has no motion sensor.
+    assert_eq!(hail(&mut phone, &input, true), event(1, MOTION, 0.0));
+    // Greeted again: aboard already, and the game comes again.
     assert_eq!(phone.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
-    assert_eq!(phone.next(), ToPhone::Controller(turn()));
+    phone.game();
     phone.state(r#"{"turn":[0,false]}"#);
     phone.state(r#"{"turn":[1,true]}"#);
-    assert_eq!(next(&mut phone, &input), turned(1, 1.0));
+    assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
     // Held: nothing more, however often the state comes.
     for _ in 0..5 {
         phone.state(r#"{"turn":[1,true]}"#);
     }
     quiet(&mut phone, &input);
     phone.state(r#"{"turn":[1,false]}"#);
-    assert_eq!(next(&mut phone, &input), turned(1, 0.0));
+    assert_eq!(next(&mut phone, &input), event(1, "turn", 0.0));
     gangway.stop(served);
 }
 
 #[test]
 fn a_phone_that_comes_back_is_the_same_player() {
-    let (gangway, input) = Gangway::new();
+    let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut first, first_served) = gangway.connect();
     assert_eq!(first.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
     let (mut other, other_served) = gangway.connect();
@@ -172,31 +226,137 @@ fn a_phone_that_comes_back_is_the_same_player() {
     other_served.join().unwrap();
 }
 
+fn rig(changes: &[Change]) -> Rig {
+    let mut rig = Rig::default();
+    for change in changes {
+        rig.apply(change);
+    }
+    rig
+}
+
+fn hull(player: Option<u32>, value: f32) -> Change {
+    Change::Set {
+        player,
+        control: "hull".into(),
+        setting: Setting {
+            value: Some(Value::Number(value)),
+            ..Setting::default()
+        },
+    }
+}
+
 #[test]
-fn the_phone_gets_each_new_controller() {
-    let (gangway, _input) = Gangway::new();
+fn the_phone_gets_each_new_game_layout_and_setting() {
+    let (gangway, _input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     phone.hello(VERSION, SEAT);
-    assert_eq!(phone.next(), ToPhone::Controller(turn()));
-    gangway.board.post(Controller::default());
-    assert_eq!(phone.next(), ToPhone::Controller(Controller::default()));
+    phone.game();
+    gangway.board.post(ship(), vec![]);
+    assert_eq!(
+        phone.next(),
+        ToPhone::Game {
+            controller: ship(),
+            pictures: vec![]
+        }
+    );
+    // No motion sensor: the fallback.
+    assert_eq!(phone.next(), ToPhone::Layout(Some("touch".into())));
+    gangway
+        .board
+        .rig(rig(&[hull(None, 1.0), hull(Some(2), 0.5)]));
+    let set = |value| {
+        ToPhone::Set(BTreeMap::from([(
+            "hull".to_string(),
+            Setting {
+                value: Some(Value::Number(value)),
+                ..Setting::default()
+            },
+        )]))
+    };
+    assert_eq!(phone.next(), set(1.0));
+    // Player 2's own value is not for player 1.
+    gangway.board.rig(rig(&[
+        hull(None, 1.0),
+        hull(Some(2), 0.5),
+        hull(Some(1), 0.25),
+    ]));
+    assert_eq!(phone.next(), set(0.25));
+    gangway.board.rig(rig(&[
+        hull(None, 1.0),
+        hull(Some(1), 0.25),
+        Change::Layout {
+            player: None,
+            name: "touch".into(),
+        },
+    ]));
+    // The same layout and settings: nothing new to say.
+    gangway.board.rig(rig(&[
+        hull(None, 0.75),
+        Change::Layout {
+            player: None,
+            name: "touch".into(),
+        },
+    ]));
+    assert_eq!(phone.next(), set(0.75));
+    assert!(phone.said.is_empty(), "{:?}", phone.said);
     gangway.stop(served);
 }
 
 #[test]
-fn controls_the_game_does_not_have_are_ignored() {
-    let (gangway, input) = Gangway::new();
+fn a_motion_sensor_brings_the_wheel() {
+    let (gangway, input) = Gangway::new(ship(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    phone.hello_with(VERSION, SEAT, true);
+    phone.next();
+    assert_eq!(phone.next(), ToPhone::Layout(Some("wheel".into())));
+    next(&mut phone, &input);
+    assert_eq!(hail(&mut phone, &input, true), event(1, MOTION, 1.0));
+    // The player takes the permission back: the fallback.
+    phone.say(r#"{"motion":false}"#);
+    assert_eq!(phone.next(), ToPhone::Layout(Some("touch".into())));
+    assert_eq!(hail(&mut phone, &input, true), event(1, MOTION, 0.0));
+    // The rocker steers; the wheel's name is the same.
+    phone.state_with(r#"{}"#, r#"{"rudder":-1}"#);
+    assert_eq!(next(&mut phone, &input), event(1, "rudder", -1.0));
+    gangway.stop(served);
+}
+
+#[test]
+fn the_phone_gets_the_pictures() {
+    let png: Vec<u8> = (0..CHUNK * 2 + 5).map(|i| (i % 251) as u8).collect();
+    let picture = Picture {
+        name: "ship".into(),
+        frames: 4,
+        png: png.clone(),
+    };
+    let (gangway, _input) = Gangway::new(turn(), vec![picture]);
     let (mut phone, served) = gangway.connect();
     phone.hello(VERSION, SEAT);
-    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
-    phone.state(r#"{"fire":[3,false]}"#);
-    quiet(&mut phone, &input);
+    assert_eq!(
+        phone.next(),
+        ToPhone::Game {
+            controller: turn(),
+            pictures: vec![PictureInfo {
+                name: "ship".into(),
+                frames: 4,
+                size: png.len()
+            }]
+        }
+    );
+    phone.pump_until(|p| p.chunks.len() == 3);
+    // Each chunk: the name's length, the name, offset and size, the bytes.
+    let got: Vec<u8> = phone
+        .chunks
+        .iter()
+        .flat_map(|c| c[1 + 4 + 8..].to_vec())
+        .collect();
+    assert_eq!(got, png);
     gangway.stop(served);
 }
 
 #[test]
 fn an_old_page_or_a_bad_seat_is_refused_and_its_presses_ignored() {
-    let (gangway, input) = Gangway::new();
+    let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     assert!(matches!(
         phone.hello(VERSION + 1, SEAT),
@@ -213,8 +373,19 @@ fn an_old_page_or_a_bad_seat_is_refused_and_its_presses_ignored() {
 }
 
 #[test]
+fn controls_the_layout_does_not_have_are_ignored() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    phone.hello(VERSION, SEAT);
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    phone.state(r#"{"fire":[3,false]}"#);
+    quiet(&mut phone, &input);
+    gangway.stop(served);
+}
+
+#[test]
 fn presses_before_the_greeting_are_ignored() {
-    let (gangway, input) = Gangway::new();
+    let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     phone.state(r#"{"turn":[1,false]}"#);
     quiet(&mut phone, &input);
@@ -225,7 +396,7 @@ fn presses_before_the_greeting_are_ignored() {
 
 #[test]
 fn ends_when_the_captain_is_gone() {
-    let (gangway, input) = Gangway::new();
+    let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     phone.hello(VERSION, SEAT);
     drop(input);

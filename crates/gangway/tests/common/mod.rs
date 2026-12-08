@@ -22,6 +22,8 @@ pub struct Phone {
     pub input: Option<ChannelId>,
     /// Messages that came on `ctl`.
     pub said: Vec<ToPhone>,
+    /// Binary messages that came on `ctl`: the images.
+    pub chunks: Vec<Vec<u8>>,
     seq: u64,
 }
 
@@ -47,6 +49,7 @@ impl Phone {
             ctl: None,
             input: None,
             said: Vec::new(),
+            chunks: Vec::new(),
             seq: 0,
         };
         (phone, offer)
@@ -66,9 +69,18 @@ impl Phone {
                 match happening {
                     Happening::Open { id, label } if label == CONTROL => self.ctl = Some(id),
                     Happening::Open { id, label } if label == INPUT => self.input = Some(id),
-                    Happening::Data { id, data } if Some(id) == self.ctl => {
+                    Happening::Data {
+                        id,
+                        binary: false,
+                        data,
+                    } if Some(id) == self.ctl => {
                         self.said.push(serde_json::from_slice(&data).unwrap());
                     }
+                    Happening::Data {
+                        id,
+                        binary: true,
+                        data,
+                    } if Some(id) == self.ctl => self.chunks.push(data),
                     _ => {}
                 }
             }
@@ -80,12 +92,35 @@ impl Phone {
         self.pump_until(|p| p.ctl.is_some() && p.input.is_some());
     }
 
-    /// Says hello with `seat`, and returns gangway's answer.
+    /// Says hello with `seat`, without a motion sensor, and returns
+    /// gangway's answer.
     pub fn hello(&mut self, version: u32, seat: &str) -> ToPhone {
-        let text = format!(r#"{{"hello":{{"version":{version},"seat":"{seat}"}}}}"#);
+        self.hello_with(version, seat, false)
+    }
+
+    /// Says hello with `seat` and whether the phone has a motion sensor,
+    /// and returns gangway's answer.
+    pub fn hello_with(&mut self, version: u32, seat: &str, motion: bool) -> ToPhone {
+        self.say(&format!(
+            r#"{{"hello":{{"version":{version},"seat":"{seat}","motion":{motion}}}}}"#
+        ));
+        self.next()
+    }
+
+    /// Sends `text` on `ctl`.
+    pub fn say(&mut self, text: &str) {
         let ctl = self.ctl.unwrap();
         assert!(self.link.send(ctl, text.as_bytes()).unwrap());
-        self.next()
+    }
+
+    /// Takes the game, the layout and what is set on it, as gangway sends
+    /// them after a welcome; the game's controller.
+    pub fn game(&mut self) -> ToPhone {
+        let game = self.next();
+        assert!(matches!(game, ToPhone::Game { .. }), "{game:?}");
+        let layout = self.next();
+        assert!(matches!(layout, ToPhone::Layout(_)), "{layout:?}");
+        game
     }
 
     /// The next message on `ctl` not yet taken.
@@ -97,7 +132,15 @@ impl Phone {
     /// Sends the state of the controls, as the page does on every frame:
     /// `buttons` as JSON, such as `{"turn":[1,true]}`.
     pub fn state(&mut self, buttons: &str) {
-        let text = format!(r#"{{"seq":{},"buttons":{buttons}}}"#, self.seq);
+        self.state_with(buttons, "{}");
+    }
+
+    /// Sends the state of buttons and axes, each as JSON.
+    pub fn state_with(&mut self, buttons: &str, axes: &str) {
+        let text = format!(
+            r#"{{"seq":{},"buttons":{buttons},"axes":{axes}}}"#,
+            self.seq
+        );
         self.seq += 1;
         let input = self.input.unwrap();
         assert!(self.link.send(input, text.as_bytes()).unwrap());

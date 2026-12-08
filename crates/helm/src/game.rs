@@ -11,8 +11,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use mlua::{Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataMethods, Value, VmState};
-use pixelgischt::controller::Controller;
+use mlua::{
+    Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataFields, UserDataMethods, Value,
+    VmState,
+};
+use pixelgischt::controller::{
+    self, Change, Controller, Cooldown, Item, Kind, MOTION, Picture as Phone, Setting,
+};
 use pixelgischt::game::{Input, Weights};
 use pixelgischt::protocol::{End, Order};
 
@@ -116,16 +121,291 @@ impl UserData for Sprite {
     }
 }
 
+/// Changes to the controllers in one call, at most.
+pub const MAX_CHANGES: usize = 1000;
+
+/// What the game changes on its players' controllers, and what it knows
+/// of their phones.
+struct Panel {
+    controller: Controller,
+    /// The images the phones may show, with their frames.
+    pictures: HashMap<String, u32>,
+    /// Changes of the current call.
+    changes: Vec<Change>,
+    /// Whether a player's phone has a motion sensor, as its input said.
+    motion: HashMap<u32, bool>,
+    /// Cooldowns set so far.
+    cooldowns: u64,
+}
+
+type Shared = Rc<RefCell<Panel>>;
+
+impl Panel {
+    fn change(&mut self, change: Change) -> mlua::Result<()> {
+        if self.changes.len() >= MAX_CHANGES {
+            return Err(mlua::Error::runtime(format!(
+                "more than {MAX_CHANGES} changes to the controllers in one call"
+            )));
+        }
+        self.changes.push(change);
+        Ok(())
+    }
+
+    fn layout(&mut self, player: Option<u32>, name: String) -> mlua::Result<()> {
+        if self.controller.layout(&name).is_none() {
+            return Err(mlua::Error::runtime(format!(
+                "the controller has no layout {name:?}"
+            )));
+        }
+        self.change(Change::Layout { player, name })
+    }
+
+    fn set(&mut self, lua: &Lua, player: Option<u32>, values: Table) -> mlua::Result<()> {
+        // By name: a table's order is not the script's.
+        let mut pairs = values
+            .pairs::<String, Value>()
+            .collect::<mlua::Result<Vec<_>>>()?;
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (control, value) in pairs {
+            let setting = self.setting(lua, &control, value)?;
+            self.change(Change::Set {
+                player,
+                control,
+                setting,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// What `value` sets on control `name`: a value, or a table of `value`,
+    /// `shown`, `enabled` and `cooldown`.
+    fn setting(&mut self, lua: &Lua, name: &str, value: Value) -> mlua::Result<Setting> {
+        let kind = self
+            .controller
+            .control(name)
+            .ok_or_else(|| mlua::Error::runtime(format!("the controller has no control {name:?}")))?
+            .kind;
+        let fail = |what: String| Err(mlua::Error::runtime(format!("control {name:?}: {what}")));
+        let options = match &value {
+            Value::Table(t) => options(t)?,
+            _ => false,
+        };
+        if !options {
+            return Ok(Setting {
+                value: Some(self.value(lua, name, kind, value)?),
+                ..Setting::default()
+            });
+        }
+        let Value::Table(t) = value else {
+            unreachable!("options are a table")
+        };
+        let mut setting = Setting {
+            shown: t.get("shown")?,
+            enabled: t.get("enabled")?,
+            ..Setting::default()
+        };
+        let value: Value = t.get("value")?;
+        if !value.is_nil() {
+            setting.value = Some(self.value(lua, name, kind, value)?);
+        }
+        if let Some(seconds) = t.get::<Option<f32>>("cooldown")? {
+            if !(seconds > 0.0 && seconds <= controller::MAX_COOLDOWN) {
+                return fail(format!(
+                    "a cooldown lasts more than 0 and at most {} seconds",
+                    controller::MAX_COOLDOWN
+                ));
+            }
+            if !kind.input() {
+                return fail("only a control the player works has a cooldown".into());
+            }
+            self.cooldowns += 1;
+            setting.cooldown = Some(Cooldown {
+                seconds,
+                n: self.cooldowns,
+            });
+        }
+        Ok(setting)
+    }
+
+    fn value(
+        &self,
+        lua: &Lua,
+        name: &str,
+        kind: Kind,
+        value: Value,
+    ) -> mlua::Result<controller::Value> {
+        let fail = |what: &str| -> mlua::Result<controller::Value> {
+            Err(mlua::Error::runtime(format!("control {name:?}: {what}")))
+        };
+        let number = |value: Value| -> mlua::Result<f32> {
+            let n: f32 = match value {
+                Value::Integer(_) | Value::Number(_) => lua.unpack(value)?,
+                _ => {
+                    return Err(mlua::Error::runtime(format!(
+                        "control {name:?}: a number, not {}",
+                        value.type_name()
+                    )));
+                }
+            };
+            if n.is_finite() {
+                Ok(n)
+            } else {
+                Err(mlua::Error::runtime(format!(
+                    "control {name:?}: a number, not {n}"
+                )))
+            }
+        };
+        match kind {
+            Kind::Text => {
+                let text = match value {
+                    Value::String(s) => s.to_str()?.to_string(),
+                    Value::Integer(i) => i.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return fail("a text shows a string or a number"),
+                };
+                if text.chars().count() > controller::MAX_TEXT {
+                    return fail(&format!(
+                        "a text of more than {} characters",
+                        controller::MAX_TEXT
+                    ));
+                }
+                Ok(controller::Value::Text(text))
+            }
+            Kind::Bar => Ok(controller::Value::Number(number(value)?.clamp(0.0, 1.0))),
+            Kind::Direction => Ok(controller::Value::Number(number(value)?.rem_euclid(360.0))),
+            Kind::Image => match value {
+                Value::String(s) => self
+                    .item(Item {
+                        image: s.to_str()?.to_string(),
+                        ..Item::default()
+                    })
+                    .map(controller::Value::Image),
+                Value::Table(t) => Ok(controller::Value::Image(self.read_item(&t)?)),
+                _ => fail("an image shows an image's name or { image, frame }"),
+            },
+            Kind::List => {
+                let Value::Table(t) = value else {
+                    return fail("a list shows a list of items");
+                };
+                let mut items = Vec::new();
+                for item in t.sequence_values::<Table>() {
+                    items.push(self.read_item(&item?)?);
+                }
+                if items.len() > controller::MAX_ITEMS {
+                    return fail(&format!(
+                        "a list of more than {} items",
+                        controller::MAX_ITEMS
+                    ));
+                }
+                Ok(controller::Value::List(items))
+            }
+            Kind::Button | Kind::Slider | Kind::Wheel | Kind::Rocker => {
+                fail("the player sets it; the game sets only shown, enabled and cooldown")
+            }
+        }
+    }
+
+    /// `{ image, frame, text, colour }`, each may be left out.
+    fn read_item(&self, t: &Table) -> mlua::Result<Item> {
+        self.item(Item {
+            image: t.get::<Option<String>>("image")?.unwrap_or_default(),
+            frame: t.get::<Option<u32>>("frame")?.unwrap_or(0),
+            text: t.get::<Option<String>>("text")?.unwrap_or_default(),
+            colour: t.get::<Option<String>>("colour")?.unwrap_or_default(),
+        })
+    }
+
+    /// Checks `item`: an image for the phones and one of its frames, a
+    /// short text, a colour.
+    fn item(&self, item: Item) -> mlua::Result<Item> {
+        let fail = |what: String| Err(mlua::Error::runtime(what));
+        if !item.image.is_empty() {
+            match self.pictures.get(&item.image) {
+                None => {
+                    return fail(format!(
+                        "no image {:?} for the phones; mark it with `phone = true`",
+                        item.image
+                    ));
+                }
+                Some(&frames) if item.frame >= frames => {
+                    return fail(format!(
+                        "image {:?} has {frames} frames, not {}",
+                        item.image,
+                        item.frame + 1
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if item.text.chars().count() > controller::MAX_LABEL {
+            return fail(format!(
+                "an item's text of more than {} characters",
+                controller::MAX_LABEL
+            ));
+        }
+        if !controller::colour(&item.colour) {
+            return fail(format!("{:?} is not #rgb or #rrggbb", item.colour));
+        }
+        Ok(item)
+    }
+}
+
+/// Whether `t` sets options of a control, rather than being its value: it
+/// has `value`, `shown`, `enabled` or `cooldown`, and nothing else.
+fn options(t: &Table) -> mlua::Result<bool> {
+    const KEYS: [&str; 4] = ["value", "shown", "enabled", "cooldown"];
+    let mut some = false;
+    let mut other = false;
+    for pair in t.pairs::<Value, Value>() {
+        let (key, _) = pair?;
+        match &key {
+            Value::String(k) if KEYS.contains(&&*k.to_str()?) => some = true,
+            _ => other = true,
+        }
+    }
+    if some && other {
+        return Err(mlua::Error::runtime(
+            "a control's options are value, shown, enabled and cooldown",
+        ));
+    }
+    Ok(some)
+}
+
+/// `pg.player(n)`: a player, as the script holds it.
+struct Player {
+    n: u32,
+    panel: Shared,
+}
+
+impl UserData for Player {
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("number", |_, p| Ok(p.n));
+        fields.add_field_method_get("motion", |_, p| {
+            Ok(p.panel.borrow().motion.get(&p.n).copied().unwrap_or(false))
+        });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("layout", |_, p, name: String| {
+            p.panel.borrow_mut().layout(Some(p.n), name)
+        });
+        methods.add_method("set", |lua, p, values: Table| {
+            p.panel.borrow_mut().set(lua, Some(p.n), values)
+        });
+    }
+}
+
 pub struct Game {
     lua: Lua,
     deck: Rc<RefCell<Deck>>,
+    panel: Shared,
+    pictures: Vec<Phone>,
     /// When the current call into the script must be done.
     deadline: Rc<Cell<Instant>>,
     module: Table,
     budget: Budget,
     /// Weights of the sprites created in the last call.
     weights: Weights,
-    controller: Controller,
 }
 
 impl Game {
@@ -155,6 +435,14 @@ impl Game {
             orders.push(Order::image(id, &frames).expect("frames of one strip match"));
         }
         let deck = Rc::new(RefCell::new(Deck::new(budget.deck, t, pictures)));
+        let phone = manifest.pictures(dir)?;
+        let panel = Rc::new(RefCell::new(Panel {
+            controller: manifest.controller.clone(),
+            pictures: phone.iter().map(|p| (p.name.clone(), p.frames)).collect(),
+            changes: Vec::new(),
+            motion: HashMap::new(),
+            cooldowns: 0,
+        }));
 
         // Only libraries without access to the system; Luau has no io.
         let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::UTF8 | StdLib::BIT;
@@ -170,7 +458,7 @@ impl Game {
             }
         });
         let globals = lua.globals();
-        globals.set("pg", interface(&lua, &deck, size)?)?;
+        globals.set("pg", interface(&lua, &deck, &panel, size)?)?;
         globals.set("require", require(&lua, dir.to_path_buf())?)?;
         globals.set(
             "print",
@@ -203,7 +491,8 @@ impl Game {
         let weights = deck.borrow_mut().take_weights();
         let game = Game {
             weights,
-            controller: manifest.controller,
+            panel,
+            pictures: phone,
             lua,
             deck,
             deadline,
@@ -214,8 +503,18 @@ impl Game {
     }
 
     /// The controller the manifest describes.
-    pub fn controller(&self) -> &Controller {
-        &self.controller
+    pub fn controller(&self) -> Controller {
+        self.panel.borrow().controller.clone()
+    }
+
+    /// The images the phones may show.
+    pub fn pictures(&self) -> &[Phone] {
+        &self.pictures
+    }
+
+    /// What the start or the last tick changed on the controllers.
+    pub fn changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.panel.borrow_mut().changes)
     }
 
     /// The weights of the sprites created by the start or the last tick,
@@ -228,6 +527,12 @@ impl Game {
     /// orders the game gave.
     pub fn tick(&mut self, t: u64, input: &[Input]) -> Result<Vec<Order>, GameError> {
         self.deck.borrow_mut().advance(t);
+        {
+            let mut panel = self.panel.borrow_mut();
+            for event in input.iter().filter(|e| e.control == MOTION) {
+                panel.motion.insert(event.player, event.value != 0.0);
+            }
+        }
         let events = self.lua.create_table()?;
         for (i, event) in input.iter().enumerate() {
             let e = self.lua.create_table()?;
@@ -244,6 +549,9 @@ impl Game {
             let mut deck = self.deck.borrow_mut();
             (deck.take_orders(), deck.take_weights())
         };
+        if called.is_err() {
+            self.panel.borrow_mut().changes.clear();
+        }
         called?;
         self.weights = weights;
         Ok(orders)
@@ -251,7 +559,12 @@ impl Game {
 }
 
 /// The table `pg`.
-fn interface(lua: &Lua, deck: &Rc<RefCell<Deck>>, size: (u32, u32)) -> mlua::Result<Table> {
+fn interface(
+    lua: &Lua,
+    deck: &Rc<RefCell<Deck>>,
+    panel: &Shared,
+    size: (u32, u32),
+) -> mlua::Result<Table> {
     let pg = lua.create_table()?;
     pg.set("width", size.0)?;
     pg.set("height", size.1)?;
@@ -291,6 +604,30 @@ fn interface(lua: &Lua, deck: &Rc<RefCell<Deck>>, size: (u32, u32)) -> mlua::Res
             Ok(Sprite {
                 id,
                 deck: Rc::clone(&d),
+            })
+        })?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "layout",
+        lua.create_function(move |_, name: String| p.borrow_mut().layout(None, name))?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "set",
+        lua.create_function(move |lua, values: Table| p.borrow_mut().set(lua, None, values))?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "player",
+        lua.create_function(move |_, n: i64| {
+            let n = u32::try_from(n)
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| mlua::Error::runtime(format!("no player {n}")))?;
+            Ok(Player {
+                n,
+                panel: Rc::clone(&p),
             })
         })?,
     )?;
@@ -560,5 +897,240 @@ mod tests {
             &[("lib/helper.luau", b"print('loaded') return { answer = 42 }")],
         );
         Game::load(&dir, (64, 48), START, quick()).unwrap();
+    }
+
+    /// A game with a controller of two layouts and the phone image `ship`.
+    fn panel(script: &str) -> Result<(Game, String, Vec<Order>), GameError> {
+        let manifest = br#"
+name = "Panel"
+entry = "main.luau"
+[images.ship]
+file = "ship.png"
+frames = 2
+phone = true
+[images.rock]
+file = "ship.png"
+[controller.layouts.lobby]
+[[controller.layouts.lobby.controls]]
+name = "players"
+kind = "list"
+area = [0, 0, 100, 50]
+[[controller.layouts.lobby.controls]]
+name = "note"
+kind = "text"
+area = [0, 50, 100, 50]
+[controller.layouts.battle]
+[[controller.layouts.battle.controls]]
+name = "port"
+kind = "button"
+area = [0, 0, 50, 50]
+[[controller.layouts.battle.controls]]
+name = "hull"
+kind = "bar"
+area = [50, 0, 50, 50]
+[[controller.layouts.battle.controls]]
+name = "wind"
+kind = "direction"
+area = [0, 50, 50, 50]
+[[controller.layouts.battle.controls]]
+name = "flag"
+kind = "image"
+area = [50, 50, 50, 50]
+"#;
+        let image = png(8, 2);
+        let dir = game_dir(&[
+            (FILE, manifest),
+            ("main.luau", script.as_bytes()),
+            ("ship.png", &image),
+        ]);
+        Game::load(&dir, (64, 48), START, quick())
+    }
+
+    fn number(v: f32) -> Setting {
+        Setting {
+            value: Some(controller::Value::Number(v)),
+            ..Setting::default()
+        }
+    }
+
+    #[test]
+    fn the_game_changes_its_players_controllers() {
+        let (mut game, _, _) = panel(
+            r##"
+            return {
+                start = function()
+                    pg.layout("lobby")
+                    pg.set{ note = "Waiting", players = {
+                        { image = "ship", frame = 1, text = "Anna", colour = "#c33" },
+                        { text = "Bo" },
+                    } }
+                end,
+                tick = function(input)
+                    local p = pg.player(2)
+                    assert(p.number == 2)
+                    p:layout("battle")
+                    p:set{ hull = 1.5, wind = -90, flag = "ship" }
+                    p:set{ port = { enabled = false, cooldown = 2.5 } }
+                    pg.set{ hull = { value = 0.25, shown = true }, note = 3 }
+                end,
+            }
+            "##,
+        )
+        .unwrap();
+        assert_eq!(game.pictures().len(), 1);
+        assert_eq!(game.pictures()[0].name, "ship");
+        assert_eq!(game.controller().layouts.len(), 2);
+        let changes = game.changes();
+        assert_eq!(
+            changes[0],
+            Change::Layout {
+                player: None,
+                name: "lobby".into()
+            }
+        );
+        let Change::Set { setting, .. } = changes
+            .iter()
+            .find(|c| matches!(c, Change::Set { control, .. } if control == "players"))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            setting.value,
+            Some(controller::Value::List(vec![
+                Item {
+                    image: "ship".into(),
+                    frame: 1,
+                    text: "Anna".into(),
+                    colour: "#c33".into()
+                },
+                Item {
+                    text: "Bo".into(),
+                    ..Item::default()
+                },
+            ]))
+        );
+        game.tick(START, &[]).unwrap();
+        let changes = game.changes();
+        let set = |player, control: &str, setting| Change::Set {
+            player,
+            control: control.into(),
+            setting,
+        };
+        assert_eq!(
+            changes,
+            [
+                Change::Layout {
+                    player: Some(2),
+                    name: "battle".into()
+                },
+                set(
+                    Some(2),
+                    "flag",
+                    Setting {
+                        value: Some(controller::Value::Image(Item {
+                            image: "ship".into(),
+                            ..Item::default()
+                        })),
+                        ..Setting::default()
+                    }
+                ),
+                set(Some(2), "hull", number(1.0)),
+                set(Some(2), "wind", number(270.0)),
+                set(
+                    Some(2),
+                    "port",
+                    Setting {
+                        enabled: Some(false),
+                        cooldown: Some(Cooldown { seconds: 2.5, n: 1 }),
+                        ..Setting::default()
+                    }
+                ),
+                set(
+                    None,
+                    "hull",
+                    Setting {
+                        shown: Some(true),
+                        ..number(0.25)
+                    }
+                ),
+                set(
+                    None,
+                    "note",
+                    Setting {
+                        value: Some(controller::Value::Text("3".into())),
+                        ..Setting::default()
+                    }
+                ),
+            ]
+        );
+        // Taken: the next tick starts empty.
+        assert!(game.changes().is_empty());
+    }
+
+    #[test]
+    fn the_game_learns_of_motion_sensors() {
+        let (mut game, _, _) = panel(
+            r#"
+            local seen = {}
+            return { tick = function(input)
+                for _, e in input do
+                    if e.control == "motion" then
+                        assert(pg.player(e.player).motion == (e.value == 1))
+                        table.insert(seen, e.player)
+                    end
+                end
+                assert(pg.player(9).motion == false)
+                if #seen == 2 then error("seen both") end
+            end }
+            "#,
+        )
+        .unwrap();
+        let motion = |player, value| Input {
+            player,
+            control: MOTION.into(),
+            value,
+        };
+        game.tick(START, &[motion(1, 1.0)]).unwrap();
+        let failed = game.tick(START, &[motion(2, 0.0)]).unwrap_err();
+        assert!(failed.to_string().contains("seen both"), "{failed}");
+    }
+
+    #[test]
+    fn wrong_changes_fail_the_game() {
+        let fails = |line: &str, why: &str| {
+            let script = format!("return {{ tick = function() {line} end }}");
+            let (mut game, _, _) = panel(&script).unwrap();
+            let failed = game.tick(START, &[]).unwrap_err().to_string();
+            assert!(failed.contains(why), "{line}: {failed}");
+            assert!(game.changes().is_empty(), "{line}");
+        };
+        fails(r#"pg.layout("hold")"#, "no layout");
+        fails(r#"pg.set{ mast = 1 }"#, "no control");
+        fails(r#"pg.set{ hull = "full" }"#, "hull");
+        fails(r#"pg.set{ hull = 0/0 }"#, "a number");
+        fails(r#"pg.set{ port = 1 }"#, "the player sets it");
+        fails(r#"pg.set{ hull = { cooldown = 1 } }"#, "cooldown");
+        fails(r#"pg.set{ port = { cooldown = 0 } }"#, "cooldown lasts");
+        fails(r#"pg.set{ port = { shown = false, size = 2 } }"#, "options");
+        fails(r#"pg.set{ flag = "rock" }"#, "phone = true");
+        fails(
+            r#"pg.set{ flag = { image = "ship", frame = 2 } }"#,
+            "2 frames",
+        );
+        fails(r#"pg.set{ players = { { colour = "red" } } }"#, "#rgb");
+        fails(r#"pg.set{ note = string.rep("x", 257) }"#, "characters");
+        fails(
+            r#"pg.set{ players = { { text = string.rep("x", 33) } } }"#,
+            "characters",
+        );
+        fails(
+            r#"local l = {} for i = 1, 65 do l[i] = {} end pg.set{ players = l }"#,
+            "items",
+        );
+        fails(r#"pg.player(0)"#, "no player");
+        fails(r#"for i = 1, 1001 do pg.layout("lobby") end"#, "changes");
+        // Changes of a failed tick are not sent.
+        fails(r#"pg.layout("lobby") error("sunk")"#, "sunk");
     }
 }

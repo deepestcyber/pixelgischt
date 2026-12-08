@@ -1,11 +1,12 @@
 //! What gangway's threads share: what the captain said, and the players'
 //! seats.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
-use pixelgischt::controller::Controller;
+use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
 
 /// The game's ticks a second until the captain says.
 pub const RATE: u32 = 30;
@@ -17,13 +18,34 @@ pub const MAX_SEATS: usize = 10_000;
 pub const SEAT: std::ops::RangeInclusive<usize> = 16..=64;
 
 /// What the captain said: its displays, its tick rate, the controller of
-/// the game running.
+/// the game running and what the game set on it.
 #[derive(Debug)]
 pub struct Board {
     displays: Mutex<Vec<String>>,
     rate: AtomicU32,
-    /// A counter of changes, and the controller.
-    controller: Mutex<(u64, Controller)>,
+    game: Mutex<Game>,
+}
+
+/// The game running, as far as the phones are concerned.
+#[derive(Clone, Debug, Default)]
+pub struct Game {
+    /// Counts the games.
+    pub n: u64,
+    /// Counts the changes, games included.
+    pub version: u64,
+    pub controller: Arc<Controller>,
+    pub pictures: Arc<Vec<Picture>>,
+    rig: Rig,
+    /// When each cooldown of the rig came, by its `n`.
+    cooldowns: HashMap<u64, Instant>,
+}
+
+/// What one player is to see: their layout, fallback taken, and the
+/// settings on their controls.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub layout: Option<Layout>,
+    pub settings: BTreeMap<String, Setting>,
 }
 
 impl Default for Board {
@@ -31,7 +53,7 @@ impl Default for Board {
         Board {
             displays: Mutex::default(),
             rate: AtomicU32::new(RATE),
-            controller: Mutex::default(),
+            game: Mutex::default(),
         }
     }
 }
@@ -57,23 +79,78 @@ impl Board {
         self.rate.store(rate, Ordering::Relaxed);
     }
 
-    /// Posts the controller of the game now running.
-    pub fn post(&self, controller: Controller) {
-        let mut posted = lock(&self.controller);
-        if posted.1 != controller {
-            posted.0 += 1;
-            posted.1 = controller;
+    /// Posts the controller of a game that starts, with the images the
+    /// phones may show.
+    pub fn post(&self, controller: Controller, pictures: Vec<Picture>) {
+        let mut game = lock(&self.game);
+        let n = game.n + 1;
+        let version = game.version + 1;
+        *game = Game {
+            n,
+            version,
+            controller: Arc::new(controller),
+            pictures: Arc::new(pictures),
+            ..Game::default()
+        };
+    }
+
+    /// Posts what the game set on its controller, all of it.
+    pub fn rig(&self, rig: Rig) {
+        let mut game = lock(&self.game);
+        if game.rig == rig {
+            return;
         }
+        let now = Instant::now();
+        let cooldowns: HashMap<u64, Instant> = rig
+            .settings
+            .values()
+            .chain(rig.players.values().flat_map(|s| s.values()))
+            .filter_map(|s| s.cooldown)
+            .map(|c| (c.n, game.cooldowns.get(&c.n).copied().unwrap_or(now)))
+            .collect();
+        game.cooldowns = cooldowns;
+        game.rig = rig;
+        game.version += 1;
     }
 
-    /// The counter of changes to the controller.
-    pub fn changes(&self) -> u64 {
-        lock(&self.controller).0
+    /// The counter of changes to the game: a new game, or what is set.
+    pub fn version(&self) -> u64 {
+        lock(&self.game).version
     }
 
-    /// The controller posted, with the counter of changes.
-    pub fn controller(&self) -> (u64, Controller) {
-        lock(&self.controller).clone()
+    /// The game running.
+    pub fn game(&self) -> Game {
+        lock(&self.game).clone()
+    }
+
+    /// What `player` is to see: their layout, or its fallback when the
+    /// phone has no motion sensor, and their settings, each cooldown with
+    /// the seconds left of it, none once it is over.
+    pub fn view(&self, player: u32, motion: bool) -> View {
+        let game = lock(&self.game);
+        let mut layout = game
+            .rig
+            .layout_of(player, &game.controller)
+            .and_then(|name| game.controller.layout(name));
+        if let Some(fallback) = layout
+            .filter(|l| !motion && l.needs_motion())
+            .and_then(|l| l.fallback.as_deref())
+        {
+            layout = game.controller.layout(fallback);
+        }
+        let mut settings = game.rig.settings_of(player);
+        let now = Instant::now();
+        for setting in settings.values_mut() {
+            setting.cooldown = setting.cooldown.and_then(|mut c| {
+                let since = game.cooldowns.get(&c.n).copied().unwrap_or(now);
+                c.seconds -= now.saturating_duration_since(since).as_secs_f32();
+                (c.seconds > 0.0).then_some(c)
+            });
+        }
+        View {
+            layout: layout.cloned(),
+            settings,
+        }
     }
 }
 
@@ -164,14 +241,116 @@ mod tests {
         board.welcome(vec!["hall".into()], 0);
         assert_eq!(board.rate(), 1);
         assert_eq!(board.displays(), ["hall"]);
-        assert_eq!(board.changes(), 0);
-        board.post(Controller::default());
-        assert_eq!(board.changes(), 0);
-        let portrait = Controller {
-            orientation: pixelgischt::controller::Orientation::Portrait,
-            ..Controller::default()
+        assert_eq!(board.version(), 0);
+        board.rig(Rig::default());
+        assert_eq!(board.version(), 0);
+        board.post(controller(), vec![]);
+        let game = board.game();
+        assert_eq!((game.n, game.version), (1, 1));
+        assert_eq!(*game.controller, controller());
+        board.rig(rig(&[set(None, "hull", number(0.5))]));
+        assert_eq!(board.version(), 2);
+        // The same again is no change.
+        board.rig(rig(&[set(None, "hull", number(0.5))]));
+        assert_eq!(board.version(), 2);
+        board.post(controller(), vec![]);
+        assert_eq!(board.game().n, 2);
+        assert!(board.view(1, true).settings.is_empty());
+    }
+
+    use pixelgischt::controller::{Change, Control, Cooldown, Kind, Value};
+
+    fn layout(name: &str, kind: Kind, fallback: Option<&str>) -> Layout {
+        Layout {
+            name: name.into(),
+            fallback: fallback.map(Into::into),
+            controls: vec![Control {
+                name: "rudder".into(),
+                kind,
+                label: String::new(),
+                colour: String::new(),
+                area: [0.0, 0.0, 100.0, 100.0],
+                range: [-1.0, 1.0],
+                spring: false,
+            }],
+            ..Layout::default()
+        }
+    }
+
+    /// Layouts `wheel`, falling back to `touch`, and `lobby`.
+    fn controller() -> Controller {
+        Controller {
+            layouts: vec![
+                layout("wheel", Kind::Wheel, Some("touch")),
+                layout("touch", Kind::Rocker, None),
+                layout("lobby", Kind::Button, None),
+            ],
+        }
+    }
+
+    fn set(player: Option<u32>, control: &str, setting: Setting) -> Change {
+        Change::Set {
+            player,
+            control: control.into(),
+            setting,
+        }
+    }
+
+    fn number(v: f32) -> Setting {
+        Setting {
+            value: Some(Value::Number(v)),
+            ..Setting::default()
+        }
+    }
+
+    fn rig(changes: &[Change]) -> Rig {
+        let mut rig = Rig::default();
+        for change in changes {
+            rig.apply(change);
+        }
+        rig
+    }
+
+    #[test]
+    fn a_player_sees_their_layout_or_its_fallback() {
+        let board = Board::new();
+        assert_eq!(board.view(1, true), View::default());
+        board.post(controller(), vec![]);
+        let name = |view: View| view.layout.map(|l| l.name);
+        assert_eq!(name(board.view(1, true)).as_deref(), Some("wheel"));
+        assert_eq!(name(board.view(1, false)).as_deref(), Some("touch"));
+        board.rig(rig(&[
+            Change::Layout {
+                player: Some(2),
+                name: "lobby".into(),
+            },
+            set(Some(2), "hull", number(0.5)),
+        ]));
+        assert_eq!(name(board.view(2, false)).as_deref(), Some("lobby"));
+        assert_eq!(board.view(2, false).settings["hull"], number(0.5));
+        assert!(board.view(1, false).settings.is_empty());
+    }
+
+    #[test]
+    fn cooldowns_count_down_from_when_they_came() {
+        let board = Board::new();
+        board.post(controller(), vec![]);
+        let cooldown = |seconds, n| Setting {
+            cooldown: Some(Cooldown { seconds, n }),
+            ..Setting::default()
         };
-        board.post(portrait.clone());
-        assert_eq!(board.controller(), (1, portrait));
+        board.rig(rig(&[set(None, "rudder", cooldown(0.2, 1))]));
+        let left = board.view(1, true).settings["rudder"].cooldown.unwrap();
+        assert!(left.seconds <= 0.2 && left.seconds > 0.1, "{left:?}");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        // Another change keeps the time it came.
+        board.rig(rig(&[
+            set(None, "rudder", cooldown(0.2, 1)),
+            set(None, "hull", number(1.0)),
+        ]));
+        let left = board.view(1, true).settings["rudder"].cooldown.unwrap();
+        assert!(left.seconds < 0.1, "{left:?}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(board.view(1, true).settings["rudder"].cooldown, None);
     }
 }

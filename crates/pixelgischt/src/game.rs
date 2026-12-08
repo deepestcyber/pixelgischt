@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::controller::Controller;
+use crate::controller::{Change, Controller, Picture};
 use crate::protocol::Order;
 
 /// From captain to helm.
@@ -29,18 +29,23 @@ pub type Weights = Vec<(u32, f32)>;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Answer {
     /// Answer to `Start`: the game's name, its first orders, images
-    /// included, and its controller.
+    /// included, its controller with the images the phones may show, and
+    /// what its start changed on the controllers.
     Ready {
         name: String,
         orders: Vec<Order>,
         weights: Weights,
         controller: Controller,
+        pictures: Vec<Picture>,
+        changes: Vec<Change>,
     },
-    /// Answer to `Tick` `n`: the orders the game gave, perhaps none.
+    /// Answer to `Tick` `n`: the orders the game gave, perhaps none, and
+    /// what it changed on the controllers.
     Orders {
         n: u64,
         orders: Vec<Order>,
         weights: Weights,
+        changes: Vec<Change>,
     },
     /// The game failed or broke a limit, and ends; the helm exits.
     Failed { reason: String },
@@ -84,11 +89,21 @@ mod tests {
                 orders: vec![Order::Clear],
                 weights: vec![],
                 controller: Controller::default(),
+                pictures: vec![Picture {
+                    name: "ship".into(),
+                    frames: 2,
+                    png: vec![1, 2, 3],
+                }],
+                changes: vec![Change::Layout {
+                    player: None,
+                    name: "lobby".into(),
+                }],
             },
             Answer::Orders {
                 n: 3,
                 orders: vec![Order::Remove { sprite: 1 }],
                 weights: vec![(1, 0.25)],
+                changes: vec![],
             },
             Answer::Failed {
                 reason: "out of time".into(),

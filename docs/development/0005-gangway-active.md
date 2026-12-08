@@ -29,7 +29,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | harbour: displays, tokens, versions, limits, NixOS module | done |
 | 3 | Controller from the manifest, input at a fixed rate | done |
 | 4 | Game lifecycle: free, lobby, running, over, queue | open |
-| 5 | Layouts, output and the phone's capabilities | open |
+| 5 | Layouts, output and the phone's capabilities | done |
 | 6 | Pixel Pirates controller | open |
 | 7 | Sailor statistics, live and summed | open |
 | 8 | Figurehead: the display shows itself and how to join | open |
@@ -226,7 +226,7 @@ comes with part 10.
 
 ## 5. Layouts, output and the phone's capabilities
 
-Status: open
+Status: done
 
 Goal: a game switches its players' layouts, shows values and pictures on
 their phones, and gives players without a motion sensor another way to
@@ -250,6 +250,65 @@ says.
 - Page: all layouts and phone images with the game; switches, values,
   lists with pictures; reports its capabilities in hello and when they
   change (iOS after the first tap).
+
+Built:
+
+- `pixelgischt::controller`: a `Controller` is now its `Layout`s, each with
+  orientation, fallback and controls; kinds `rocker`, `text`, `bar`,
+  `direction`, `list`, `image`, sliders with `spring`. Checks: at most 8
+  layouts, fallbacks that exist and have no wheel, a name of the same sort
+  in every layout, `motion` reserved. `Setting` (value, shown, enabled,
+  cooldown), `Change` (layout or setting, for one player or everyone),
+  `Rig`, what the game set: everyone's over single players' set before.
+  `Picture`, an image for the phones.
+- helm: `[controller.layouts.NAME]` in the order of the file (by
+  `toml::Spanned`, as toml hands tables out by name), the old form as
+  `main`; `phone = true` on images, at most 256 KiB together. Luau
+  `pg.layout`, `pg.set`, `pg.player(n)` with `:layout`, `:set`, `.motion`,
+  `.number`, every value checked against its control; changes of a call in
+  `Answer::Ready` and `Answer::Orders`, at most 1000, none from a failed
+  call.
+- captain: the `Notice` holds the controller, the pictures and the rig;
+  the gangway link sends `Signal::Controller` (with the pictures) when a
+  game starts and `Signal::Rig`, the whole rig, whenever it changes.
+- gangway: the `Board` keeps the game, the rig and when each cooldown
+  came, and gives each player their `View`: layout, fallback taken, and
+  settings with the seconds left of cooldowns. A phone gets `game` with
+  the images in binary chunks of 16 KiB, `layout`, and `set` with what
+  changed; all of it through an outbox that hands the channel only what it
+  takes (str0m buffers 128 KiB). Hidden, disabled or absent controls bring
+  no input; a button held when its layout goes is let go. The hello and
+  `{"motion":...}` say whether the phone has a motion sensor; gangway
+  passes it on as input `motion`.
+- Web app: layouts, the output kinds, pictures drawn pixel by pixel,
+  rocker, springing slider, cooldowns as a shrinking cover, hidden and
+  disabled controls; reports the motion sensor once it moves; draws anew
+  when the phone turns.
+
+Tests: the controller's and rig's rules and forms; the manifest's layouts
+in order, its errors and pictures; the Luau interface with every kind and
+its errors; the captain posting and passing controller, pictures and rig;
+the board's views, fallbacks and cooldowns; per tick, hidden and disabled
+controls and a button let go by a new layout; over WebRTC a phone getting
+game, layouts, fallback and back on `motion`, settings and pictures; the
+whole chain from harbour to the captain with a game setting a text.
+
+By hand: drydock, captain with a test game of three layouts (a lobby with
+a list of players with their ships, a note and a button; a wheel layout;
+its fallback with buttons, rocker, springing slider, bar, direction and
+image), sailor, harbour, gangway, and the page in headless Chromium. The
+lobby showed the ships from the game's PNG; `ready` switched the player
+to the fallback, the game saw `motion 0`, `ready 1` and `ready 0`; the
+rocker gave -1 and 0, the sail 0.875 and back to 0.5, `port` started its
+cooldown and a second press during it brought nothing. A reloaded page kept
+its layout. The wheel itself was not tried: no sensor in headless Chromium.
+
+Notes:
+
+- A layout or setting for a player number no phone has yet waits for
+  that player.
+- The captain sends the whole rig on every change, at most once a tick;
+  gangway sends phones only what changed.
 
 ## 6. Pixel Pirates controller
 

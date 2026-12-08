@@ -12,11 +12,27 @@
     color: #888; pointer-events: none; z-index: 2; }
   #pad { position: absolute; inset: 0; touch-action: none; }
   .control { position: absolute; box-sizing: border-box; border: 4px solid #111; border-radius: 16px;
-    background: #234; color: #fff; display: flex; align-items: center; justify-content: center;
-    font-size: 28px; overflow: hidden; touch-action: none; }
-  .button.held { filter: brightness(1.5); }
+    background: #234; color: #fff; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; font-size: 28px; overflow: hidden; touch-action: none; }
+  .control.hidden { display: none; }
+  .control.disabled { filter: grayscale(1) brightness(0.5); }
+  .button.held, .rocker .half.held { filter: brightness(1.5); }
   .knob { position: absolute; background: rgba(255, 255, 255, 0.35); border-radius: 12px; pointer-events: none; }
-  .control span { position: relative; pointer-events: none; }
+  .control span, .control .label { position: relative; pointer-events: none; }
+  .label { font-size: 14px; color: #aaa; }
+  .cool { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; background: rgba(0, 0, 0, 0.6);
+    transform-origin: bottom; pointer-events: none; }
+  .rocker { flex-direction: row; }
+  .rocker .half { flex: 1; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .rocker .half + .half { border-left: 4px solid #111; }
+  .output { background: #1a1a1a; }
+  .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; background: #3a7; pointer-events: none; }
+  .direction .arrow { font-size: 48px; line-height: 1; transition: transform 0.2s; }
+  .list { justify-content: flex-start; align-items: stretch; font-size: 18px; padding: 6px; overflow-y: auto; }
+  .list .item { display: flex; align-items: center; gap: 8px; padding: 2px 4px; }
+  .list canvas { height: 1.6em; }
+  canvas { image-rendering: pixelated; }
+  .image canvas { max-width: 100%; max-height: 100%; flex: 1; object-fit: contain; }
   #turn-phone { position: absolute; inset: 0; background: #111; display: none; align-items: center;
     justify-content: center; text-align: center; font-size: 24px; padding: 24px; z-index: 3; }
 </style>
@@ -27,11 +43,12 @@
 <div id="turn-phone"></div>
 <script>
 "use strict";
-// The players' controller (plan 0005, part 3). The page talks to the
-// display's gangway over WebRTC; harbour only passes offer and answer.
-// gangway sends the game's controller; the page draws it and sends the state
-// of its controls on every frame (ADR 19): buttons as [presses, held], axes
-// as values. Specified in docs/protocol.md.
+// The players' controller (plan 0005, parts 3 and 5; ADRs 19 and 22). The
+// page talks to the display's gangway over WebRTC; harbour only passes offer
+// and answer. gangway sends the game's controller with its layouts and
+// images, the layout to show and what the game sets on the controls; the
+// page draws them and sends the state of its controls on every frame:
+// buttons as [presses, held], axes as values. Specified in docs/protocol.md.
 const VERSION = 1;
 const display = location.pathname.split("/")[2] || "";
 const $ = (id) => document.getElementById(id);
@@ -48,51 +65,126 @@ function seat() {
   return token;
 }
 
-// The state of the controls; presses count from the page's start.
-let buttons = {};
-let axes = {};
+// ---- What gangway sent ----
+
+let controller = { layouts: [] };
+let layout = null;          // the layout shown
+let settings = {};          // by control name, each in full
+let pictures = {};          // by name: { frames, size, bytes, got, image }
+// The state of the controls: presses count from the welcome.
+const buttons = {};         // name: [presses, held]
+const axes = {};            // name: value
+let shown = {};             // name: { kind, el, set(setting) } of the layout shown
 let seq = 0;
-let controller = null;
-let wheels = [];
 let welcomed = false;
 
-// ---- Drawing the controller ----
+function game(message) {
+  controller = message.controller;
+  settings = {};
+  pictures = {};
+  for (const p of message.pictures) {
+    pictures[p.name] = { frames: p.frames, size: p.size, bytes: new Uint8Array(p.size), got: 0, image: null };
+  }
+  for (const name in buttons) delete buttons[name];
+  for (const name in axes) delete axes[name];
+  draw(null);
+}
 
-function draw(c) {
-  controller = c;
-  buttons = {};
-  axes = {};
+// A piece of an image: the name's length, the name, offset and size, bytes.
+function chunk(buffer) {
+  const data = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const len = data[0];
+  const name = new TextDecoder().decode(data.subarray(1, 1 + len));
+  const offset = view.getUint32(1 + len);
+  const bytes = data.subarray(9 + len);
+  const picture = pictures[name];
+  if (!picture || offset + bytes.length > picture.size) return;
+  picture.bytes.set(bytes, offset);
+  picture.got += bytes.length;
+  if (picture.got < picture.size) return;
+  createImageBitmap(new Blob([picture.bytes], { type: "image/png" })).then((image) => {
+    picture.image = image;
+    // Show it where it is waited for.
+    for (const name in shown) shown[name].set(settings[name] || {});
+  }).catch(() => {});
+}
+
+// One frame of a picture on a canvas.
+function frame(name, n) {
+  const canvas = document.createElement("canvas");
+  const picture = pictures[name];
+  if (!picture || !picture.image) {
+    canvas.width = canvas.height = 1;
+    return canvas;
+  }
+  const width = picture.image.width / picture.frames;
+  canvas.width = width;
+  canvas.height = picture.image.height;
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(picture.image, n * width, 0, width, picture.image.height, 0, 0, width, picture.image.height);
+  return canvas;
+}
+
+// ---- Drawing a layout ----
+
+function draw(name) {
+  layout = controller.layouts.find((l) => l.name === name) || null;
+  shown = {};
   wheels = [];
+  // The controls go, and the fingers on them with them.
+  for (const b in buttons) buttons[b][1] = false;
   const pad = $("pad");
   pad.replaceChildren();
-  for (const control of c.controls) {
+  for (const control of layout ? layout.controls : []) {
     const el = document.createElement("div");
-    el.className = "control " + control.kind;
+    el.className = "control " + control.kind + (control.kind.match(/^(text|bar|direction|list|image)$/) ? " output" : "");
     const [x, y, w, h] = control.area;
     Object.assign(el.style, { left: x + "%", top: y + "%", width: w + "%", height: h + "%" });
     if (control.colour) el.style.background = control.colour;
-    const label = document.createElement("span");
-    label.textContent = control.label;
-    if (control.kind === "button") {
-      button(el, control.name);
-    } else {
-      const range = control.kind === "wheel" ? [-1, 1] : control.range;
-      axis(el, control.name, range, control.kind === "wheel");
-    }
-    el.append(label);
     pad.append(el);
+    const kinds = { button, slider, wheel, rocker, text, bar, direction, list, image };
+    const set = kinds[control.kind](el, control) || (() => {});
+    shown[control.name] = {
+      kind: control.kind,
+      el,
+      set: (setting) => {
+        el.classList.toggle("hidden", setting.shown === false);
+        el.classList.toggle("disabled", setting.enabled === false);
+        set(setting);
+      },
+    };
+    shown[control.name].set(settings[control.name] || {});
   }
   orientation();
 }
 
-function button(el, name) {
-  buttons[name] = [0, false];
+const usable = (name) => {
+  const s = settings[name] || {};
+  return s.shown !== false && s.enabled !== false && !cooling(name);
+};
+
+// Cooldowns by control: { n, until }.
+const cools = {};
+const cooling = (name) => cools[name] && performance.now() < cools[name].until;
+
+function label(el, control) {
+  const span = document.createElement("span");
+  span.textContent = control.label;
+  el.append(span);
+}
+
+function button(el, control) {
+  const name = control.name;
+  if (!buttons[name]) buttons[name] = [0, false];
   const pointers = new Set();
   const held = () => {
     buttons[name][1] = pointers.size > 0;
     el.classList.toggle("held", pointers.size > 0);
   };
   el.addEventListener("pointerdown", (e) => {
+    if (!usable(name)) return;
     el.setPointerCapture(e.pointerId);
     pointers.add(e.pointerId);
     buttons[name][0]++;
@@ -101,14 +193,45 @@ function button(el, name) {
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     el.addEventListener(type, (e) => { pointers.delete(e.pointerId); held(); });
   }
+  label(el, control);
+  const cover = document.createElement("div");
+  cover.className = "cool";
+  cover.style.display = "none";
+  el.append(cover);
+  return (setting) => cooldown(name, setting, cover);
 }
 
-// A slider, or a wheel where the phone has no sensor: along the longer side
-// of its area; a wheel springs back to 0 when let go.
-function axis(el, name, [low, high], wheel) {
+// Shows a cooldown: a cover that shrinks while it lasts.
+function cooldown(name, setting, cover) {
+  const c = setting.cooldown;
+  if (c && (!cools[name] || cools[name].n !== c.n)) {
+    cools[name] = { n: c.n, until: performance.now() + c.seconds * 1000 };
+  }
+  const left = cools[name] ? cools[name].until - performance.now() : 0;
+  if (left <= 0) {
+    cover.style.display = "none";
+    return;
+  }
+  cover.style.display = "";
+  cover.style.transition = "none";
+  cover.style.transform = "scaleY(1)";
+  cover.getBoundingClientRect();
+  cover.style.transition = "transform " + left + "ms linear";
+  cover.style.transform = "scaleY(0)";
+  clearTimeout(cover.timer);
+  cover.timer = setTimeout(() => { cover.style.display = "none"; }, left);
+}
+
+// A slider, along the longer side of its area; with spring it goes back to
+// the middle when let go.
+function slider(el, control, spring = control.spring, bounds = control.range) {
+  const name = control.name;
+  const [low, high] = bounds;
+  const middle = (low + high) / 2;
   const knob = document.createElement("div");
   knob.className = "knob";
   el.append(knob);
+  label(el, control);
   const along = () => el.clientWidth >= el.clientHeight;
   const show = (value) => {
     const f = (value - low) / (high - low);
@@ -116,7 +239,8 @@ function axis(el, name, [low, high], wheel) {
     else Object.assign(knob.style, { top: (1 - f) * 100 - 5 + "%", height: "10%", left: "0", right: "0", width: "" });
   };
   const set = (value) => { axes[name] = value; show(value); };
-  set(low <= 0 && 0 <= high ? 0 : low);
+  if (axes[name] === undefined) axes[name] = spring ? middle : low <= 0 && 0 <= high ? 0 : low;
+  show(axes[name]);
   let pointer = null;
   const move = (e) => {
     const r = el.getBoundingClientRect();
@@ -125,7 +249,7 @@ function axis(el, name, [low, high], wheel) {
     set(low + f * (high - low));
   };
   el.addEventListener("pointerdown", (e) => {
-    if (wheel && sensor) return;
+    if (!usable(name) || (control.kind === "wheel" && sensor)) return;
     el.setPointerCapture(e.pointerId);
     pointer = e.pointerId;
     move(e);
@@ -135,10 +259,124 @@ function axis(el, name, [low, high], wheel) {
     el.addEventListener(type, (e) => {
       if (e.pointerId !== pointer) return;
       pointer = null;
-      if (wheel) set(0);
+      if (spring) set(middle);
     });
   }
-  if (wheel) wheels.push({ name, show: set });
+  if (control.kind === "wheel") wheels.push({ name, show: set });
+  return null;
+}
+
+// The phone turned like a steering wheel; without a sensor a slider that
+// springs back.
+function wheel(el, control) {
+  return slider(el, control, true, [-1, 1]);
+}
+
+// Two halves: -1 while the left is held, 1 while the right, else 0.
+function rocker(el, control) {
+  const name = control.name;
+  axes[name] = 0;
+  const held = { left: new Set(), right: new Set() };
+  const value = () => {
+    const l = held.left.size > 0, r = held.right.size > 0;
+    axes[name] = l === r ? 0 : l ? -1 : 1;
+  };
+  for (const side of ["left", "right"]) {
+    const half = document.createElement("div");
+    half.className = "half";
+    half.textContent = side === "left" ? "◀" : "▶";
+    half.addEventListener("pointerdown", (e) => {
+      if (!usable(name)) return;
+      half.setPointerCapture(e.pointerId);
+      held[side].add(e.pointerId);
+      half.classList.add("held");
+      value();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      half.addEventListener(type, (e) => {
+        held[side].delete(e.pointerId);
+        half.classList.toggle("held", held[side].size > 0);
+        value();
+      });
+    }
+    el.append(half);
+  }
+  return null;
+}
+
+function caption(el, control) {
+  if (!control.label) return;
+  const small = document.createElement("div");
+  small.className = "label";
+  small.textContent = control.label;
+  el.append(small);
+}
+
+function text(el, control) {
+  caption(el, control);
+  const span = document.createElement("span");
+  el.append(span);
+  return (setting) => {
+    if (setting.value && "text" in setting.value) span.textContent = setting.value.text;
+  };
+}
+
+function bar(el, control) {
+  const fill = document.createElement("div");
+  fill.className = "fill";
+  if (control.colour) fill.style.background = control.colour;
+  el.style.background = "";
+  el.append(fill);
+  caption(el, control);
+  return (setting) => {
+    if (setting.value && "number" in setting.value) {
+      fill.style.width = Math.max(0, Math.min(1, setting.value.number)) * 100 + "%";
+    }
+  };
+}
+
+function direction(el, control) {
+  caption(el, control);
+  const arrow = document.createElement("span");
+  arrow.className = "arrow";
+  arrow.textContent = "↑";
+  el.append(arrow);
+  return (setting) => {
+    if (setting.value && "number" in setting.value) arrow.style.transform = "rotate(" + setting.value.number + "deg)";
+  };
+}
+
+function item(it) {
+  const row = document.createElement("div");
+  row.className = "item";
+  if (it.image) row.append(frame(it.image, it.frame));
+  const span = document.createElement("span");
+  span.textContent = it.text;
+  if (it.colour) span.style.color = it.colour;
+  row.append(span);
+  return row;
+}
+
+function list(el, control) {
+  return (setting) => {
+    if (setting.value && setting.value.list) el.replaceChildren(...setting.value.list.map(item));
+  };
+}
+
+function image(el, control) {
+  return (setting) => {
+    if (setting.value && setting.value.image) {
+      const it = setting.value.image;
+      el.replaceChildren(frame(it.image, it.frame));
+    }
+  };
+}
+
+function apply(set) {
+  for (const name in set) {
+    settings[name] = set[name];
+    if (shown[name]) shown[name].set(settings[name]);
+  }
 }
 
 // ---- The wheel: the phone turned like a steering wheel ----
@@ -146,11 +384,15 @@ function axis(el, name, [low, high], wheel) {
 const TURN = 45;  // degrees for full left or right
 const DEAD = 3;   // degrees around the middle that count as straight
 let sensor = false;
+let wheels = [];
 
 function motion(e) {
   const g = e.accelerationIncludingGravity;
-  if (!g || g.x === null) return;
-  sensor = true;
+  if (!g || g.x === null || g.y === null) return;
+  if (!sensor) {
+    sensor = true;
+    tell({ motion: true });
+  }
   // iOS reports gravity the other way round.
   const sign = typeof DeviceMotionEvent.requestPermission === "function" ? -1 : 1;
   const gx = sign * g.x, gy = sign * g.y;
@@ -161,30 +403,36 @@ function motion(e) {
   let degrees = -Math.atan2(sx, sy) * 180 / Math.PI;
   if (Math.abs(degrees) < DEAD) degrees = 0;
   const value = Math.max(-1, Math.min(1, degrees / TURN));
-  for (const w of wheels) w.show(value);
+  for (const w of wheels) if (shown[w.name] && shown[w.name].kind === "wheel") w.show(value);
 }
 
 async function sensors() {
   try {
-    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+    if (typeof DeviceMotionEvent === "undefined") return;
+    if (typeof DeviceMotionEvent.requestPermission === "function") {
       if (await DeviceMotionEvent.requestPermission() !== "granted") return;
     }
     window.addEventListener("devicemotion", motion);
   } catch (e) {
-    // No sensor: wheels stay sliders.
+    // No sensor: the game's fallback.
   }
+}
+// Where no permission is asked, listen right away.
+if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
+  window.addEventListener("devicemotion", motion);
 }
 
 // ---- Holding the phone ----
 
 function orientation() {
-  const wanted = controller ? controller.orientation : null;
+  const wanted = layout ? layout.orientation : null;
   const landscape = innerWidth > innerHeight;
   const wrong = wanted && (wanted === "landscape") !== landscape;
   $("turn-phone").textContent = wrong ? "Turn your phone to " + wanted + "." : "";
   $("turn-phone").style.display = wrong ? "flex" : "none";
 }
-addEventListener("resize", orientation);
+// Turned: sliders lie along the longer side anew.
+addEventListener("resize", () => draw(layout && layout.name));
 
 let wakeLock = null;
 async function awake() {
@@ -212,11 +460,17 @@ addEventListener("pointerdown", () => {
 
 const RETRY = 2000;
 let refused = false;
+let control = null;
+
+function tell(message) {
+  if (control && control.readyState === "open" && welcomed) control.send(JSON.stringify(message));
+}
 
 async function connect() {
   welcomed = false;
   const pc = new RTCPeerConnection({ iceServers: [] });
   const ctl = pc.createDataChannel("ctl");
+  ctl.binaryType = "arraybuffer";
   const input = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
   let lost = false;
   const lose = (why) => {
@@ -251,17 +505,25 @@ async function connect() {
   }
   await pc.setRemoteDescription({ type: "answer", sdp: (await res.json()).sdp });
 
-  ctl.onopen = () => ctl.send(JSON.stringify({ hello: { version: VERSION, seat: seat() } }));
+  ctl.onopen = () => ctl.send(JSON.stringify({ hello: { version: VERSION, seat: seat(), motion: sensor } }));
   ctl.onmessage = (e) => {
+    if (e.data instanceof ArrayBuffer) return chunk(e.data);
     const message = JSON.parse(e.data);
     if (message.welcome) {
       say("player " + message.welcome.player);
+      control = ctl;
       // A new connection counts presses from 0 again.
       for (const name in buttons) buttons[name] = [0, buttons[name][1]];
       welcomed = true;
+      // The sensor may have woken since the hello.
+      tell({ motion: sensor });
       send(input);
-    } else if (message.controller) {
-      draw(message.controller);
+    } else if (message.game) {
+      game(message.game);
+    } else if ("layout" in message) {
+      draw(message.layout);
+    } else if (message.set) {
+      apply(message.set);
     } else if (message.refused) {
       refused = true;
       say(message.refused.reason);
@@ -270,13 +532,19 @@ async function connect() {
   };
 }
 
+// The state of the layout's controls, on every frame.
 function send(input) {
   let last = 0;
   const frame = (now) => {
     if (input.readyState !== "open" || !welcomed) return;
     if (now - last >= 16) {
       last = now;
-      input.send(JSON.stringify({ seq: seq++, buttons, axes }));
+      const b = {}, a = {};
+      for (const c of layout ? layout.controls : []) {
+        if (c.name in buttons) b[c.name] = buttons[c.name];
+        if (c.name in axes) a[c.name] = axes[c.name];
+      }
+      input.send(JSON.stringify({ seq: seq++, buttons: b, axes: a }));
     }
     requestAnimationFrame(frame);
   };

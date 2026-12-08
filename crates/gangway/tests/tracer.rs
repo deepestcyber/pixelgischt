@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -17,7 +18,9 @@ use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use gangway::phone::{ToPhone, VERSION};
 use harbour::{Harbour, Limits, Settings, Timing};
-use pixelgischt::controller::{Control, Controller, Kind, Orientation};
+use pixelgischt::controller::{
+    Change, Control, Controller, Kind, Layout, MOTION, Orientation, Setting, Value,
+};
 use pixelgischt::game::Input;
 use tiny_http::Server;
 use ureq::Agent;
@@ -48,21 +51,42 @@ fn a_press_reaches_the_captain() {
         displays: vec!["hall".to_string(), "foyer".to_string()],
         rate: 30,
     };
-    // The game running has one button.
+    // The game running has one button and a text, which it sets.
+    let control = |name: &str, kind, area| Control {
+        name: name.into(),
+        kind,
+        label: String::new(),
+        colour: String::new(),
+        area,
+        range: [-1.0, 1.0],
+        spring: false,
+    };
     let controller = Controller {
-        orientation: Orientation::Portrait,
-        controls: vec![Control {
-            name: "turn".into(),
-            kind: Kind::Button,
-            label: "Turn".into(),
-            colour: String::new(),
-            area: [0.0, 0.0, 100.0, 100.0],
-            range: [-1.0, 1.0],
+        layouts: vec![Layout {
+            name: "main".into(),
+            orientation: Orientation::Portrait,
+            fallback: None,
+            controls: vec![
+                control("turn", Kind::Button, [0.0, 0.0, 100.0, 80.0]),
+                control("note", Kind::Text, [0.0, 80.0, 100.0, 20.0]),
+            ],
         }],
     };
+    let ahoy = Setting {
+        value: Some(Value::Text("Ahoy".into())),
+        ..Setting::default()
+    };
     let notice = Arc::new(Notice::new());
-    notice.post(controller.clone());
-    thread::spawn(move || captain::gangway::listen(listener, terms, notice, to_game));
+    notice.post(controller.clone(), vec![]);
+    notice.change(&[Change::Set {
+        player: None,
+        control: "note".into(),
+        setting: ahoy.clone(),
+    }]);
+    {
+        let notice = Arc::clone(&notice);
+        thread::spawn(move || captain::gangway::listen(listener, terms, notice, to_game));
+    }
 
     // gangway, next to the captain.
     let stop = Arc::new(AtomicBool::new(false));
@@ -128,8 +152,19 @@ fn a_press_reaches_the_captain() {
         phone.hello(VERSION, "0123456789abcdef"),
         ToPhone::Welcome { player: 1 }
     );
-    // The controller of the game, from the captain.
-    assert_eq!(phone.next(), ToPhone::Controller(controller));
+    // The controller of the game, from the captain, and what it set.
+    assert_eq!(
+        phone.next(),
+        ToPhone::Game {
+            controller,
+            pictures: vec![]
+        }
+    );
+    assert_eq!(phone.next(), ToPhone::Layout(Some("main".into())));
+    assert_eq!(
+        phone.next(),
+        ToPhone::Set(BTreeMap::from([("note".to_string(), ahoy)]))
+    );
     assert_eq!(
         game.recv_timeout(Duration::from_secs(5)),
         Ok(Call::Aboard {
@@ -137,6 +172,27 @@ fn a_press_reaches_the_captain() {
             display: "foyer".into()
         })
     );
+    // Whether the phone has a motion sensor: it has none.
+    let motion = Call::Input(Input {
+        player: 1,
+        control: MOTION.into(),
+        value: 0.0,
+    });
+    assert_eq!(game.recv_timeout(Duration::from_secs(5)), Ok(motion));
+
+    // A change the game makes reaches the phone.
+    notice.change(&[Change::Set {
+        player: Some(1),
+        control: "note".into(),
+        setting: Setting {
+            shown: Some(false),
+            ..Setting::default()
+        },
+    }]);
+    let ToPhone::Set(set) = phone.next() else {
+        panic!("not a set");
+    };
+    assert_eq!(set["note"].shown, Some(false));
 
     // A press; the phone keeps sending its state, as the page does.
     let mut got = None;
