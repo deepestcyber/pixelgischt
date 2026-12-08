@@ -61,6 +61,10 @@ Open: whether the world model stays a model of its own that a game chooses, or w
 everything becomes a world with views (a sprite in the sprite model being a view that covers
 exactly its outline and clears behind itself). The Labyrinth waits until this is decided.
 
+Decided in [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a game may have a world of a
+map of tiles and lit sprites, seen by lanterns, with sprites drawn whole above it. The Labyrinth
+is being built as Irrpixel, for one player, in [plan 0006](../development/0006-irrpixel-active.md).
+
 ## Pixel Pirates
 
 A game for two players: sea battles between sailing ships.

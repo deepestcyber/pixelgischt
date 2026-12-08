@@ -1,5 +1,6 @@
-//! What the captain has ordered: its images, and its sprites with their
-//! trajectories, animations and expiry (`docs/protocol.md`).
+//! What the captain has ordered: its images, its map (ADR 26), and its
+//! sprites with their trajectories, animations and expiry
+//! (`docs/protocol.md`).
 //!
 //! Orders change only this state. [`Orders::step`] brings the battery in
 //! line with it for a point in time on the captain's clock: where each
@@ -9,8 +10,8 @@
 
 use std::collections::HashMap;
 
-use pixelgischt::protocol::{self, End, Order, SILENCE};
-use pixelgischt::{Image, Trajectory};
+use pixelgischt::protocol::{self, End, MAX_CELLS, NO_TILE, Order, SILENCE};
+use pixelgischt::{Color, Image, Trajectory};
 
 use crate::battery::Battery;
 use crate::captain::CaptainError;
@@ -62,11 +63,24 @@ struct Sprite {
     shown: Option<(u32, u32, i32, i32)>,
 }
 
-/// What the captain has sent so far: images by id and sprites by id.
+/// The map: a grid of tiles from the display's top left, each a frame of
+/// one image, the tile set (ADR 26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Map {
+    pub image: u32,
+    pub columns: u32,
+    pub rows: u32,
+    /// Row by row, each a frame of the tile set or [`NO_TILE`].
+    pub cells: Vec<u16>,
+}
+
+/// What the captain has sent so far: images by id, the map, and sprites
+/// by id.
 #[derive(Debug, Default)]
 pub struct Orders {
     /// The frames of each image.
     images: HashMap<u32, Vec<Image>>,
+    map: Option<Map>,
     sprites: HashMap<u32, Sprite>,
     /// Sprites gone by themselves, with when: orders for them are ignored
     /// for a while.
@@ -104,6 +118,17 @@ impl Orders {
                         frame: sprite.frame,
                     });
                 }
+                if let Some(map) = self.map.as_ref().filter(|m| m.image == id)
+                    && let Some(&tile) = map
+                        .cells
+                        .iter()
+                        .find(|&&t| t != NO_TILE && u32::from(t) >= count)
+                {
+                    return Err(CaptainError::UnknownFrame {
+                        image: id,
+                        frame: u32::from(tile),
+                    });
+                }
                 self.images.insert(id, frames);
                 // Sprites showing an image replaced draw it anew.
                 for sprite in self.sprites.values_mut().filter(|s| s.image == id) {
@@ -111,7 +136,8 @@ impl Orders {
                 }
             }
             Order::Forget { id } => {
-                if self.sprites.values().any(|s| s.image == id) {
+                let mapped = self.map.as_ref().is_some_and(|m| m.image == id);
+                if mapped || self.sprites.values().any(|s| s.image == id) {
                     return Err(CaptainError::ImageInUse(id));
                 }
                 self.images
@@ -198,8 +224,69 @@ impl Orders {
                     self.take_off(sprite, battery);
                 }
             }
+            Order::Map {
+                image,
+                columns,
+                rows,
+                cells,
+            } => {
+                let size = (columns as usize).checked_mul(rows as usize);
+                if size != Some(cells.len()) || cells.len() > MAX_CELLS {
+                    return Err(CaptainError::MapSize {
+                        columns,
+                        rows,
+                        cells: cells.len(),
+                    });
+                }
+                self.frame(image, 0)?;
+                for &tile in cells.iter().filter(|&&t| t != NO_TILE) {
+                    self.frame(image, u32::from(tile))?;
+                }
+                self.map = Some(Map {
+                    image,
+                    columns,
+                    rows,
+                    cells,
+                });
+            }
+            Order::Tile { column, row, tile } => {
+                let map = self.map.as_ref().ok_or(CaptainError::NoMap)?;
+                if column >= map.columns || row >= map.rows {
+                    return Err(CaptainError::OutsideMap { column, row });
+                }
+                if tile != NO_TILE {
+                    self.frame(map.image, u32::from(tile))?;
+                }
+                let map = self.map.as_mut().expect("there, just looked");
+                let index = row as usize * map.columns as usize + column as usize;
+                map.cells[index] = tile;
+            }
         }
         Ok(())
+    }
+
+    /// The map, if one is laid.
+    pub fn map(&self) -> Option<&Map> {
+        self.map.as_ref()
+    }
+
+    /// The map's colour at display pixel `x`, `y`: of the tile there, `None`
+    /// where there is no tile, the tile is transparent or no map is laid.
+    pub fn tile_at(&self, x: i64, y: i64) -> Option<Color> {
+        let map = self.map.as_ref()?;
+        let tiles = self.images.get(&map.image)?;
+        let (width, height) = (i64::from(tiles[0].width()), i64::from(tiles[0].height()));
+        if x < 0 || y < 0 {
+            return None;
+        }
+        let (column, row) = (x / width, y / height);
+        if column >= i64::from(map.columns) || row >= i64::from(map.rows) {
+            return None;
+        }
+        let tile = map.cells[(row * i64::from(map.columns) + column) as usize];
+        let frame = tiles.get(usize::from(tile))?;
+        // Within the tile: both below its size, which fits u32.
+        frame.get((x % width) as u32, (y % height) as u32)
     }
 
     /// Brings the battery in line with the orders at `now` on the captain's
@@ -277,6 +364,7 @@ impl Orders {
             self.take_off(id, battery);
         }
         self.images.clear();
+        self.map = None;
         self.gone.clear();
     }
 
@@ -595,6 +683,109 @@ mod tests {
         assert_eq!(bridge.orders.len(), 1);
         bridge.step(900_000);
         assert!(bridge.orders.is_empty());
+    }
+
+    /// A tile set of 2×2 tiles: frame 0 red, frame 1 blue with a
+    /// transparent top left.
+    fn tiles(id: u32) -> Order {
+        let red = Some(Color::from_u32(0xff0000));
+        let blue = Some(Color::from_u32(0x0000ff));
+        let a = Image::new(2, 2, vec![red; 4]).unwrap();
+        let b = Image::new(2, 2, vec![None, blue, blue, blue]).unwrap();
+        image(id, &[a, b])
+    }
+
+    fn map(columns: u32, rows: u32, cells: Vec<u16>) -> Order {
+        Order::Map {
+            image: 3,
+            columns,
+            rows,
+            cells,
+        }
+    }
+
+    #[test]
+    fn holds_the_map_and_its_colours() {
+        let mut bridge = Bridge::new();
+        bridge.run(tiles(3)).unwrap();
+        bridge.run(map(3, 2, vec![0, 1, NO_TILE, 1, 0, 0])).unwrap();
+        let at = |bridge: &Bridge, x, y| bridge.orders.tile_at(x, y).map(|c| c.to_u32());
+        assert_eq!(at(&bridge, 0, 0), Some(0xff0000));
+        assert_eq!(at(&bridge, 1, 1), Some(0xff0000));
+        // Tile 1 at column 1: transparent at its top left.
+        assert_eq!(at(&bridge, 2, 0), None);
+        assert_eq!(at(&bridge, 3, 0), Some(0x0000ff));
+        // No tile, outside the map, off the display.
+        assert_eq!(at(&bridge, 4, 1), None);
+        assert_eq!(at(&bridge, 6, 0), None);
+        assert_eq!(at(&bridge, 0, 4), None);
+        assert_eq!(at(&bridge, -1, 0), None);
+        bridge
+            .run(Order::Tile {
+                column: 2,
+                row: 0,
+                tile: 0,
+            })
+            .unwrap();
+        assert_eq!(at(&bridge, 4, 1), Some(0xff0000));
+        assert_eq!(bridge.orders.map().unwrap().cells, [0, 1, 0, 1, 0, 0]);
+        // A new map replaces it; Clear takes it away.
+        bridge.run(map(1, 1, vec![1])).unwrap();
+        assert_eq!(at(&bridge, 0, 0), None);
+        assert_eq!(at(&bridge, 1, 1), Some(0x0000ff));
+        bridge.orders.abandon(&mut bridge.battery);
+        assert_eq!(bridge.orders.map(), None);
+    }
+
+    #[test]
+    fn maps_that_do_not_fit_are_errors() {
+        let mut bridge = Bridge::new();
+        let tile = |column, row, tile| Order::Tile { column, row, tile };
+        assert!(matches!(
+            bridge.run(tile(0, 0, 0)),
+            Err(CaptainError::NoMap)
+        ));
+        assert!(matches!(
+            bridge.run(map(1, 1, vec![0])),
+            Err(CaptainError::UnknownImage(3))
+        ));
+        bridge.run(tiles(3)).unwrap();
+        assert!(matches!(
+            bridge.run(map(2, 2, vec![0; 3])),
+            Err(CaptainError::MapSize { cells: 3, .. })
+        ));
+        assert!(matches!(
+            bridge.run(map(u32::MAX, u32::MAX, vec![])),
+            Err(CaptainError::MapSize { .. })
+        ));
+        assert!(matches!(
+            bridge.run(map(1, 1, vec![2])),
+            Err(CaptainError::UnknownFrame { image: 3, frame: 2 })
+        ));
+        bridge.run(map(2, 1, vec![0, 1])).unwrap();
+        assert!(matches!(
+            bridge.run(tile(2, 0, 0)),
+            Err(CaptainError::OutsideMap { column: 2, row: 0 })
+        ));
+        assert!(matches!(
+            bridge.run(tile(0, 1, 0)),
+            Err(CaptainError::OutsideMap { .. })
+        ));
+        assert!(matches!(
+            bridge.run(tile(0, 0, 5)),
+            Err(CaptainError::UnknownFrame { frame: 5, .. })
+        ));
+        bridge.run(tile(0, 0, NO_TILE)).unwrap();
+        // The tile set stays while the map shows it, with all its frames.
+        assert!(matches!(
+            bridge.run(Order::Forget { id: 3 }),
+            Err(CaptainError::ImageInUse(3))
+        ));
+        assert!(matches!(
+            bridge.run(image(3, &[solid(2, 2)])),
+            Err(CaptainError::UnknownFrame { image: 3, frame: 1 })
+        ));
+        bridge.run(tiles(3)).unwrap();
     }
 
     #[test]

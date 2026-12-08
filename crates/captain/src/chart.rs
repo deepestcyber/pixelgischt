@@ -1,5 +1,6 @@
 //! The chart: what the game has ordered so far, kept so that a sailor that
-//! logs in later can be given the same state as the others.
+//! logs in later can be given the same state as the others: images, the
+//! map (ADR 26) and sprites.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +22,8 @@ struct Sprite {
 pub struct Chart {
     /// The `Image` orders, by id.
     images: BTreeMap<u32, Order>,
+    /// The `Map` order, with the `Tile` orders since taken in.
+    map: Option<Order>,
     sprites: BTreeMap<u32, Sprite>,
 }
 
@@ -96,8 +99,25 @@ impl Chart {
             Order::Remove { sprite } => {
                 self.sprites.remove(sprite);
             }
+            Order::Map { .. } => self.map = Some(order.clone()),
+            &Order::Tile { column, row, tile } => {
+                if let Some(Order::Map {
+                    columns,
+                    rows,
+                    cells,
+                    ..
+                }) = &mut self.map
+                    && column < *columns
+                    && row < *rows
+                    && let Some(cell) =
+                        cells.get_mut(row as usize * *columns as usize + column as usize)
+                {
+                    *cell = tile;
+                }
+            }
             Order::Clear => {
                 self.images.clear();
+                self.map = None;
                 self.sprites.clear();
             }
             Order::Welcome { .. }
@@ -131,16 +151,17 @@ impl Chart {
 
     /// Orders that bring a new sailor to the state ordered so far.
     pub fn replay(&self) -> Vec<Order> {
-        let mut orders = self.images();
+        let mut orders = self.shared();
         for &sprite in self.sprites.keys() {
             orders.extend(self.replay_sprite(sprite));
         }
         orders
     }
 
-    /// The `Image` orders of the images known now.
-    pub fn images(&self) -> Vec<Order> {
-        self.images.values().cloned().collect()
+    /// What every sailor holds: the `Image` orders of the images known
+    /// now, then the map, if one is laid.
+    pub fn shared(&self) -> Vec<Order> {
+        self.images.values().chain(&self.map).cloned().collect()
     }
 
     /// Orders that bring a sailor to sprite `sprite` as ordered so far;
@@ -199,6 +220,7 @@ impl Chart {
 mod tests {
     use super::*;
     use pixelgischt::Image;
+    use pixelgischt::protocol::NO_TILE;
 
     fn image(id: u32, frames: u32) -> Order {
         let frame = Image::new(1, 1, vec![None]).unwrap();
@@ -289,6 +311,41 @@ mod tests {
         assert_eq!(chart.replay().len(), 2);
         chart.apply(&Order::Clear);
         assert_eq!(chart.replay(), []);
+    }
+
+    #[test]
+    fn keeps_the_map_with_its_changes() {
+        let mut chart = Chart::default();
+        let map = |cells: Vec<u16>| Order::Map {
+            image: 1,
+            columns: 2,
+            rows: 2,
+            cells,
+        };
+        chart.apply(&image(1, 4));
+        chart.apply(&Order::Tile {
+            column: 0,
+            row: 0,
+            tile: 3,
+        });
+        assert_eq!(chart.shared(), [image(1, 4)]);
+        chart.apply(&map(vec![0, 1, 2, 3]));
+        chart.apply(&place(7));
+        for (column, row) in [(1, 1), (2, 0), (0, 2)] {
+            chart.apply(&Order::Tile {
+                column,
+                row,
+                tile: NO_TILE,
+            });
+        }
+        assert_eq!(chart.shared(), [image(1, 4), map(vec![0, 1, 2, NO_TILE])]);
+        assert_eq!(chart.replay()[..2], chart.shared());
+        assert!(matches!(chart.replay()[2], Order::Place { sprite: 7, .. }));
+        // Another map replaces it; Clear takes it away.
+        chart.apply(&map(vec![1; 4]));
+        assert_eq!(chart.shared()[1], map(vec![1; 4]));
+        chart.apply(&Order::Clear);
+        assert_eq!(chart.shared(), []);
     }
 
     #[test]

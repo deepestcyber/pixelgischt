@@ -69,7 +69,19 @@ of its own: `Remove`, `Loop`, `Hold`.
 | Variant | Fields | Meaning |
 | --- | --- | --- |
 | `Image` | `id: u32`, `width: u32`, `height: u32`, `frames: u32`, `pixels: Vec<u8>` | `frames` frames, each row by row, 4 bytes per pixel (RGBA); `pixels` holds `width × height × frames × 4` bytes. Alpha below 128 is transparent. A known id is replaced, and sprites showing it show the new one; it must have the frames they show. |
-| `Forget` | `id: u32` | The image is no longer needed. Sprites showing it must be removed first. |
+| `Forget` | `id: u32` | The image is no longer needed. Sprites showing it must be removed first, and a map must not use it. |
+
+### Map
+
+A game may lay a map ([ADR 26](adr/0026-a-map-of-tiles-lit-by-lanterns.md)):
+a grid of tiles from the display's top left, below every sprite. Every
+sailor holds it, whatever the weights of the sprites; a sailor that logs in
+gets it after the images.
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Map` | `image: u32`, `columns: u32`, `rows: u32`, `cells: Vec<u16>` | Lays the map: `columns × rows` cells, each the size of a frame of image `image`, the tile set. `cells` row by row, each a frame of the tile set or 65535 for no tile. At most 2²⁰ cells. Replaces a map laid before; `Clear` takes it away. A cell count that does not fit, an unknown image or frame is an error, as is replacing the tile set with one that lacks a frame the map uses. |
+| `Tile` | `column: u32`, `row: u32`, `tile: u16` | Sets one cell to a frame of the tile set, or 65535 for no tile. Before a map, or outside it, an error. |
 
 ### Sprites
 
@@ -81,7 +93,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
 | `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
 | `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
-| `Clear` | | Every sprite goes and every image is forgotten, as when a game ends. Comes last in the enum, after `Tick`. |
+| `Clear` | | Every sprite goes, every image is forgotten and the map taken away, as when a game ends. Comes after `Tick` in the enum. |
 
 A position may lie partly or wholly off the display. Velocities and frame
 rates that are not finite numbers are errors. Wakes are drawn in black.

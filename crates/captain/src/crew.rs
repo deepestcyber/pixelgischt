@@ -7,6 +7,7 @@
 //! sprites they draw. When a sailor logs in or goes, sprites drawn by fewer
 //! sailors than their weight asks for are handed to more; nothing else
 //! moves. A sailor gets a batch only when there is something for it.
+//! Every sailor holds the map (ADR 26).
 //!
 //! The crew also keeps what the sailors say they sent (ADR 21): per sailor
 //! for this stay, and per name over all stays.
@@ -179,7 +180,7 @@ impl Crew {
         inner.count(name, 0, 0, since);
         inner.prune(now);
         let mut out = inner.rebalance();
-        let mut state = inner.chart.images();
+        let mut state = inner.chart.shared();
         state.extend(out.remove(&id).unwrap_or_default());
         state.push(Order::Tick { n: inner.n, t: now });
         inner.send(out, now);
@@ -221,6 +222,8 @@ impl Crew {
                     inner.pixels.remove(id);
                     inner.sailors.keys().copied().collect()
                 }
+                // Every sailor holds the map.
+                Order::Map { .. } | Order::Tile { .. } => inner.sailors.keys().copied().collect(),
                 Order::Clear => {
                     inner.holders.clear();
                     inner.weights.clear();
@@ -521,6 +524,48 @@ mod tests {
             .flat_map(|b| b.to_vec())
             .filter(|o| !matches!(o, Order::Tick { .. }))
             .collect()
+    }
+
+    #[test]
+    fn every_sailor_holds_the_map_and_late_ones_get_it() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        let early: Vec<Joined> = (0..3).map(|seed| crew.join(seed, "deck")).collect();
+        let map = Order::Map {
+            image: 1,
+            columns: 2,
+            rows: 1,
+            cells: vec![0, 0],
+        };
+        let tile = Order::Tile {
+            column: 1,
+            row: 0,
+            tile: 1,
+        };
+        crew.order(1, vec![image(1, 2), map, tile.clone()], &[]);
+        for sailor in &early {
+            assert_eq!(
+                take(&sailor.batches)[1..],
+                [
+                    Order::Map {
+                        image: 1,
+                        columns: 2,
+                        rows: 1,
+                        cells: vec![0, 0],
+                    },
+                    tile.clone()
+                ]
+            );
+        }
+        let late = crew.join(9, "deck");
+        assert_eq!(
+            late.state[1],
+            Order::Map {
+                image: 1,
+                columns: 2,
+                rows: 1,
+                cells: vec![0, 1],
+            }
+        );
     }
 
     #[test]

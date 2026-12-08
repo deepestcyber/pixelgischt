@@ -45,6 +45,16 @@ pub enum CaptainError {
     ImageInUse(u32),
     #[error("the captain referred to sprite {0}, which is not there")]
     UnknownSprite(u32),
+    #[error("a map of {columns}x{rows} cells came with {cells} cells")]
+    MapSize {
+        columns: u32,
+        rows: u32,
+        cells: usize,
+    },
+    #[error("the captain set a tile before laying a map")]
+    NoMap,
+    #[error("cell {column},{row} is outside the map")]
+    OutsideMap { column: u32, row: u32 },
     #[error("no Pong from the captain for {0:?}")]
     Silent(Duration),
     #[error("the captain gave sprite {0} a velocity or frame rate that is no number, or negative")]

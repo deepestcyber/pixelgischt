@@ -50,6 +50,13 @@ pub fn check_sailor_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// A map cell without a tile.
+pub const NO_TILE: u16 = u16::MAX;
+
+/// The most cells a map has (ADR 26): a display of 1920×1080 at 2 pixels
+/// a tile, and some.
+pub const MAX_CELLS: usize = 1 << 20;
+
 /// From sailor to captain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Report {
@@ -141,6 +148,22 @@ pub enum Order {
         display: String,
         width: u32,
         height: u32,
+    },
+    /// Lays the map (ADR 26): `columns` × `rows` cells from the display's
+    /// top left, each the size of a frame of image `image`, the tile set.
+    /// `cells` row by row, each a frame of it or [`NO_TILE`]. Replaces a
+    /// map laid before.
+    Map {
+        image: u32,
+        columns: u32,
+        rows: u32,
+        cells: Vec<u16>,
+    },
+    /// Sets one cell of the map to a frame of its tile set, or [`NO_TILE`].
+    Tile {
+        column: u32,
+        row: u32,
+        tile: u16,
     },
 }
 
@@ -357,6 +380,17 @@ mod tests {
             Order::Expire { sprite: 1, t: 4 },
             Order::Remove { sprite: 1 },
             Order::Tick { n: 9, t: 5 },
+            Order::Map {
+                image: 7,
+                columns: 3,
+                rows: 2,
+                cells: vec![0, 1, NO_TILE, 1, 0, 0],
+            },
+            Order::Tile {
+                column: 2,
+                row: 1,
+                tile: NO_TILE,
+            },
         ]
     }
 
