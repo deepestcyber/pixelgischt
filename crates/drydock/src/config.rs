@@ -60,7 +60,7 @@ pub struct Config {
     #[arg(long, value_name = "SECONDS", value_parser = parse_interval)]
     pub stats_interval: Option<Duration>,
 
-    /// Seed for the fog, to repeat the same sequence of noise [default:
+    /// Seed for the fog, to repeat the same sequence of pixels [default:
     /// random, printed at start].
     #[arg(long)]
     pub seed: Option<u64>,

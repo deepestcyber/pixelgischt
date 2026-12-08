@@ -1,8 +1,13 @@
-//! Simulated contention: noise writers that draw random pixels on the canvas,
-//! as the other clients of a real Pixelflut display would.
+//! Simulated contention: fog writers that overwrite random pixels on the
+//! canvas, as the other clients of a real Pixelflut display would.
 //!
 //! Each fog area has a density: how often, on average, every pixel in it is
 //! overwritten per second. Areas may overlap; their densities add up.
+//!
+//! A pixel takes the colour of a calm two-dimensional gradient over the
+//! whole canvas, red across and green down, through which slow waves roll:
+//! what the fog leaves looks like a picture, not like noise, and does not
+//! tire the eyes.
 
 use std::fmt;
 use std::str::FromStr;
@@ -154,10 +159,28 @@ impl FogArea {
     }
 }
 
-/// Draws random pixels in random colours into one area.
+/// How bright the gradient is at most: the game's sprites stay the
+/// brightest on the canvas.
+const BRIGHTNESS: f64 = 0.6;
+
+/// The fog's colour at `x`, `y` on a canvas of `width` x `height`, `t`
+/// seconds after it started: red grows across, green down, blue against
+/// both; two waves, a few seconds long, roll across them.
+pub fn shade(x: u32, y: u32, width: u32, height: u32, t: f64) -> Color {
+    use std::f64::consts::TAU;
+    let u = f64::from(x) / f64::from(width.max(1));
+    let v = f64::from(y) / f64::from(height.max(1));
+    let wave = 0.10 * (TAU * (1.5 * u + 1.0 * v) - 0.7 * t).sin()
+        + 0.06 * (TAU * (2.0 * v - 0.8 * u) + 0.45 * t).sin();
+    let channel = |c: f64| ((c + wave).clamp(0.0, 1.0) * BRIGHTNESS * 255.0).round() as u8;
+    Color::from_rgb(channel(u), channel(v), channel(1.0 - (u + v) / 2.0))
+}
+
+/// Draws random pixels into one area, in the colour of the gradient there.
 ///
-/// The sequence of pixels and colours is fixed by the seed. When they land
-/// is not: that depends on timing, as do the clients drawing in between.
+/// The sequence of pixels is fixed by the seed. When they land is not, and
+/// with it their colour: that depends on timing, as do the clients drawing
+/// in between.
 pub struct FogWriter {
     area: FogArea,
     rng: Xoshiro256PlusPlus,
@@ -171,14 +194,14 @@ impl FogWriter {
         }
     }
 
-    /// Draws `count` pixels.
-    pub fn draw(&mut self, canvas: &Canvas, count: u64) {
+    /// Draws `count` pixels, `t` seconds after the fog started.
+    pub fn draw(&mut self, canvas: &Canvas, count: u64, t: f64) {
         let area = self.area;
+        let (width, height) = (canvas.width(), canvas.height());
         for _ in 0..count {
             let x = area.x + self.rng.random_range(0..area.width);
             let y = area.y + self.rng.random_range(0..area.height);
-            let color = Color::from_u32(self.rng.random::<u32>());
-            canvas.set(x, y, color);
+            canvas.set(x, y, shade(x, y, width, height, t));
         }
     }
 
@@ -186,14 +209,15 @@ impl FogWriter {
     /// pixels in `drawn`.
     pub fn run(mut self, canvas: &Canvas, drawn: &AtomicU64) {
         let mut pacer = Pacer::new(self.area.rate());
-        let mut last = Instant::now();
+        let start = Instant::now();
+        let mut last = start;
         let mut total = 0;
         loop {
             thread::sleep(TICK);
             let now = Instant::now();
             let due = pacer.due(now - last);
             last = now;
-            self.draw(canvas, due);
+            self.draw(canvas, due, (now - start).as_secs_f64());
             total += due;
             drawn.store(total, Ordering::Relaxed);
         }
@@ -328,7 +352,7 @@ mod tests {
     fn draws_only_inside_its_area() {
         let canvas = Canvas::new(10, 10).unwrap();
         let area = spec("2,3,4,5,1").unwrap().resolve(10, 10).unwrap();
-        FogWriter::new(area, 7).draw(&canvas, 10_000);
+        FogWriter::new(area, 7).draw(&canvas, 10_000, 0.0);
         for y in 0..10 {
             for x in 0..10 {
                 let inside = (2..6).contains(&x) && (3..8).contains(&y);
@@ -344,8 +368,8 @@ mod tests {
         let area = spec("1").unwrap().resolve(32, 32).unwrap();
         let a = Canvas::new(32, 32).unwrap();
         let b = Canvas::new(32, 32).unwrap();
-        FogWriter::new(area, 42).draw(&a, 500);
-        FogWriter::new(area, 42).draw(&b, 500);
+        FogWriter::new(area, 42).draw(&a, 500, 0.0);
+        FogWriter::new(area, 42).draw(&b, 500, 0.0);
         assert_eq!(pixels(&a), pixels(&b));
     }
 
@@ -354,9 +378,61 @@ mod tests {
         let area = spec("1").unwrap().resolve(32, 32).unwrap();
         let a = Canvas::new(32, 32).unwrap();
         let b = Canvas::new(32, 32).unwrap();
-        FogWriter::new(area, 1).draw(&a, 500);
-        FogWriter::new(area, 2).draw(&b, 500);
+        FogWriter::new(area, 1).draw(&a, 500, 0.0);
+        FogWriter::new(area, 2).draw(&b, 500, 0.0);
         assert_ne!(pixels(&a), pixels(&b));
+    }
+
+    #[test]
+    fn pixels_take_the_gradient_there() {
+        let canvas = Canvas::new(32, 32).unwrap();
+        let area = spec("1").unwrap().resolve(32, 32).unwrap();
+        FogWriter::new(area, 3).draw(&canvas, 5_000, 2.5);
+        for y in 0..32 {
+            for x in 0..32 {
+                let color = canvas.get(x, y).unwrap();
+                assert!(
+                    color == Color::BLACK || color == shade(x, y, 32, 32, 2.5),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gradient_is_calm_dim_and_rolls_slowly() {
+        let (w, h) = (400, 300);
+        // Red across, green down.
+        let (r0, g0, _) = shade(20, 20, w, h, 0.0).to_rgb();
+        let (r1, _, _) = shade(380, 20, w, h, 0.0).to_rgb();
+        let (_, g1, _) = shade(20, 280, w, h, 0.0).to_rgb();
+        assert!(r1 > r0 + 60 && g1 > g0 + 60, "{r0} {r1} {g0} {g1}");
+        // Neighbours differ little: a gradient, not noise.
+        for (x, y) in [(0, 0), (100, 50), (250, 299), (399, 150)] {
+            let a = shade(x, y, w, h, 1.0).to_rgb();
+            let b = shade((x + 1).min(w - 1), (y + 1).min(h - 1), w, h, 1.0).to_rgb();
+            for (p, q) in [(a.0, b.0), (a.1, b.1), (a.2, b.2)] {
+                assert!(p.abs_diff(q) <= 3, "{a:?} {b:?}");
+            }
+        }
+        // Never brighter than BRIGHTNESS, and nowhere black: where red and
+        // green are low, blue is high.
+        let most = (BRIGHTNESS * 255.0).round() as u8;
+        for t in [0.0, 1.0, 7.3] {
+            for (x, y) in [(0, 0), (399, 299), (200, 150), (0, 299)] {
+                let (r, g, b) = shade(x, y, w, h, t).to_rgb();
+                assert!(r <= most && g <= most && b <= most);
+                assert!(r.max(g).max(b) >= 40, "{r} {g} {b}");
+            }
+        }
+        // It changes over time, slowly: a tenth of a second moves a pixel
+        // by a few steps at most, a few seconds by more.
+        let (x, y) = (200, 150);
+        let a = shade(x, y, w, h, 3.0).to_rgb();
+        let b = shade(x, y, w, h, 3.1).to_rgb();
+        let c = shade(x, y, w, h, 6.0).to_rgb();
+        assert!(a.0.abs_diff(b.0) <= 5, "{a:?} {b:?}");
+        assert_ne!(a, c);
     }
 
     #[test]

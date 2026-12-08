@@ -161,7 +161,8 @@ fn fog_draws_only_in_its_area() {
             right.iter().all(|&i| pixels[i] == 0),
             "fog outside its area"
         );
-        // Random colours: a fogged pixel is black only by a 1 in 2^24 chance.
+        // The gradient is nowhere black: where red and green are low, blue
+        // is high.
         if left.iter().all(|&i| pixels[i] != 0) {
             break;
         }

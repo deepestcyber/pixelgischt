@@ -183,6 +183,11 @@ Built: module `fog`, with the external crate `rand`.
 - Random colours saturate quickly: an area at density 3 and one at density 20
   look the same in a screenshot. Density shows in how fast a drawn sprite is
   eroded, not in how the fog looks.
+- Later (2026-12-08): random colours tired the eyes in long sessions. A
+  fogged pixel now takes the colour of a dim two-dimensional gradient over
+  the whole canvas (red across, green down, blue against both) through
+  which two slow waves roll (`fog::shade`). Which pixels are hit stays
+  random, and so does the erosion of sprites.
 
 ## 6. Statistics
 

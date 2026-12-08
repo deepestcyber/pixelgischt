@@ -1,4 +1,4 @@
-//! The in-memory canvas that Pixelflut clients and noise writers draw on.
+//! The in-memory canvas that Pixelflut clients and fog writers draw on.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -45,7 +45,7 @@ pub enum SizeError {
 /// A fixed-size canvas, starting black.
 ///
 /// Every method takes `&self`: many threads (one per client connection, plus
-/// the noise writers) draw on one canvas at the same time without locking.
+/// the fog writers) draw on one canvas at the same time without locking.
 /// Each pixel is updated atomically on its own; there is no ordering between
 /// pixels, as on a real Pixelflut display.
 pub struct Canvas {
