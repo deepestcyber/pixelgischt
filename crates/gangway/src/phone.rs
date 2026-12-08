@@ -17,10 +17,11 @@ use pixelgischt::controller::{
 };
 use pixelgischt::game::Input;
 use pixelgischt::gangway::Hail;
+use pixelgischt::quarters::{self, Request, Status};
 use serde::{Deserialize, Serialize};
 use str0m::channel::ChannelId;
 
-use crate::board::{Board, Seats, View};
+use crate::board::{Board, Tickets, View};
 use crate::link::{Happening, Link, LinkError};
 
 /// The version of the messages between page and gangway. The page sends its
@@ -47,17 +48,23 @@ pub const MAX_WAITING: usize = 2 << 20;
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FromPhone {
-    /// The page's version, the seat token it keeps, so that it is the same
-    /// player when it comes back, and whether the phone has a motion sensor
-    /// the player allowed.
+    /// The page's version, the ticket token it keeps, so that it is the same
+    /// player when it comes back, whether the phone has a motion sensor
+    /// the player allowed, and the name the player gave.
     Hello {
         version: u32,
-        seat: String,
+        ticket: String,
         #[serde(default)]
         motion: bool,
+        #[serde(default)]
+        name: String,
     },
     /// Whether the phone has a motion sensor now, when that changed.
     Motion(bool),
+    /// The player gave another name.
+    Name(String),
+    /// The player asks to open, join, start or leave a game.
+    Request(Request),
 }
 
 /// From gangway to phone, on `ctl`.
@@ -81,6 +88,8 @@ pub enum ToPhone {
     /// What is set on controls, by name, each in full; a cooldown with the
     /// seconds left of it.
     Set(BTreeMap<String, Setting>),
+    /// The state of play: after `welcome` and whenever it changes.
+    Status(Status),
 }
 
 /// An image the phone gets, in binary messages of up to [`CHUNK`] bytes:
@@ -292,6 +301,8 @@ impl Outbox {
 /// What the phone was shown.
 #[derive(Debug, Default)]
 struct Shown {
+    /// The state of play.
+    status: Option<std::sync::Arc<Status>>,
     /// The game and the board's version.
     seen: Option<(u64, u64)>,
     layout: Option<String>,
@@ -342,6 +353,10 @@ fn update(
             return false;
         }
     }
+    if shown.status.as_ref() != Some(&game.status) {
+        outbox.text(&ToPhone::Status((*game.status).clone()));
+        shown.status = Some(game.status);
+    }
     let view = board.view(player, motion);
     let layout = view.layout.as_ref().map(|l| l.name.clone());
     if layout != shown.layout || shown.seen.is_none() {
@@ -383,6 +398,19 @@ fn whole(settings: &BTreeMap<String, Setting>) -> BTreeMap<String, Setting> {
         .collect()
 }
 
+/// Tells the captain that `player` is aboard at `display`, called `name`;
+/// false when the captain is gone.
+fn aboard(hails: &Sender<Hail>, player: u32, display: &str, name: String) -> bool {
+    let display = display.to_string();
+    hails
+        .send(Hail::Aboard {
+            player,
+            display,
+            name,
+        })
+        .is_ok()
+}
+
 /// Tells the game whether `player`'s phone has a motion sensor; false when
 /// the captain is gone.
 fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
@@ -395,14 +423,14 @@ fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
 }
 
 /// Serves a phone opened at `display` until it goes, the captain is gone
-/// (`hails` closed) or `stop` is set. Its hello names its seat, which
+/// (`hails` closed) or `stop` is set. Its hello names its ticket, which
 /// makes it a player and brings it aboard; then, once per tick of the game
 /// on `board`, it is brought up to date and its controls become input.
 pub fn serve(
     mut link: Link,
     display: &str,
     board: &Board,
-    seats: &Seats,
+    tickets: &Tickets,
     hails: &Sender<Hail>,
     stop: &AtomicBool,
 ) -> Result<(), PhoneError> {
@@ -430,16 +458,17 @@ pub fn serve(
                 } if Some(id) == ctl => match serde_json::from_slice(&data) {
                     Ok(FromPhone::Hello {
                         version,
-                        seat,
+                        ticket,
                         motion: sensor,
+                        name: given,
                     }) => {
-                        let player = seats.take(&seat);
+                        let player = tickets.take(&ticket);
                         let reply = match (version == VERSION, player) {
                             (false, _) => ToPhone::Refused {
                                 reason: "this page is out of date: reload it".into(),
                             },
                             (true, None) => ToPhone::Refused {
-                                reason: "the page's seat is not one".into(),
+                                reason: "the page's ticket is not one".into(),
                             },
                             (true, Some(player)) => ToPhone::Welcome { player },
                         };
@@ -450,18 +479,30 @@ pub fn serve(
                         motion = sensor;
                         // Aboard once; a second hello changes nothing.
                         if controls.is_none() {
-                            println!("gangway: player {player} is aboard at display {display}");
+                            let name = quarters::name(&given, player);
+                            println!(
+                                "gangway: player {player} ({name}) is aboard at display {display}"
+                            );
                             controls = Some(Controls::new(player));
-                            let aboard = Hail::Aboard {
-                                player,
-                                display: display.to_string(),
-                            };
-                            if hails.send(aboard).is_err() {
+                            if !aboard(hails, player, display, name) {
                                 return Ok(());
                             }
                         }
                         // Everything anew after the welcome.
                         shown = Shown::default();
+                    }
+                    Ok(FromPhone::Name(given)) if controls.is_some() => {
+                        let player = controls.as_ref().expect("checked").player;
+                        let name = quarters::name(&given, player);
+                        if !aboard(hails, player, display, name) {
+                            return Ok(());
+                        }
+                    }
+                    Ok(FromPhone::Request(request)) if controls.is_some() => {
+                        let player = controls.as_ref().expect("checked").player;
+                        if hails.send(Hail::Request { player, request }).is_err() {
+                            return Ok(());
+                        }
                     }
                     Ok(FromPhone::Motion(sensor)) if controls.is_some() && sensor != motion => {
                         motion = sensor;
@@ -706,23 +747,41 @@ mod tests {
     #[test]
     fn messages_as_the_page_writes_them() {
         assert_eq!(
-            serde_json::from_str::<FromPhone>(r#"{"hello":{"version":1,"seat":"abc"}}"#).unwrap(),
+            serde_json::from_str::<FromPhone>(r#"{"hello":{"version":1,"ticket":"abc"}}"#).unwrap(),
             FromPhone::Hello {
                 version: 1,
-                seat: "abc".into(),
+                ticket: "abc".into(),
                 motion: false,
+                name: String::new(),
             }
         );
         assert_eq!(
             serde_json::from_str::<FromPhone>(
-                r#"{"hello":{"version":1,"seat":"abc","motion":true}}"#
+                r#"{"hello":{"version":1,"ticket":"abc","motion":true,"name":"Anna"}}"#
             )
             .unwrap(),
             FromPhone::Hello {
                 version: 1,
-                seat: "abc".into(),
+                ticket: "abc".into(),
                 motion: true,
+                name: "Anna".into(),
             }
+        );
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"name":"Bo"}"#).unwrap(),
+            FromPhone::Name("Bo".into())
+        );
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"request":{"open":"tracer"}}"#).unwrap(),
+            FromPhone::Request(Request::Open("tracer".into()))
+        );
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"request":"leave"}"#).unwrap(),
+            FromPhone::Request(Request::Leave)
+        );
+        assert_eq!(
+            serde_json::to_string(&ToPhone::Status(Status::default())).unwrap(),
+            r#"{"status":{"display":"","games":[],"phase":"free"}}"#
         );
         assert_eq!(
             serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),

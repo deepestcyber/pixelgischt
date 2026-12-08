@@ -2,9 +2,12 @@
 //! playing and testing without phones; phones come through gangway
 //! ([`crate::gangway`]).
 //!
-//! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`, or `display
-//! NAME`, which moves the crew to another display; the port answers `ok` or
-//! `error: ...` for each. `nc 127.0.0.1 1341` is enough to play.
+//! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; `display NAME`,
+//! which moves the crew to another display; or what a player asks for:
+//! `open PLAYER GAME`, `join PLAYER`, `start PLAYER`, `leave PLAYER`. A
+//! player here is called `Player N`. The port answers `ok` or `error: ...`
+//! for each line it reads; whether a request is granted, the captain's log
+//! and the state of play tell. `nc 127.0.0.1 1341` is enough to play.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,6 +15,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 
 use pixelgischt::game::Input;
+use pixelgischt::quarters::Request;
 
 use crate::bridge::Call;
 
@@ -21,6 +25,29 @@ const MAX_LINE: usize = 256;
 /// Reads one line of input.
 pub fn parse(line: &str) -> Result<Call, String> {
     let mut words = line.split_whitespace();
+    let player = |word: Option<&str>| -> Result<u32, String> {
+        let word = word.ok_or("expected a player")?;
+        word.parse()
+            .map_err(|_| format!("player {word:?} is not a number"))
+    };
+    let first = line.split_whitespace().next();
+    if let Some(verb @ ("open" | "join" | "start" | "leave")) = first {
+        words.next();
+        let number = player(words.next())?;
+        let request = match verb {
+            "open" => Request::Open(words.next().ok_or("expected open PLAYER GAME")?.to_string()),
+            "join" => Request::Join,
+            "start" => Request::Start,
+            _ => Request::Leave,
+        };
+        if words.next().is_some() {
+            return Err(format!("too much after {verb}"));
+        }
+        return Ok(Call::Request {
+            player: number,
+            request,
+        });
+    }
     if line.trim_start().starts_with("display") {
         return match (words.next(), words.next(), words.next()) {
             (Some("display"), Some(name), None) => Ok(Call::Shift(name.into())),
@@ -132,6 +159,20 @@ mod tests {
         assert!(parse("1 turn up").is_err());
         assert!(parse("1 turn NaN").is_err());
         assert!(parse("1 turn inf").is_err());
+        let request = |player, request| Ok(Call::Request { player, request });
+        assert_eq!(
+            parse("open 2 race\n"),
+            request(2, Request::Open("race".into()))
+        );
+        assert_eq!(parse("join 3"), request(3, Request::Join));
+        assert_eq!(parse(" start 3 "), request(3, Request::Start));
+        assert_eq!(parse("leave 4"), request(4, Request::Leave));
+        assert!(parse("open 2").is_err());
+        assert!(parse("open race").is_err());
+        assert!(parse("join").is_err());
+        assert!(parse("join x").is_err());
+        assert!(parse("join 1 2").is_err());
+        assert!(parse("open 1 race now").is_err());
     }
 
     #[test]

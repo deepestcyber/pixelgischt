@@ -162,7 +162,7 @@ fn traffic_in_a_battle() {
                 })
                 .unzip();
             let (mut game, _, orders) =
-                Game::load(&dir, SIZE, crew.now(), Budget::default()).unwrap();
+                Game::load(&dir, SIZE, crew.now(), &[], Budget::default()).unwrap();
             let weights = game.weights();
             let mut sent = orders.len();
             crew.order(1, orders, &weights);
@@ -191,7 +191,7 @@ fn traffic_in_a_battle() {
                         )
                     })
                     .collect();
-                let orders = game.tick(crew.now(), &input).unwrap();
+                let orders = game.tick(crew.now(), &[], &input).unwrap();
                 let weights = game.weights();
                 sent += orders.len();
                 if !orders.is_empty() {

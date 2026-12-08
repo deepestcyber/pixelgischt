@@ -22,6 +22,9 @@ pub const MAX_IMAGE_FILE: u64 = 4 << 20;
 /// Most images a game may name.
 pub const MAX_IMAGES: usize = 256;
 
+/// Most players a game may seat.
+pub const MAX_PLAYERS: u32 = 64;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
     #[error("reading {path}: {source}")]
@@ -52,6 +55,8 @@ pub enum ManifestError {
         max = controller::MAX_PICTURES
     )]
     Pictures(usize),
+    #[error("{FILE}: players {0:?}: from 1 to at most {MAX_PLAYERS}, the fewest first")]
+    Players([u32; 2]),
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -67,6 +72,12 @@ pub struct Manifest {
     pub name: String,
     /// The script to run, relative to the game's directory.
     pub entry: String,
+    /// The fewest and the most players it seats.
+    #[serde(default = "players")]
+    pub players: [u32; 2],
+    /// Whether players may join while it runs.
+    #[serde(default)]
+    pub late: bool,
     /// The images, by the name the script uses.
     #[serde(default)]
     pub images: BTreeMap<String, ImageFile>,
@@ -160,6 +171,10 @@ fn one() -> u32 {
     1
 }
 
+fn players() -> [u32; 2] {
+    [1, 8]
+}
+
 impl Manifest {
     /// Reads the manifest in `dir`.
     pub fn read(dir: &Path) -> Result<Manifest, ManifestError> {
@@ -167,6 +182,10 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(&text)?;
         if manifest.name.trim().is_empty() {
             return Err(ManifestError::NoName);
+        }
+        let [fewest, most] = manifest.players;
+        if fewest == 0 || fewest > most || most > MAX_PLAYERS {
+            return Err(ManifestError::Players(manifest.players));
         }
         if manifest.images.len() > MAX_IMAGES {
             return Err(ManifestError::TooManyImages(manifest.images.len()));
@@ -331,6 +350,16 @@ pub(crate) mod tests {
         assert_eq!(manifest.entry, "main.luau");
         assert_eq!(manifest.images["ship"].frames, 4);
         assert_eq!(manifest.images["ball"].frames, 1);
+        // Unsaid: one to eight players, none joining late.
+        assert_eq!(manifest.players, [1, 8]);
+        assert!(!manifest.late);
+        let dir = game_dir(&[(
+            FILE,
+            b"name = \"Duel\"\nentry = \"m\"\nplayers = [2, 2]\nlate = true\n",
+        )]);
+        let manifest = Manifest::read(&dir).unwrap();
+        assert_eq!(manifest.players, [2, 2]);
+        assert!(manifest.late);
     }
 
     #[test]
@@ -484,6 +513,19 @@ pub(crate) mod tests {
         assert!(matches!(
             read("name = \"x\"\nentry = \"m\"\n[images.a]\nfile = \"../a.png\""),
             Err(ManifestError::Path(_))
+        ));
+        for players in ["[0, 2]", "[3, 2]", "[1, 65]"] {
+            assert!(
+                matches!(
+                    read(&format!("name = \"x\"\nentry = \"m\"\nplayers = {players}")),
+                    Err(ManifestError::Players(_))
+                ),
+                "{players}"
+            );
+        }
+        assert!(matches!(
+            read("name = \"x\"\nentry = \"m\"\nplayers = [1]"),
+            Err(ManifestError::Parse(_))
         ));
         let big = format!(
             "name = \"x\"\nentry = \"m\"\n#{}",

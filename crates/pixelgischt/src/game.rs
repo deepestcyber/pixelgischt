@@ -8,17 +8,50 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{Change, Controller, Picture};
+use crate::controller::{Change, Controller, Item, Picture};
 use crate::protocol::Order;
 
 /// From captain to helm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
-    /// The first message: the display's size, and the captain's time `t`
-    /// at which the game starts.
-    Start { width: u32, height: u32, t: u64 },
-    /// Tick `n` at time `t`, with the input since the last.
-    Tick { n: u64, t: u64, input: Vec<Input> },
+    /// The first message: the display's size, the captain's time `t` at
+    /// which the game starts, and the players seated in it.
+    Start {
+        width: u32,
+        height: u32,
+        t: u64,
+        players: Vec<Player>,
+    },
+    /// Tick `n` at time `t`, with the players who joined or left and the
+    /// input since the last.
+    Tick {
+        n: u64,
+        t: u64,
+        events: Vec<Event>,
+        input: Vec<Input>,
+    },
+}
+
+/// A player seated in the game: their number and the name they gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Player {
+    pub number: u32,
+    pub name: String,
+}
+
+/// A player came or went while the game runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    Join(Player),
+    Leave(u32),
+}
+
+/// How a game ended, as the game tells it: a text and a list of items,
+/// such as the players in their order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    pub text: String,
+    pub items: Vec<Item>,
 }
 
 /// The weights of sprites placed in an answer, where not 1: the share of
@@ -39,13 +72,14 @@ pub enum Answer {
         pictures: Vec<Picture>,
         changes: Vec<Change>,
     },
-    /// Answer to `Tick` `n`: the orders the game gave, perhaps none, and
-    /// what it changed on the controllers.
+    /// Answer to `Tick` `n`: the orders the game gave, perhaps none, what
+    /// it changed on the controllers, and its outcome when it is over.
     Orders {
         n: u64,
         orders: Vec<Order>,
         weights: Weights,
         changes: Vec<Change>,
+        over: Option<Outcome>,
     },
     /// The game failed or broke a limit, and ends; the helm exits.
     Failed { reason: String },
@@ -72,10 +106,21 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 t: 5,
+                players: vec![Player {
+                    number: 1,
+                    name: "Anna".into(),
+                }],
             },
             Command::Tick {
                 n: 3,
                 t: 99,
+                events: vec![
+                    Event::Join(Player {
+                        number: 2,
+                        name: "Bo".into(),
+                    }),
+                    Event::Leave(1),
+                ],
                 input: vec![Input {
                     player: 2,
                     control: "fire".into(),
@@ -104,6 +149,13 @@ mod tests {
                 orders: vec![Order::Remove { sprite: 1 }],
                 weights: vec![(1, 0.25)],
                 changes: vec![],
+                over: Some(Outcome {
+                    text: "Bo wins".into(),
+                    items: vec![Item {
+                        text: "Bo".into(),
+                        ..Item::default()
+                    }],
+                }),
             },
             Answer::Failed {
                 reason: "out of time".into(),

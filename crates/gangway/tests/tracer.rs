@@ -169,7 +169,8 @@ fn a_press_reaches_the_captain() {
         game.recv_timeout(Duration::from_secs(5)),
         Ok(Call::Aboard {
             player: 1,
-            display: "foyer".into()
+            display: "foyer".into(),
+            name: "Player 1".into(),
         })
     );
     // Whether the phone has a motion sensor: it has none.

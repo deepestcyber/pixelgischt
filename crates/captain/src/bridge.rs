@@ -1,14 +1,18 @@
-//! The bridge: runs the game through a helm (ADR 13) at a fixed tick rate,
-//! gives it the players' input, and hands its orders to the crew.
+//! The bridge: runs the games through helms (ADR 13) at a fixed tick rate,
+//! gives them the players' input, and hands their orders to the crew.
+//!
+//! Which game runs, the quartermaster ([`Quarters`]) says: the figurehead
+//! while nothing is played, else the game the players opened. When it wants
+//! another, the game running ends and its sprites are cleared.
 //!
 //! A game that fails, does not answer in time, or whose helm ends is over:
-//! its sprites are cleared, and after a pause the game starts anew in a new
-//! helm. A move to another display ends the game the same way; it starts
-//! anew there, with that display's size (ADR 20).
+//! its sprites are cleared, and after a pause the figurehead starts anew
+//! in a new helm. A move to another display ends the game the same way; it
+//! starts anew there, with that display's size (ADR 20).
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -17,17 +21,26 @@ use std::time::{Duration, Instant};
 
 use pixelgischt::game::{Answer, Command, Input};
 use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
+use pixelgischt::quarters::Request;
 
 use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
+use crate::quarters::{Quarters, Wanted};
 
 /// What reaches the bridge from the players and the operator.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
     /// A player did something.
     Input(Input),
-    /// A player's phone came aboard at the display of this name.
-    Aboard { player: u32, display: String },
+    /// A player's phone came aboard at the display of this name, with the
+    /// name the player gave.
+    Aboard {
+        player: u32,
+        display: String,
+        name: String,
+    },
+    /// A player asks to open, join, start or leave a game.
+    Request { player: u32, request: Request },
     /// Move the crew to the display of this name.
     Shift(String),
 }
@@ -90,11 +103,14 @@ pub struct Helm {
     pub end: Box<dyn FnOnce() + Send>,
 }
 
+/// Starts helms for a game's directory.
+pub type Launch = dyn Fn(&Path) -> io::Result<Helm>;
+
 /// Starts helms as processes: `helm GAME-DIRECTORY`.
-pub fn spawn(helm: PathBuf, game: PathBuf) -> impl Fn() -> io::Result<Helm> {
-    move || {
+pub fn spawn(helm: PathBuf) -> impl Fn(&Path) -> io::Result<Helm> {
+    move |game| {
         let mut child: Child = Process::new(&helm)
-            .arg(&game)
+            .arg(game)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -128,95 +144,143 @@ enum Over {
     OutOfTurn,
 }
 
-/// Runs the game, again and again, until `stop` is set: helms from
-/// `launch`, on the crew's display, with the players' and the operator's
-/// `calls`. A [`Call::Shift`] to one of `displays` ends the game, moves the
-/// crew and starts the game anew. The controller of each game that starts
-/// goes on `notice`.
-pub fn command(
-    launch: &dyn Fn() -> io::Result<Helm>,
-    crew: &Crew,
-    displays: &Displays,
-    calls: &Receiver<Call>,
-    notice: &Notice,
-    pace: Pace,
-    stop: &AtomicBool,
-) {
+/// What the bridge works with.
+pub struct Bridge<'a> {
+    pub launch: &'a Launch,
+    pub crew: &'a Crew,
+    pub displays: &'a Displays,
+    pub calls: &'a Receiver<Call>,
+    pub notice: &'a Notice,
+    pub pace: Pace,
+    pub stop: &'a AtomicBool,
+}
+
+/// Runs the games the quartermaster wants, one after the other, until
+/// `stop` is set: helms from `launch`, on the crew's display, with the
+/// players' and the operator's `calls`. A [`Call::Shift`] to one of
+/// `displays` ends the game, moves the crew and starts the game anew. The
+/// state of play, the controller of each game that starts and what it sets
+/// go on `notice`.
+pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     let mut n = 0;
-    while !stop.load(Ordering::Relaxed) {
-        let shift = match voyage(launch, crew, displays, calls, notice, pace, stop, &mut n) {
-            Ok(shift) => shift,
-            Err(over) => {
-                eprintln!("captain: {over}");
-                None
+    while !bridge.stop.load(Ordering::Relaxed) {
+        let wanted = quarters.wanted();
+        let (shift, failed) = match &wanted {
+            Wanted::Hold { .. } => (hold(bridge, quarters, &wanted), false),
+            Wanted::Figurehead { dir, .. } | Wanted::Game { dir, .. } => {
+                match voyage(bridge, quarters, &wanted, dir, &mut n) {
+                    Ok(shift) => (shift, false),
+                    Err(over) => {
+                        eprintln!("captain: {over}");
+                        quarters.failed(wanted.run(), Instant::now());
+                        (None, true)
+                    }
+                }
             }
         };
         // Whatever the game left goes.
         n += 1;
-        crew.order(n, vec![Order::Clear], &[]);
+        bridge.crew.order(n, vec![Order::Clear], &[]);
         if let Some(station) = shift {
             println!(
                 "captain: the crew moves to display {} at {}, {}x{}",
                 station.name, station.display, station.size.0, station.size.1
             );
-            crew.moved(station);
+            bridge.crew.moved(station);
         }
-        let until = Instant::now() + pace.restart;
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(20));
+        if failed {
+            let until = Instant::now() + bridge.pace.restart;
+            while Instant::now() < until && !bridge.stop.load(Ordering::Relaxed) {
+                hear(bridge, quarters, None);
+                thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }
 
-/// Takes the calls waiting: input goes into `input` if given and is dropped
-/// otherwise. Returns the display to move to, if a call asks for one other
-/// than the crew's.
-fn hear(
-    calls: &Receiver<Call>,
-    crew: &Crew,
-    displays: &Displays,
-    mut input: Option<&mut Vec<Input>>,
-) -> Option<Station> {
-    for call in calls.try_iter() {
-        match call {
-            Call::Input(event) => {
-                if let Some(input) = input.as_mut() {
-                    input.push(event);
-                }
-            }
-            Call::Aboard { player, display } => {
-                println!("captain: player {player} is at display {display}");
-            }
-            Call::Shift(name) if name == crew.station().name => {
-                println!("captain: the crew is at display {name} already");
-            }
-            Call::Shift(name) => match displays.station(&name) {
-                Ok(station) => return Some(station),
-                Err(e) => eprintln!("captain: not moving: {e}"),
-            },
+/// Waits while nothing is to run, until the quartermaster wants something,
+/// `stop` is set or the crew is to move: then to where.
+fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted) -> Option<Station> {
+    while !bridge.stop.load(Ordering::Relaxed) && quarters.wanted() == *wanted {
+        if let Some(station) = hear(bridge, quarters, None) {
+            return Some(station);
         }
+        thread::sleep(Duration::from_millis(20));
     }
     None
 }
 
-/// One run of the game, until it is over, `stop` is set or the crew is to
-/// move: then to where. `n` is the tick counter, which goes on across runs.
-#[allow(clippy::too_many_arguments)] // What one voyage needs, passed on once.
+/// Takes the calls waiting and the time that passed: input for the game
+/// goes into `input` if given and is dropped otherwise. Posts the state of
+/// play. Returns the display to move to, if a call asks for one other than
+/// the crew's.
+fn hear(
+    bridge: &Bridge,
+    quarters: &mut Quarters,
+    mut input: Option<&mut Vec<Input>>,
+) -> Option<Station> {
+    let mut shift = None;
+    for call in bridge.calls.try_iter() {
+        let now = Instant::now();
+        match call {
+            Call::Input(event) => {
+                if quarters.input(&event, now)
+                    && let Some(input) = input.as_mut()
+                {
+                    input.push(event);
+                }
+            }
+            Call::Aboard {
+                player,
+                display,
+                name,
+            } => {
+                println!("captain: player {player} ({name}) is at display {display}");
+                quarters.aboard(player, &name);
+            }
+            Call::Request { player, request } => {
+                let asked = format!("{request:?}");
+                match quarters.request(player, request, now) {
+                    Ok(()) => println!("captain: player {player}: {asked}"),
+                    Err(e) => println!("captain: player {player}: {asked}: {e}"),
+                }
+            }
+            Call::Shift(name) if name == bridge.crew.station().name => {
+                println!("captain: the crew is at display {name} already");
+            }
+            Call::Shift(name) => match bridge.displays.station(&name) {
+                Ok(station) => {
+                    shift = Some(station);
+                    break;
+                }
+                Err(e) => eprintln!("captain: not moving: {e}"),
+            },
+        }
+    }
+    quarters.tick(Instant::now());
+    let display = match &shift {
+        Some(station) => station.name.clone(),
+        None => bridge.crew.station().name,
+    };
+    bridge.notice.status(quarters.status(&display));
+    shift
+}
+
+/// One run of game `dir`, until it is over, `stop` is set, the
+/// quartermaster wants another or the crew is to move: then to where. `n`
+/// is the tick counter, which goes on across runs.
 fn voyage(
-    launch: &dyn Fn() -> io::Result<Helm>,
-    crew: &Crew,
-    displays: &Displays,
-    calls: &Receiver<Call>,
-    notice: &Notice,
-    pace: Pace,
-    stop: &AtomicBool,
+    bridge: &Bridge,
+    quarters: &mut Quarters,
+    wanted: &Wanted,
+    dir: &Path,
     n: &mut u64,
 ) -> Result<Option<Station>, Over> {
     // Calls from before the game are not for it; a move is.
-    if let Some(station) = hear(calls, crew, displays, None) {
+    if let Some(station) = hear(bridge, quarters, None) {
         return Ok(Some(station));
     }
-    let Helm { mut to, from, end } = launch().map_err(Over::Launch)?;
+    let Helm { mut to, from, end } = (bridge.launch)(dir).map_err(Over::Launch)?;
     let (send, answers) = mpsc::channel();
     let mut from = from;
     let reader = thread::spawn(move || {
@@ -228,27 +292,24 @@ fn voyage(
             }
         }
     });
-    let sailed = sail(
-        &mut to, &answers, crew, displays, calls, notice, pace, stop, n,
-    );
+    let sailed = sail(bridge, quarters, wanted, &mut to, &answers, n);
     drop(to);
     end();
     let _ = reader.join();
     sailed
 }
 
-#[allow(clippy::too_many_arguments)] // The parts of one voyage, passed on once.
 fn sail(
+    bridge: &Bridge,
+    quarters: &mut Quarters,
+    wanted: &Wanted,
     to: &mut impl Write,
     answers: &Receiver<Result<Option<Answer>, ProtocolError>>,
-    crew: &Crew,
-    displays: &Displays,
-    calls: &Receiver<Call>,
-    notice: &Notice,
-    pace: Pace,
-    stop: &AtomicBool,
     n: &mut u64,
 ) -> Result<Option<Station>, Over> {
+    let Bridge {
+        crew, notice, pace, ..
+    } = *bridge;
     let size = crew.station().size;
     let ask = |to: &mut dyn Write, command: &Command, within: Duration| -> Result<Answer, Over> {
         write_frame(&mut &mut *to, command)?;
@@ -261,10 +322,15 @@ fn sail(
             Err(RecvTimeoutError::Timeout) => Err(Over::Late(within)),
         }
     };
+    let players = match wanted {
+        Wanted::Game { players, .. } => players.clone(),
+        _ => Vec::new(),
+    };
     let start = Command::Start {
         width: size.0,
         height: size.1,
         t: crew.now(),
+        players,
     };
     let Answer::Ready {
         name,
@@ -280,15 +346,17 @@ fn sail(
     println!("captain: the game {name:?} starts");
     // Input from while the game loaded is not for it; a move is. Taken
     // before the game shows, so that input from then on reaches it.
-    if let Some(station) = hear(calls, crew, displays, None) {
+    if let Some(station) = hear(bridge, quarters, None) {
         return Ok(Some(station));
     }
+    // Who came and went while it loaded is in its start.
+    quarters.take_events();
     notice.post(controller, pictures);
     notice.change(&changes);
     *n += 1;
     crew.order(*n, orders, &weights);
     let mut next = Instant::now() + pace.tick;
-    while !stop.load(Ordering::Relaxed) {
+    while !bridge.stop.load(Ordering::Relaxed) {
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
             thread::sleep(wait);
         }
@@ -298,13 +366,18 @@ fn sail(
             next = Instant::now() + pace.tick;
         }
         let mut input = Vec::new();
-        if let Some(station) = hear(calls, crew, displays, Some(&mut input)) {
+        if let Some(station) = hear(bridge, quarters, Some(&mut input)) {
             return Ok(Some(station));
         }
+        if !wanted.same(&quarters.wanted()) {
+            return Ok(None);
+        }
+        let events = quarters.take_events();
         *n += 1;
         let tick = Command::Tick {
             n: *n,
             t: crew.now(),
+            events,
             input,
         };
         match ask(to, &tick, pace.answer)? {
@@ -313,11 +386,15 @@ fn sail(
                 orders,
                 weights,
                 changes,
+                over,
             } if answered == *n => {
                 notice.change(&changes);
                 // A tick without orders sends nothing.
                 if !orders.is_empty() {
                     crew.order(*n, orders, &weights);
+                }
+                if let Some(outcome) = over {
+                    quarters.over(wanted.run(), outcome, Instant::now());
                 }
             }
             _ => return Err(Over::OutOfTurn),
@@ -329,15 +406,44 @@ fn sail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use crate::quarters::{Berth, Rules};
+    use pixelgischt::quarters::{Offering, Phase};
     use std::sync::Arc;
 
+    /// Only the figurehead `dir`.
+    fn alone(dir: PathBuf) -> Quarters {
+        Quarters::new(dir, vec![], Rules::default())
+    }
+
+    /// Runs the bridge until `stop` is set.
+    fn bridge(
+        launch: &Launch,
+        crew: &Crew,
+        calls: &Receiver<Call>,
+        notice: &Notice,
+        pace: Pace,
+        stop: &AtomicBool,
+        quarters: &mut Quarters,
+    ) {
+        let displays = displays();
+        let bridge = Bridge {
+            launch,
+            crew,
+            displays: &displays,
+            calls,
+            notice,
+            pace,
+            stop,
+        };
+        command(&bridge, quarters);
+    }
+
     /// Helms as threads of `helm::run` on the game in `dir`, over pipes.
-    fn helms(dir: PathBuf) -> impl Fn() -> io::Result<Helm> {
-        move || {
+    fn helms(dir: &Path) -> io::Result<Helm> {
+        {
             let (from_captain, to) = io::pipe()?;
             let (from, to_captain) = io::pipe()?;
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             thread::spawn(move || {
                 let (mut input, mut out) = (BufReader::new(from_captain), to_captain);
                 let _ = helm::run::run(&dir, &mut input, &mut out, Default::default());
@@ -426,14 +532,14 @@ mod tests {
         let handle = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                command(
-                    &helms(dir),
+                bridge(
+                    &helms,
                     &crew,
-                    &displays(),
                     &calls,
                     &Notice::new(),
                     quick(),
                     &stop,
+                    &mut alone(dir),
                 );
             })
         };
@@ -524,7 +630,7 @@ mod tests {
     }
 
     /// A helm that loads the game and then never answers.
-    fn mute() -> io::Result<Helm> {
+    fn mute(_: &Path) -> io::Result<Helm> {
         let (from_captain, to) = io::pipe()?;
         let (from, mut to_captain) = io::pipe()?;
         thread::spawn(move || {
@@ -564,7 +670,16 @@ mod tests {
         thread::scope(|scope| {
             let (crew, halt) = (&crew, &stop);
             scope.spawn(move || {
-                command(&mute, crew, &displays(), &calls, &Notice::new(), pace, halt);
+                let mut quarters = alone("mute".into());
+                bridge(
+                    &mute,
+                    crew,
+                    &calls,
+                    &Notice::new(),
+                    pace,
+                    halt,
+                    &mut quarters,
+                );
             });
             // Ready, with nothing in it, sends nothing; then the game is
             // over.
@@ -627,6 +742,7 @@ mod tests {
         send.send(Call::Aboard {
             player: 1,
             display: "foyer".into(),
+            name: "Anna".into(),
         })
         .unwrap();
         assert!(batches.recv_timeout(Duration::from_millis(200)).is_err());
@@ -684,17 +800,16 @@ mod tests {
         thread::scope(|scope| {
             let (crew, notice, halt) = (&crew, &notice, &stop);
             scope.spawn(move || {
-                command(
-                    &helms(rigged()),
-                    crew,
-                    &displays(),
-                    &calls,
-                    notice,
-                    quick(),
-                    halt,
-                );
+                let mut quarters = alone(rigged());
+                bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
             });
-            let posted = notice.wait(0, Duration::from_secs(5)).expect("a game");
+            // The state of play comes first; then the game.
+            let mut posted = notice.read();
+            while posted.game == 0 || posted.rig.settings.is_empty() {
+                posted = notice
+                    .wait(posted.version, Duration::from_secs(5))
+                    .expect("a game");
+            }
             assert_eq!(posted.controller.layouts[0].controls[0].name, "hull");
             let bar = |v: f32| pixelgischt::controller::Setting {
                 value: Some(pixelgischt::controller::Value::Number(v)),
@@ -705,9 +820,120 @@ mod tests {
                 .wait(posted.version, Duration::from_secs(5))
                 .expect("a tick's change");
             stop.store(true, Ordering::Relaxed);
+            assert_eq!(ticked.status, posted.status);
             assert_eq!(ticked.game, posted.game);
             assert_eq!(ticked.rig.settings_of(1)["hull"], bar(0.5));
             assert_eq!(ticked.rig.settings_of(2)["hull"], bar(1.0));
+        });
+    }
+
+    /// A game that shows a dot at `x` and logs its players' comings and
+    /// goings as its outcome when input `end` comes.
+    fn played(name: &str, x: u32) -> PathBuf {
+        game(
+            name,
+            &format!(
+                r#"
+                local log = {{}}
+                return {{
+                    start = function()
+                        pg.sprite{{image = "dot", x = {x}}}
+                        for _, p in pg.players() do table.insert(log, p.name) end
+                    end,
+                    join = function(p) table.insert(log, "+" .. p.name) end,
+                    leave = function(n) table.insert(log, "-" .. n) end,
+                    tick = function(input)
+                        for _, e in input do
+                            if e.control == "end" then pg.over(table.concat(log, " ")) end
+                        end
+                    end,
+                }}
+                "#
+            ),
+        )
+    }
+
+    fn request(player: u32, request: Request) -> Call {
+        Call::Request { player, request }
+    }
+
+    /// The first batch that places a sprite: where.
+    fn placed(batches: &Receiver<crate::crew::Batch>) -> u32 {
+        loop {
+            for order in next(batches) {
+                if let Order::Place { x, .. } = order {
+                    return x as u32;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn players_open_play_and_end_a_game() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let race = Berth {
+            offering: Offering {
+                id: "race".into(),
+                name: "Race".into(),
+                players: [1, 3],
+                late: true,
+            },
+            dir: played("race", 20),
+        };
+        let rules = Rules {
+            over: Duration::from_millis(300),
+            ..Rules::default()
+        };
+        let mut quarters = Quarters::new(played("figurehead", 10), vec![race], rules);
+        thread::scope(|scope| {
+            let (crew, notice, halt) = (&crew, &notice, &stop);
+            scope.spawn(move || {
+                bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
+            });
+            assert_eq!(placed(&batches), 10);
+            send.send(Call::Aboard {
+                player: 1,
+                display: "hall".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            send.send(request(1, Request::Start)).unwrap();
+            // The figurehead goes, the race comes.
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 20);
+            send.send(request(2, Request::Join)).unwrap();
+            // Unseated: not for the game.
+            send.send(Call::Input(Input {
+                player: 3,
+                control: "end".into(),
+                value: 1.0,
+            }))
+            .unwrap();
+            send.send(request(2, Request::Leave)).unwrap();
+            send.send(Call::Input(Input {
+                player: 1,
+                control: "end".into(),
+                value: 1.0,
+            }))
+            .unwrap();
+            let over = loop {
+                let posted = notice.wait(0, Duration::from_secs(5)).unwrap();
+                if let Phase::Over { outcome, .. } = &posted.status.phase {
+                    break outcome.clone();
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            // Player 3's "end" was dropped; player 1's ended it.
+            assert_eq!(over.unwrap().text, "Anna +Player 2 -2");
+            // After the outcome shows, the figurehead again.
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 10);
+            assert_eq!(notice.read().status.phase, Phase::Free);
+            stop.store(true, Ordering::Relaxed);
         });
     }
 }

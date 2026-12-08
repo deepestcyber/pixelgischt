@@ -12,6 +12,7 @@ pub mod load;
 pub mod motion;
 pub mod poi;
 pub mod protocol;
+pub mod quarters;
 
 pub use broadside::Broadside;
 pub use color::Color;

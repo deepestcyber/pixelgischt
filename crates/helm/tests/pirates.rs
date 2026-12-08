@@ -51,7 +51,7 @@ struct Sea {
 
 impl Sea {
     fn new(dir: &Path, size: (u32, u32)) -> Sea {
-        let (game, name, orders) = Game::load(dir, size, START, Budget::default()).unwrap();
+        let (game, name, orders) = Game::load(dir, size, START, &[], Budget::default()).unwrap();
         assert_eq!(name, "Pixel Pirates");
         Sea {
             game,
@@ -71,7 +71,7 @@ impl Sea {
                 value,
             })
             .collect();
-        let orders = self.game.tick(START + self.n * TICK, &input).unwrap();
+        let orders = self.game.tick(START + self.n * TICK, &[], &input).unwrap();
         self.log.extend(orders.iter().cloned());
         orders
     }

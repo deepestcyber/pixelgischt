@@ -1,7 +1,7 @@
 //! The link to gangway (ADR 18): gangway logs in over TCP, learns the
-//! displays' names, the tick rate, the controller of the game running and
-//! what the game set on it (ADR 22), and passes on what the players do on
-//! their phones.
+//! displays' names, the tick rate, the state of play, the controller of the
+//! game running and what the game set on it (ADR 22), and passes on what
+//! the players do and ask for on their phones.
 
 use std::io::{BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -14,6 +14,7 @@ use std::time::Duration;
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::gangway::{Hail, Signal, VERSION};
 use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
+use pixelgischt::quarters::Status;
 
 use crate::bridge::Call;
 
@@ -40,6 +41,8 @@ pub struct Posted {
     pub controller: Arc<Controller>,
     pub pictures: Arc<Vec<Picture>>,
     pub rig: Rig,
+    /// The state of play.
+    pub status: Arc<Status>,
 }
 
 /// The controller of the game running and what the game set on it, posted
@@ -78,6 +81,16 @@ impl Notice {
             posted.rig.apply(change);
         }
         if posted.rig != before {
+            posted.version += 1;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Posts the state of play.
+    pub fn status(&self, status: Status) {
+        let mut posted = self.lock();
+        if *posted.status != status {
+            posted.status = Arc::new(status);
             posted.version += 1;
             self.changed.notify_all();
         }
@@ -184,7 +197,16 @@ fn hear(from: &mut BufReader<TcpStream>, input: &Sender<Call>) -> Result<(), Gan
     while let Some(hail) = read_frame::<Hail>(from)? {
         let call = match hail {
             Hail::Input(event) => Call::Input(event),
-            Hail::Aboard { player, display } => Call::Aboard { player, display },
+            Hail::Aboard {
+                player,
+                display,
+                name,
+            } => Call::Aboard {
+                player,
+                display,
+                name,
+            },
+            Hail::Request { player, request } => Call::Request { player, request },
             Hail::Hello { .. } => return Err(GangwayError::NoHello),
         };
         // The captain is going: nothing to play for.
@@ -195,17 +217,22 @@ fn hear(from: &mut BufReader<TcpStream>, input: &Sender<Call>) -> Result<(), Gan
     Ok(())
 }
 
-/// Sends the controller posted and what is set on it, then every change,
-/// until `done`: a new controller when a game starts, all that is set
-/// whenever it changes.
+/// Sends the state of play, the controller posted and what is set on it,
+/// then every change, until `done`: a new controller when a game starts,
+/// all that is set whenever it changes, the state of play whenever it
+/// changes.
 fn tell(out: &mut impl Write, notice: &Notice, done: &AtomicBool) -> Result<(), GangwayError> {
     let mut told = notice.read();
+    write_frame(out, &Signal::Status((*told.status).clone()))?;
     write_frame(out, &controller(&told))?;
     write_frame(out, &Signal::Rig(told.rig.clone()))?;
     while !done.load(Ordering::Relaxed) {
         let Some(posted) = notice.wait(told.version, LOOK) else {
             continue;
         };
+        if posted.status != told.status {
+            write_frame(out, &Signal::Status((*posted.status).clone()))?;
+        }
         if posted.game != told.game {
             write_frame(out, &controller(&posted))?;
             write_frame(out, &Signal::Rig(posted.rig.clone()))?;
@@ -229,6 +256,7 @@ mod tests {
     use super::*;
     use pixelgischt::controller::{Control, Kind, Layout, Setting, Value};
     use pixelgischt::game::Input;
+    use pixelgischt::quarters::{Phase, Request};
     use std::sync::mpsc;
 
     fn start() -> (TcpStream, mpsc::Receiver<Call>, Arc<Notice>) {
@@ -302,8 +330,8 @@ mod tests {
         read_frame::<Signal>(gangway).unwrap().expect("a signal")
     }
 
-    /// Says hello and reads the welcome, the controller posted and what is
-    /// set on it.
+    /// Says hello and reads the welcome, the state of play, the controller
+    /// posted and what is set on it.
     fn greet(gangway: &mut TcpStream) -> (Controller, Rig) {
         write_frame(gangway, &Hail::Hello { version: VERSION }).unwrap();
         assert_eq!(
@@ -313,6 +341,7 @@ mod tests {
                 rate: 30,
             })
         );
+        assert!(matches!(next(gangway), Signal::Status(_)));
         let controller = match next(gangway) {
             Signal::Controller { controller, .. } => controller,
             other => panic!("{other:?}"),
@@ -330,8 +359,14 @@ mod tests {
         let aboard = Hail::Aboard {
             player: 1,
             display: "foyer".into(),
+            name: "Anna".into(),
         };
         write_frame(&mut gangway, &aboard).unwrap();
+        let request = Hail::Request {
+            player: 1,
+            request: Request::Join,
+        };
+        write_frame(&mut gangway, &request).unwrap();
         write_frame(&mut gangway, &Hail::Input(turn(1))).unwrap();
         write_frame(&mut gangway, &Hail::Input(turn(2))).unwrap();
         let wait = Duration::from_secs(5);
@@ -339,7 +374,15 @@ mod tests {
             events.recv_timeout(wait).unwrap(),
             Call::Aboard {
                 player: 1,
-                display: "foyer".into()
+                display: "foyer".into(),
+                name: "Anna".into(),
+            }
+        );
+        assert_eq!(
+            events.recv_timeout(wait).unwrap(),
+            Call::Request {
+                player: 1,
+                request: Request::Join
             }
         );
         assert_eq!(events.recv_timeout(wait).unwrap(), Call::Input(turn(1)));
@@ -375,6 +418,7 @@ mod tests {
         notice.post(controller("turn"), vec![picture()]);
         write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
         next(&mut gangway);
+        next(&mut gangway);
         assert_eq!(
             next(&mut gangway),
             Signal::Controller {
@@ -382,6 +426,27 @@ mod tests {
                 pictures: vec![picture()]
             }
         );
+    }
+
+    #[test]
+    fn tells_the_state_of_play_when_it_changes() {
+        let (mut gangway, _events, notice) = start();
+        greet(&mut gangway);
+        let status = |phase| Status {
+            display: "hall".into(),
+            games: vec![],
+            phase,
+        };
+        // The same again is no news.
+        notice.status(Status::default());
+        let running = status(Phase::Running {
+            game: "race".into(),
+            seats: vec![],
+        });
+        notice.status(running.clone());
+        assert_eq!(next(&mut gangway), Signal::Status(running));
+        notice.post(controller("fire"), vec![]);
+        assert!(matches!(next(&mut gangway), Signal::Controller { .. }));
     }
 
     #[test]

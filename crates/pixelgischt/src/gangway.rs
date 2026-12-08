@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{Controller, Picture, Rig};
 use crate::game::Input;
+use crate::quarters::{Request, Status};
 
 /// The version of this protocol.
 pub const VERSION: u32 = 1;
@@ -20,8 +21,15 @@ pub enum Hail {
     Hello { version: u32 },
     /// A player did something.
     Input(Input),
-    /// A player's phone came aboard, opened at the display of this name.
-    Aboard { player: u32, display: String },
+    /// A player's phone came aboard, opened at the display of this name,
+    /// with the name the player gave; again when the name changes.
+    Aboard {
+        player: u32,
+        display: String,
+        name: String,
+    },
+    /// A player asks to open, join, start or leave a game.
+    Request { player: u32, request: Request },
 }
 
 /// From captain to gangway.
@@ -43,6 +51,9 @@ pub enum Signal {
     /// What the game set on its players' controllers, all of it: after
     /// `Controller` and whenever it changes.
     Rig(Rig),
+    /// Where the installation stands: after `Welcome` and whenever it
+    /// changes.
+    Status(Status),
 }
 
 #[cfg(test)]
@@ -62,6 +73,11 @@ mod tests {
             Hail::Aboard {
                 player: 2,
                 display: "hall".into(),
+                name: "Anna".into(),
+            },
+            Hail::Request {
+                player: 2,
+                request: Request::Open("tracer".into()),
             },
         ];
         let signals = [
@@ -74,6 +90,7 @@ mod tests {
                 pictures: vec![],
             },
             Signal::Rig(Rig::default()),
+            Signal::Status(Status::default()),
             Signal::Refused {
                 reason: "old".into(),
             },

@@ -143,7 +143,8 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | --- | --- | --- |
 | `Hello` | `version: u32` | First message. |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
-| `Aboard` | `player: u32`, `display: String` | A player's phone was greeted; it was opened at this display. |
+| `Aboard` | `player: u32`, `display: String`, `name: String` | A player's phone was greeted; it was opened at this display, and the player gave this name, made fit to show (no control characters, no spaces at the ends, at most 16 characters, `Player N` for none). Again when the player gives another name. |
+| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id, `Join` the lobby or the game running, `Start` the lobby's game (its opener only), `Leave` their seat. The captain grants what it can and tells the outcome in the next `Status`. |
 
 | Signal | Fields | Meaning |
 | --- | --- | --- |
@@ -151,6 +152,7 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
 | `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): right after `Welcome`, and again whenever a game starts. |
 | `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
+| `Status` | `Status { display, games, phase }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`), and the phase: `Free`; `Lobby { game, opener, seats }`; `Running { game, seats }`; `Over { game, seats, outcome }`, seats as `{ number, name }` in the order they came. Right after `Welcome`, and whenever it changes. |
 
 A second `Hello`, or anything before the first, ends the connection.
 gangway connects again a second later; what comes while the captain is away
@@ -164,20 +166,33 @@ opened by the page, with JSON messages
 [22](adr/0022-controller-layouts-images-and-phone-capabilities.md)):
 
 - `ctl`, reliable and ordered. The page sends
-  `{"hello":{"version":1,"seat":"...","motion":false}}` when it opens. The
-  seat is a random token of 16 to 64 letters and digits the page keeps in
-  the browser, so that a phone that comes back (page reloaded, WLAN
-  dropped) is the same player; `motion` says whether the phone has a motion
-  sensor the player allowed, and `{"motion":true}` follows when that
-  changes. gangway answers `{"welcome":{"player":N}}` or
-  `{"refused":{"reason":"..."}}`. The first welcome of a connection brings
-  the player aboard (`Aboard` to the captain). Then, once per tick, gangway
-  brings the phone up to date:
+  `{"hello":{"version":1,"ticket":"...","motion":false,"name":"Anna"}}`
+  when it opens. The ticket is a random token of 16 to 64 letters and
+  digits the page keeps in the browser, so that a phone that comes back
+  (page reloaded, WLAN dropped) is the same player; `motion` says whether
+  the phone has a motion sensor the player allowed, and `{"motion":true}`
+  follows when that changes; `name` is the name the player gave, and
+  `{"name":"Bo"}` follows when they give another. gangway answers
+  `{"welcome":{"player":N}}` or `{"refused":{"reason":"..."}}`. The first
+  welcome of a connection brings the player aboard (`Aboard` to the
+  captain). What the player asks for goes as `{"request":{"open":"tracer"}}`,
+  `{"request":"join"}`, `{"request":"start"}` or `{"request":"leave"}`
+  (`Request` to the captain); names and requests before the welcome are
+  ignored. Then, once per tick, gangway brings the phone up to date:
   - `{"game":{"controller":{"layouts":[...]},"pictures":[{"name":"ship","frames":4,"size":1234}]}}`
     after the welcome and when a game starts; the controller as the
     manifest has it. Each picture follows in binary messages of up to
     16 KiB: the length of its name (one byte), the name, the offset and the
     whole size (four bytes each, big-endian), then the bytes of the PNG.
+  - `{"status":{"display":"hall","games":[...],"phase":"free"}}`: the
+    state of play as the captain's `Status` has it, in JSON: a phase is
+    `"free"`, `{"lobby":{"game":"tracer","opener":1,"seats":[{"number":1,"name":"Anna"}]}}`,
+    `{"running":{"game":...,"seats":[...]}}` or
+    `{"over":{"game":...,"seats":[...],"outcome":{"text":"...","items":[item, ...]}}}`
+    (`outcome` `null` for none). After each `game` and when it changes. The
+    page shows the controller only to a player seated in the game running;
+    everyone else sees the games, the lobby, the game being played or its
+    end.
   - `{"layout":"battle"}` (`null` for none): the layout to show, after
     each `game` and when it changes; for a phone without a motion sensor
     the fallback of a layout with a wheel.

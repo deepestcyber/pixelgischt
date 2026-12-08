@@ -1,6 +1,11 @@
 //! Command line options, and the configuration file they may name:
 //!
 //! ```toml
+//! # Shown while nothing is played; by default games/tracer.
+//! figurehead = "games/tracer"
+//! # The games on offer; by default games/tracer.
+//! games = ["games/tracer", "games/pirates"]
+//!
 //! # The displays, the first active at start; names as on their QR codes.
 //! [[displays]]
 //! name = "hall"
@@ -43,9 +48,14 @@ pub struct Config {
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1339")]
     pub listen: String,
 
-    /// The game: a directory with a `pixelgischt.toml`.
-    #[arg(long, value_name = "DIRECTORY", default_value = "games/tracer")]
-    pub game: PathBuf,
+    /// A game on offer: a directory with a `pixelgischt.toml`; repeat for
+    /// several. Its id is the directory's name. By default games/tracer.
+    #[arg(long = "game", value_name = "DIRECTORY")]
+    pub games: Vec<PathBuf>,
+
+    /// The game shown while nothing is played. By default games/tracer.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub figurehead: Option<PathBuf>,
 
     /// The helm that runs the game. By default the one next to the captain.
     #[arg(long, value_name = "PATH")]
@@ -85,6 +95,8 @@ pub enum ConfigError {
     Parse(PathBuf, toml::de::Error),
     #[error("{0}")]
     Displays(String),
+    #[error("{0}")]
+    Games(String),
 }
 
 /// A display as the file gives it.
@@ -99,7 +111,22 @@ struct Display {
 #[serde(deny_unknown_fields)]
 struct File {
     displays: Vec<Display>,
+    #[serde(default)]
+    figurehead: Option<PathBuf>,
+    #[serde(default)]
+    games: Option<Vec<PathBuf>>,
 }
+
+/// The games, as the options or the file give them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Games {
+    pub figurehead: PathBuf,
+    /// By id: the name of each directory.
+    pub offered: Vec<(String, PathBuf)>,
+}
+
+/// The game where none is given.
+const DEFAULT_GAME: &str = "games/tracer";
 
 impl Config {
     /// The displays as NAME and HOST:PORT, the first active at start: from
@@ -108,21 +135,69 @@ impl Config {
     pub fn displays(&self) -> Result<Vec<(String, String)>, ConfigError> {
         let displays = match &self.config {
             Some(path) => {
-                let text = std::fs::read_to_string(path)
-                    .map_err(|e| ConfigError::Read(path.clone(), e))?;
-                read(&text, path)?
+                let file = self.file(path)?;
+                file.displays
+                    .into_iter()
+                    .map(|d| (d.name, d.address))
+                    .collect()
             }
             None => self.displays.clone(),
         };
         check(&displays).map_err(ConfigError::Displays)?;
         Ok(displays)
     }
+
+    /// The figurehead and the games on offer: from the options where
+    /// given, else from the file, else games/tracer. Checked: each id once.
+    pub fn games(&self) -> Result<Games, ConfigError> {
+        let file = match &self.config {
+            Some(path) => Some(self.file(path)?),
+            None => None,
+        };
+        let (file_figurehead, file_games) = file.map_or((None, None), |f| (f.figurehead, f.games));
+        let figurehead = self
+            .figurehead
+            .clone()
+            .or(file_figurehead)
+            .unwrap_or_else(|| DEFAULT_GAME.into());
+        let games = match (self.games.is_empty(), file_games) {
+            (false, _) => self.games.clone(),
+            (true, Some(games)) => games,
+            (true, None) => vec![DEFAULT_GAME.into()],
+        };
+        let mut offered: Vec<(String, PathBuf)> = Vec::new();
+        for dir in games {
+            let id = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| ConfigError::Games(format!("{} names no game", dir.display())))?
+                .to_string();
+            if offered.iter().any(|(other, _)| *other == id) {
+                return Err(ConfigError::Games(format!("two games are called {id:?}")));
+            }
+            offered.push((id, dir));
+        }
+        Ok(Games {
+            figurehead,
+            offered,
+        })
+    }
+
+    fn file(&self, path: &Path) -> Result<File, ConfigError> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| ConfigError::Read(path.to_path_buf(), e))?;
+        parse_file(&text, path)
+    }
+}
+
+fn parse_file(text: &str, path: &Path) -> Result<File, ConfigError> {
+    toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))
 }
 
 /// The displays in a file's text; `path` names it in errors.
+#[cfg(test)]
 fn read(text: &str, path: &Path) -> Result<Vec<(String, String)>, ConfigError> {
-    let file: File = toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))?;
-    Ok(file
+    Ok(parse_file(text, path)?
         .displays
         .into_iter()
         .map(|d| (d.name, d.address))
@@ -168,7 +243,13 @@ mod tests {
             [("drydock".to_string(), "127.0.0.1:1337".to_string())]
         );
         assert_eq!(config.listen, "127.0.0.1:1339");
-        assert_eq!(config.game, PathBuf::from("games/tracer"));
+        assert_eq!(
+            config.games().unwrap(),
+            Games {
+                figurehead: "games/tracer".into(),
+                offered: vec![("tracer".into(), "games/tracer".into())],
+            }
+        );
         assert_eq!(config.helm, None);
         assert_eq!(config.config, None);
         assert_eq!(config.tick_rate, 30);
@@ -187,6 +268,8 @@ mod tests {
             "0.0.0.0:2",
             "--game",
             "pirates",
+            "--figurehead",
+            "games/bow",
             "--helm",
             "/opt/helm",
             "--tick-rate",
@@ -205,7 +288,8 @@ mod tests {
                     ("hall-2".into(), "10.0.0.2:1234".into()),
                 ],
                 listen: "0.0.0.0:2".into(),
-                game: "pirates".into(),
+                games: vec!["pirates".into()],
+                figurehead: Some("games/bow".into()),
                 helm: Some("/opt/helm".into()),
                 config: None,
                 tick_rate: 1,
@@ -262,6 +346,46 @@ mod tests {
     }
 
     #[test]
+    fn games_from_options_or_file() {
+        let dir = std::env::temp_dir().join(format!("captain-games-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("captain.toml");
+        std::fs::write(
+            &path,
+            "figurehead = \"games/bow\"\ngames = [\"games/tracer\", \"/opt/pirates\"]\n\
+             [[displays]]\nname = \"hall\"\naddress = \"10.0.0.5:1337\"\n",
+        )
+        .unwrap();
+        let file = path.to_str().unwrap();
+        let games = parse(&["--config", file]).unwrap().games().unwrap();
+        assert_eq!(
+            games,
+            Games {
+                figurehead: "games/bow".into(),
+                offered: vec![
+                    ("tracer".into(), "games/tracer".into()),
+                    ("pirates".into(), "/opt/pirates".into()),
+                ],
+            }
+        );
+        // The options go first.
+        let games = parse(&["--config", file, "--game", "x/duel", "--figurehead", "y"])
+            .unwrap()
+            .games()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(games.figurehead, PathBuf::from("y"));
+        assert_eq!(
+            games.offered,
+            [("duel".to_string(), PathBuf::from("x/duel"))]
+        );
+        let twice = parse(&["--game", "a/race", "--game", "b/race"]).unwrap();
+        assert!(matches!(twice.games(), Err(ConfigError::Games(_))));
+        let nameless = parse(&["--game", "/"]).unwrap();
+        assert!(matches!(nameless.games(), Err(ConfigError::Games(_))));
+    }
+
+    #[test]
     fn bad_files() {
         let file = |text: &str| {
             read(text, Path::new("captain.toml")).and_then(|displays| {
@@ -279,6 +403,9 @@ mod tests {
         ));
         assert!(parse_error(
             "game = \"x\"\n[[displays]]\nname = \"a\"\naddress = \"x:1\""
+        ));
+        assert!(parse_error(
+            "games = \"x\"\n[[displays]]\nname = \"a\"\naddress = \"x:1\""
         ));
         assert!(bad_displays("displays = []"));
         assert!(bad_displays(

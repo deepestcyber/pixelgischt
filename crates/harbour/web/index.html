@@ -35,12 +35,31 @@
   .image canvas { max-width: 100%; max-height: 100%; flex: 1; object-fit: contain; }
   #turn-phone { position: absolute; inset: 0; background: #111; display: none; align-items: center;
     justify-content: center; text-align: center; font-size: 24px; padding: 24px; z-index: 3; }
+  #screen { position: absolute; inset: 0; background: #111; overflow-y: auto; padding: 32px 16px 16px;
+    box-sizing: border-box; z-index: 4; display: none; }
+  #screen h1 { font-size: 24px; margin: 8px 0 12px; }
+  #screen h2 { font-size: 16px; color: #888; margin: 20px 0 6px; font-weight: normal; }
+  #screen .row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #222; }
+  #screen .row span { flex: 1; }
+  #screen .note { color: #888; font-size: 14px; }
+  #screen button, #leave { font: inherit; font-size: 18px; padding: 10px 16px; border: 0; border-radius: 10px;
+    background: #2a6; color: #fff; }
+  #screen button:disabled { background: #333; color: #777; }
+  #screen button.quiet, #leave { background: #444; }
+  #screen input { font: inherit; font-size: 18px; padding: 8px; border-radius: 8px; border: 1px solid #444;
+    background: #1a1a1a; color: #fff; width: 100%; box-sizing: border-box; }
+  #screen .item { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  #screen .item canvas { height: 1.6em; }
+  #leave { position: absolute; right: 6px; top: 6px; z-index: 3; font-size: 14px; padding: 6px 10px;
+    display: none; opacity: 0.8; }
 </style>
 </head>
 <body>
 <div id="state">connecting…</div>
 <div id="pad"></div>
 <div id="turn-phone"></div>
+<button id="leave">Leave</button>
+<div id="screen"></div>
 <script>
 "use strict";
 // The players' controller (plan 0005, parts 3 and 5; ADRs 19 and 22). The
@@ -54,15 +73,28 @@ const display = location.pathname.split("/")[2] || "";
 const $ = (id) => document.getElementById(id);
 const say = (text) => { $("state").textContent = text; };
 
-// The seat: the same player when the page comes back.
-function seat() {
-  let token = localStorage.getItem("seat");
+// The ticket: the same player when the page comes back.
+function ticket() {
+  let token = localStorage.getItem("ticket");
   if (!/^[A-Za-z0-9]{16,64}$/.test(token || "")) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    localStorage.setItem("seat", token);
+    localStorage.setItem("ticket", token);
   }
   return token;
+}
+
+// The player's name, chosen once and kept; a suggestion to start with.
+const NAME = 16;
+function name() {
+  let given = localStorage.getItem("name");
+  if (!given) {
+    const pick = (list) => list[Math.floor(Math.random() * list.length)];
+    given = pick(["Salty", "Brave", "Swift", "Rusty", "Jolly", "Grim", "Lucky", "Stormy"]) + " " +
+      pick(["Herring", "Gull", "Kraken", "Anchor", "Parrot", "Barnacle", "Mackerel", "Squid"]);
+    localStorage.setItem("name", given);
+  }
+  return given.slice(0, NAME);
 }
 
 // ---- What gangway sent ----
@@ -77,6 +109,8 @@ const axes = {};            // name: value
 let shown = {};             // name: { kind, el, set(setting) } of the layout shown
 let seq = 0;
 let welcomed = false;
+let player = 0;             // this phone's number, from the welcome
+let status = null;          // the state of play
 
 function game(message) {
   controller = message.controller;
@@ -505,12 +539,15 @@ async function connect() {
   }
   await pc.setRemoteDescription({ type: "answer", sdp: (await res.json()).sdp });
 
-  ctl.onopen = () => ctl.send(JSON.stringify({ hello: { version: VERSION, seat: seat(), motion: sensor } }));
+  ctl.onopen = () => ctl.send(JSON.stringify({
+    hello: { version: VERSION, ticket: ticket(), motion: sensor, name: name() },
+  }));
   ctl.onmessage = (e) => {
     if (e.data instanceof ArrayBuffer) return chunk(e.data);
     const message = JSON.parse(e.data);
     if (message.welcome) {
-      say("player " + message.welcome.player);
+      player = message.welcome.player;
+      say("");
       control = ctl;
       // A new connection counts presses from 0 again.
       for (const name in buttons) buttons[name] = [0, buttons[name][1]];
@@ -524,6 +561,9 @@ async function connect() {
       draw(message.layout);
     } else if (message.set) {
       apply(message.set);
+    } else if (message.status) {
+      status = message.status;
+      screen();
     } else if (message.refused) {
       refused = true;
       say(message.refused.reason);
@@ -532,12 +572,123 @@ async function connect() {
   };
 }
 
+// ---- The state of play ----
+
+const seated = (phase) => phase && phase.seats.some((s) => s.number === player);
+// Whether this player plays the game running: then the controller shows.
+function playing() {
+  return !!(status && status.phase.running && seated(status.phase.running));
+}
+const ask = (request) => tell({ request });
+$("leave").onclick = () => ask("leave");
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function action(label, request, enabled = true, quiet = false) {
+  const b = el("button", label, quiet ? "quiet" : "");
+  b.disabled = !enabled;
+  b.onclick = () => ask(request);
+  return b;
+}
+
+function people(phase, opener) {
+  const box = el("div");
+  for (const s of phase.seats) {
+    const row = el("div", undefined, "row");
+    row.append(el("span", s.name + (s.number === player ? " (you)" : "")));
+    if (s.number === opener) row.append(el("span", "opened", "note"));
+    box.append(row);
+  }
+  if (!phase.seats.length) box.append(el("div", "Nobody.", "note"));
+  return box;
+}
+
+// What the player sees when not at the controller: the games on offer, the
+// lobby, the game others play, its end.
+function screen() {
+  const box = $("screen");
+  const show = !playing();
+  box.style.display = show ? "block" : "none";
+  $("leave").style.display = show ? "none" : "block";
+  if (!show) return;
+  const phase = status.phase;
+  const games = Object.fromEntries(status.games.map((g) => [g.id, g]));
+  const title = (id) => (games[id] ? games[id].name : id);
+  const range = (g) => g.players[0] === g.players[1] ? g.players[0] + " players"
+    : g.players[0] + "–" + g.players[1] + " players";
+  const parts = [];
+  if (phase === "free") {
+    parts.push(el("h1", "Pick a game"));
+    for (const g of status.games) {
+      const row = el("div", undefined, "row");
+      const what = el("span", g.name);
+      what.append(el("div", range(g), "note"));
+      row.append(what, action("Open", { open: g.id }));
+      parts.push(row);
+    }
+    if (!status.games.length) parts.push(el("div", "No games on offer.", "note"));
+  } else if (phase.lobby) {
+    const l = phase.lobby, g = games[l.game] || { players: [1, 1] };
+    parts.push(el("h1", title(l.game)), el("div", range(g), "note"), el("h2", "Aboard"),
+      people(l, l.opener));
+    const row = el("div", undefined, "row");
+    if (!seated(l)) {
+      row.append(action("Join", "join", l.seats.length < g.players[1]));
+    } else {
+      if (l.opener === player) {
+        row.append(action("Start", "start", l.seats.length >= g.players[0]));
+      } else {
+        row.append(el("span", "Waiting for the start…", "note"));
+      }
+      row.append(action("Leave", "leave", true, true));
+    }
+    parts.push(row);
+  } else if (phase.running) {
+    const r = phase.running, g = games[r.game] || { players: [1, 1], late: false };
+    parts.push(el("h1", title(r.game)), el("div", "is being played.", "note"), el("h2", "Playing"),
+      people(r));
+    if (g.late && r.seats.length < g.players[1]) parts.push(action("Join", "join"));
+  } else if (phase.over) {
+    const o = phase.over;
+    parts.push(el("h1", title(o.game) + ": over"));
+    if (o.outcome) {
+      if (o.outcome.text) parts.push(el("div", o.outcome.text));
+      for (const it of o.outcome.items) parts.push(item(it));
+    }
+    parts.push(el("h2", "Played"), people(o));
+  }
+  if (phase === "free" || phase.lobby) {
+    parts.push(el("h2", "Your name"));
+    const field = el("input");
+    field.maxLength = NAME;
+    field.value = name();
+    field.onchange = () => {
+      const given = field.value.trim().slice(0, NAME);
+      if (!given) return;
+      localStorage.setItem("name", given);
+      tell({ name: given });
+    };
+    parts.push(field);
+  }
+  parts.push(el("h2", "Display " + status.display));
+  // Typing goes on undisturbed: the field stays while the name is edited.
+  if (document.activeElement && document.activeElement.tagName === "INPUT" && box.contains(document.activeElement)) {
+    return;
+  }
+  box.replaceChildren(...parts);
+}
+
 // The state of the layout's controls, on every frame.
 function send(input) {
   let last = 0;
   const frame = (now) => {
     if (input.readyState !== "open" || !welcomed) return;
-    if (now - last >= 16) {
+    if (now - last >= 16 && playing()) {
       last = now;
       const b = {}, a = {};
       for (const c of layout ? layout.controls : []) {

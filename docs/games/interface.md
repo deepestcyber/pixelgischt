@@ -13,6 +13,8 @@ A game is a directory with `pixelgischt.toml` at its root:
 ```toml
 name = "Tracer"
 entry = "main.luau"
+players = [1, 8]
+late = true
 
 [images.pattern]
 file = "pattern.png"
@@ -24,6 +26,11 @@ frames = 4
 
 - `name`: shown when the game starts.
 - `entry`: the script that is run, relative to the directory.
+- `players`: the fewest and the most players the game seats, from 1 to at
+  most 64; `[1, 8]` when left out. A lobby starts by itself once the most
+  are seated; its opener can start it once the fewest are.
+- `late`: whether players may join while the game runs; `false` when left
+  out.
 - `images`: each by the name the script uses. `file` is a PNG; with
   `frames` greater than 1 the PNG holds the frames side by side, all of the
   same width. Fully transparent pixels are not drawn. With `phone = true`
@@ -129,9 +136,22 @@ The entry script returns a table:
 ```lua
 return {
 	start = function() ... end,   -- optional, once, before the first tick
+	join = function(player) ... end,  -- optional, a player joined late
+	leave = function(number) ... end, -- optional, a player left
 	tick = function(input) ... end,
 }
 ```
+
+Players open a game on their phones, join it in its lobby, and its opener
+starts it; the seated players are the game's players, `pg.players()` at
+`start`. Only their input reaches the game. While the game runs, a player
+may leave, and when the manifest says `late = true` others may join:
+before the next `tick`, the game's `join` gets `{ number, name }` of each
+newcomer and its `leave` the number of each player gone. The game ends
+when it calls `pg.over`, when all its players have left, or after 60
+seconds without input from them; the phones then show its outcome for 10
+seconds, while the game still runs without input, and the figurehead
+follows.
 
 The captain calls `tick` at a fixed rate (30 a second by default). `input`
 is a list of the players' inputs since the last tick, each a table
@@ -153,7 +173,9 @@ the display together.
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
 | `pg.layout(name)` | Shows layout `name` to every player, also those who come later. |
 | `pg.set{ ... }` | Sets controls for every player, also those who come later. |
-| `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p.motion`, whether their phone has a motion sensor; `p.number`. |
+| `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p.motion`, whether their phone has a motion sensor; `p.number`; `p.name`, the name they gave, `nil` when they are not seated. |
+| `pg.players()` | The players seated, by number: a list of `{ number, name }`. |
+| `pg.over(outcome)` | The game is over; `outcome` is a text, or `{ text = ..., list = { item, ... } }` with items as for a list control, such as the players in their order. The phones show it. Once said, later calls change nothing. |
 
 `pg.sprite` takes `image` (a name from the manifest; required), `frame`
 (from 0), `layer` (0 to 65535, higher is drawn over lower), `x`, `y` (top
@@ -217,8 +239,9 @@ nothing that reaches files, the network or the operating system.
 
 ## Limits
 
-A game that breaks one of these fails: it ends, its sprites are cleared, and
-after two seconds it starts anew.
+A game that breaks one of these fails: it ends, its sprites are cleared,
+the phones show it over without an outcome, and after two seconds the
+figurehead starts anew.
 
 | What | Limit |
 | --- | --- |
@@ -242,8 +265,16 @@ target/release/captain --game games/tracer     # runs target/release/helm
 target/release/sailor --captain 127.0.0.1:1339
 ```
 
+The captain offers the games given with `--game DIR` (repeat for several,
+`games/tracer` by default) by the name of their directory, and shows the
+figurehead, `--figurehead DIR` (`games/tracer` by default), while nothing
+is played. The figurehead takes anyone's input.
+
 Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
+What phones ask for works there too: `open PLAYER GAME`, `join PLAYER`,
+`start PLAYER`, `leave PLAYER`, such as `open 1 tracer` and `start 1`; a
+player there is called `Player N`.
 
 The captain may have several displays, `--display NAME=HOST:PORT` each, the
 first `drydock=127.0.0.1:1337` by default; the crew draws on one at a time,
@@ -252,6 +283,9 @@ game and starts it anew there. The displays can come from a file instead,
 `--config captain.toml`:
 
 ```toml
+figurehead = "games/tracer"
+games = ["games/tracer", "games/pirates"]
+
 [[displays]]
 name = "hall"
 address = "10.0.0.5:1337"

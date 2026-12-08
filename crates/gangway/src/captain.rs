@@ -28,7 +28,7 @@ pub enum CaptainError {
     #[error("the captain closed the connection")]
     Closed,
     #[error("the captain said {0:?} out of turn")]
-    OutOfTurn(Signal),
+    OutOfTurn(Box<Signal>),
 }
 
 /// Keeps a connection to the captain at `addr` and passes `hails` on, until
@@ -67,7 +67,7 @@ pub fn serve(
             board.welcome(displays, rate);
         }
         Some(Signal::Refused { reason }) => return Err(CaptainError::Refused(reason)),
-        Some(other) => return Err(CaptainError::OutOfTurn(other)),
+        Some(other) => return Err(CaptainError::OutOfTurn(Box::new(other))),
         None => return Err(CaptainError::Closed),
     }
     let done = AtomicBool::new(false);
@@ -89,7 +89,7 @@ pub fn serve(
     })
 }
 
-/// Notes the controllers the captain sends, until it goes.
+/// Notes what the captain sends, until it goes.
 fn listen(from: &mut BufReader<TcpStream>, board: &Board) -> Result<(), CaptainError> {
     loop {
         match read_frame::<Signal>(from)? {
@@ -98,7 +98,8 @@ fn listen(from: &mut BufReader<TcpStream>, board: &Board) -> Result<(), CaptainE
                 pictures,
             }) => board.post(controller, pictures),
             Some(Signal::Rig(rig)) => board.rig(rig),
-            Some(other) => return Err(CaptainError::OutOfTurn(other)),
+            Some(Signal::Status(status)) => board.status(status),
+            Some(other) => return Err(CaptainError::OutOfTurn(Box::new(other))),
             None => return Err(CaptainError::Closed),
         }
     }

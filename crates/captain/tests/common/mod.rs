@@ -14,9 +14,10 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use captain::bridge::{self, Call, Displays, Helm, Pace};
+use captain::bridge::{self, Bridge, Call, Displays, Helm, Pace};
 use captain::crew::{Crew, Station};
 use captain::gangway::Notice;
+use captain::quarters::{Quarters, Rules};
 use captain::sailor::serve;
 use drydock::canvas::Canvas;
 use drydock::server;
@@ -101,11 +102,11 @@ impl Display {
 
 /// Helms as threads, over pipes: the same as the process, without the need
 /// to build it first.
-pub fn helms(dir: PathBuf) -> impl Fn() -> io::Result<Helm> {
-    move || {
+pub fn helms(dir: &Path) -> io::Result<Helm> {
+    {
         let (from_captain, to) = io::pipe()?;
         let (from, mut to_captain) = io::pipe()?;
-        let dir = dir.clone();
+        let dir = dir.to_path_buf();
         thread::spawn(move || {
             let mut input = BufReader::new(from_captain);
             let _ = helm::run::run(&dir, &mut input, &mut to_captain, Default::default());
@@ -188,15 +189,18 @@ impl Captain {
                     },
                 };
                 let notice = Notice::new();
-                bridge::command(
-                    &helms(game),
-                    &crew,
-                    &displays,
-                    &received,
-                    &notice,
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew: &crew,
+                    displays: &displays,
+                    calls: &received,
+                    notice: &notice,
                     pace,
-                    &stop,
-                );
+                    stop: &stop,
+                };
+                // The game alone, as the figurehead.
+                let mut quarters = Quarters::new(game, vec![], Rules::default());
+                bridge::command(&bridge, &mut quarters);
             })
         };
         Captain {

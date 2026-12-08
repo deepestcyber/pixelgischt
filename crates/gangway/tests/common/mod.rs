@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use gangway::link::{Happening, Link};
 use gangway::phone::{CONTROL, INPUT, ToPhone};
+use pixelgischt::quarters::Status;
 use str0m::change::SdpPendingOffer;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 
@@ -20,8 +21,10 @@ pub struct Phone {
     pending: Option<SdpPendingOffer>,
     pub ctl: Option<ChannelId>,
     pub input: Option<ChannelId>,
-    /// Messages that came on `ctl`.
+    /// Messages that came on `ctl`, but the state of play.
     pub said: Vec<ToPhone>,
+    /// The states of play that came on `ctl`.
+    pub statuses: Vec<Status>,
     /// Binary messages that came on `ctl`: the images.
     pub chunks: Vec<Vec<u8>>,
     seq: u64,
@@ -49,6 +52,7 @@ impl Phone {
             ctl: None,
             input: None,
             said: Vec::new(),
+            statuses: Vec::new(),
             chunks: Vec::new(),
             seq: 0,
         };
@@ -73,9 +77,10 @@ impl Phone {
                         id,
                         binary: false,
                         data,
-                    } if Some(id) == self.ctl => {
-                        self.said.push(serde_json::from_slice(&data).unwrap());
-                    }
+                    } if Some(id) == self.ctl => match serde_json::from_slice(&data).unwrap() {
+                        ToPhone::Status(status) => self.statuses.push(status),
+                        said => self.said.push(said),
+                    },
                     Happening::Data {
                         id,
                         binary: true,
@@ -92,17 +97,17 @@ impl Phone {
         self.pump_until(|p| p.ctl.is_some() && p.input.is_some());
     }
 
-    /// Says hello with `seat`, without a motion sensor, and returns
+    /// Says hello with `ticket`, without a motion sensor, and returns
     /// gangway's answer.
-    pub fn hello(&mut self, version: u32, seat: &str) -> ToPhone {
-        self.hello_with(version, seat, false)
+    pub fn hello(&mut self, version: u32, ticket: &str) -> ToPhone {
+        self.hello_with(version, ticket, false)
     }
 
-    /// Says hello with `seat` and whether the phone has a motion sensor,
+    /// Says hello with `ticket` and whether the phone has a motion sensor,
     /// and returns gangway's answer.
-    pub fn hello_with(&mut self, version: u32, seat: &str, motion: bool) -> ToPhone {
+    pub fn hello_with(&mut self, version: u32, ticket: &str, motion: bool) -> ToPhone {
         self.say(&format!(
-            r#"{{"hello":{{"version":{version},"seat":"{seat}","motion":{motion}}}}}"#
+            r#"{{"hello":{{"version":{version},"ticket":"{ticket}","motion":{motion}}}}}"#
         ));
         self.next()
     }
@@ -123,7 +128,13 @@ impl Phone {
         game
     }
 
-    /// The next message on `ctl` not yet taken.
+    /// The next state of play not yet taken.
+    pub fn status(&mut self) -> Status {
+        self.pump_until(|p| !p.statuses.is_empty());
+        self.statuses.remove(0)
+    }
+
+    /// The next message on `ctl` not yet taken, but the state of play.
     pub fn next(&mut self) -> ToPhone {
         self.pump_until(|p| !p.said.is_empty());
         self.said.remove(0)

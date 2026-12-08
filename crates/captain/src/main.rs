@@ -10,12 +10,15 @@ use clap::Parser;
 use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
 
-use captain::bridge::{self, Displays, Pace};
+use captain::bridge::{self, Bridge, Displays, Pace};
 use captain::config::Config;
 use captain::crew::{Crew, Station};
 use captain::gangway::{self, Notice, Terms};
 use captain::input;
+use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
+use helm::manifest::Manifest;
+use pixelgischt::quarters::Offering;
 
 /// Waits between attempts to reach the display.
 const RETRY: Duration = Duration::from_secs(1);
@@ -29,6 +32,23 @@ fn main() -> anyhow::Result<()> {
             .with_file_name("helm"),
     };
     let list = config.displays()?;
+    let games = config.games()?;
+    let mut berths = Vec::new();
+    for (id, dir) in games.offered {
+        let manifest =
+            Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
+        println!("captain: offering {id}: {}", manifest.name);
+        berths.push(Berth {
+            offering: Offering {
+                id,
+                name: manifest.name,
+                players: manifest.players,
+                late: manifest.late,
+            },
+            dir,
+        });
+    }
+    let mut quarters = Quarters::new(games.figurehead, berths, Rules::default());
     let (name, address) = list[0].clone();
     let displays = Displays {
         addresses: list.into_iter().collect(),
@@ -83,16 +103,17 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || gangway::listen(gangways, terms, notice, send))
             .context("starting the gangway thread")?;
     }
-    let launch = bridge::spawn(helm, config.game);
-    bridge::command(
-        &launch,
-        &crew,
-        &displays,
-        &input,
-        &notice,
-        Pace::at(config.tick_rate),
-        &stop,
-    );
+    let launch = bridge::spawn(helm);
+    let bridge = Bridge {
+        launch: &launch,
+        crew: &crew,
+        displays: &displays,
+        calls: &input,
+        notice: &notice,
+        pace: Pace::at(config.tick_rate),
+        stop: &stop,
+    };
+    bridge::command(&bridge, &mut quarters);
     Ok(())
 }
 

@@ -6,7 +6,7 @@
 //! limit, and the whole script a memory limit (ADR 13).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use mlua::{
 use pixelgischt::controller::{
     self, Change, Controller, Cooldown, Item, Kind, MOTION, Picture as Phone, Setting,
 };
-use pixelgischt::game::{Input, Weights};
+use pixelgischt::game::{Event, Input, Outcome, Player as Seat, Weights};
 use pixelgischt::protocol::{End, Order};
 
 use crate::deck::{Deck, Limits, Picture, Spec};
@@ -136,6 +136,10 @@ struct Panel {
     motion: HashMap<u32, bool>,
     /// Cooldowns set so far.
     cooldowns: u64,
+    /// The players seated, by number, with their names.
+    players: BTreeMap<u32, String>,
+    /// How the game ended, once the script said so.
+    over: Option<Outcome>,
 }
 
 type Shared = Rc<RefCell<Panel>>;
@@ -148,6 +152,41 @@ impl Panel {
             )));
         }
         self.changes.push(change);
+        Ok(())
+    }
+
+    /// `pg.over(text)` or `pg.over{ text = …, list = { items } }`.
+    fn over(&mut self, value: Value) -> mlua::Result<()> {
+        let fail = |what: &str| Err(mlua::Error::runtime(format!("pg.over: {what}")));
+        let (text, list) = match value {
+            Value::Nil => (None, None),
+            Value::String(s) => (Some(s.to_str()?.to_string()), None),
+            Value::Table(t) => (
+                t.get::<Option<String>>("text")?,
+                t.get::<Option<Table>>("list")?,
+            ),
+            _ => return fail("takes a text or { text, list }"),
+        };
+        let text = text.unwrap_or_default();
+        if text.chars().count() > controller::MAX_TEXT {
+            return fail(&format!(
+                "a text of more than {} characters",
+                controller::MAX_TEXT
+            ));
+        }
+        let mut items = Vec::new();
+        if let Some(list) = list {
+            for item in list.sequence_values::<Table>() {
+                items.push(self.read_item(&item?)?);
+            }
+        }
+        if items.len() > controller::MAX_ITEMS {
+            return fail(&format!(
+                "a list of more than {} items",
+                controller::MAX_ITEMS
+            ));
+        }
+        self.over = Some(Outcome { text, items });
         Ok(())
     }
 
@@ -380,6 +419,9 @@ struct Player {
 impl UserData for Player {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("number", |_, p| Ok(p.n));
+        fields.add_field_method_get("name", |_, p| {
+            Ok(p.panel.borrow().players.get(&p.n).cloned())
+        });
         fields.add_field_method_get("motion", |_, p| {
             Ok(p.panel.borrow().motion.get(&p.n).copied().unwrap_or(false))
         });
@@ -410,12 +452,13 @@ pub struct Game {
 
 impl Game {
     /// Loads the game in `dir` for a display of `size`, starting at `t` on
-    /// the captain's clock, and runs its `start`. Returns the game and its
-    /// first orders, images first.
+    /// the captain's clock with `players` seated, and runs its `start`.
+    /// Returns the game and its first orders, images first.
     pub fn load(
         dir: &Path,
         size: (u32, u32),
         t: u64,
+        players: &[Seat],
         budget: Budget,
     ) -> Result<(Game, String, Vec<Order>), GameError> {
         let manifest = Manifest::read(dir)?;
@@ -442,6 +485,8 @@ impl Game {
             changes: Vec::new(),
             motion: HashMap::new(),
             cooldowns: 0,
+            players: players.iter().map(|p| (p.number, p.name.clone())).collect(),
+            over: None,
         }));
 
         // Only libraries without access to the system; Luau has no io.
@@ -517,16 +562,74 @@ impl Game {
         std::mem::take(&mut self.panel.borrow_mut().changes)
     }
 
+    /// How the game ended, once it said so: taken once.
+    pub fn over(&mut self) -> Option<Outcome> {
+        self.panel.borrow_mut().over.take()
+    }
+
     /// The weights of the sprites created by the start or the last tick,
     /// where not 1 (ADR 17).
     pub fn weights(&mut self) -> Weights {
         std::mem::take(&mut self.weights)
     }
 
-    /// Runs a tick at `t` on the captain's clock with `input`; returns the
-    /// orders the game gave.
-    pub fn tick(&mut self, t: u64, input: &[Input]) -> Result<Vec<Order>, GameError> {
+    /// Runs a tick at `t` on the captain's clock: first the script's
+    /// `join` and `leave` for `events`, then its `tick` with `input`;
+    /// returns the orders the game gave.
+    pub fn tick(
+        &mut self,
+        t: u64,
+        events: &[Event],
+        input: &[Input],
+    ) -> Result<Vec<Order>, GameError> {
         self.deck.borrow_mut().advance(t);
+        self.deadline.set(Instant::now() + self.budget.tick);
+        let called = self.events(events).and_then(|()| self.call_tick(input));
+        // Orders of a failed tick are not sent.
+        let (orders, weights) = {
+            let mut deck = self.deck.borrow_mut();
+            (deck.take_orders(), deck.take_weights())
+        };
+        if called.is_err() {
+            let mut panel = self.panel.borrow_mut();
+            panel.changes.clear();
+            panel.over = None;
+        }
+        called?;
+        self.weights = weights;
+        Ok(orders)
+    }
+
+    /// Seats and unseats the players of `events`, telling the script.
+    fn events(&mut self, events: &[Event]) -> Result<(), GameError> {
+        for event in events {
+            match event {
+                Event::Join(player) => {
+                    self.panel
+                        .borrow_mut()
+                        .players
+                        .insert(player.number, player.name.clone());
+                    if let Value::Function(join) = self.module.get::<Value>("join")? {
+                        join.call::<()>(self.seat(player.number, &player.name)?)?;
+                    }
+                }
+                Event::Leave(number) => {
+                    self.panel.borrow_mut().players.remove(number);
+                    if let Value::Function(leave) = self.module.get::<Value>("leave")? {
+                        leave.call::<()>(*number)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `{ number, name }` for the script.
+    fn seat(&self, number: u32, name: &str) -> mlua::Result<Table> {
+        seat(&self.lua, number, name)
+    }
+
+    fn call_tick(&mut self, input: &[Input]) -> Result<(), GameError> {
         {
             let mut panel = self.panel.borrow_mut();
             for event in input.iter().filter(|e| e.control == MOTION) {
@@ -541,21 +644,18 @@ impl Game {
             e.set("value", event.value)?;
             events.set(i + 1, e)?;
         }
-        self.deadline.set(Instant::now() + self.budget.tick);
         let tick: Function = self.module.get("tick")?;
-        let called = tick.call::<()>(events);
-        // Orders of a failed tick are not sent.
-        let (orders, weights) = {
-            let mut deck = self.deck.borrow_mut();
-            (deck.take_orders(), deck.take_weights())
-        };
-        if called.is_err() {
-            self.panel.borrow_mut().changes.clear();
-        }
-        called?;
-        self.weights = weights;
-        Ok(orders)
+        tick.call::<()>(events)?;
+        Ok(())
     }
+}
+
+/// A seated player as the script sees it: `{ number, name }`.
+fn seat(lua: &Lua, number: u32, name: &str) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("number", number)?;
+    t.set("name", name)?;
+    Ok(t)
 }
 
 /// The table `pg`.
@@ -616,6 +716,22 @@ fn interface(
     pg.set(
         "set",
         lua.create_function(move |lua, values: Table| p.borrow_mut().set(lua, None, values))?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "players",
+        lua.create_function(move |lua, ()| {
+            let players = lua.create_table()?;
+            for (i, (number, name)) in p.borrow().players.iter().enumerate() {
+                players.set(i + 1, seat(lua, *number, name)?)?;
+            }
+            Ok(players)
+        })?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "over",
+        lua.create_function(move |_, value: Value| p.borrow_mut().over(value))?,
     )?;
     let p = Rc::clone(panel);
     pg.set(
@@ -689,7 +805,7 @@ mod tests {
     }
 
     fn load(script: &str) -> Result<(Game, String, Vec<Order>), GameError> {
-        Game::load(&game(script, &[]), (64, 48), START, quick())
+        Game::load(&game(script, &[]), (64, 48), START, &[], quick())
     }
 
     #[test]
@@ -739,14 +855,14 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(game.tick(START + 100_000, &[]).unwrap(), []);
+        assert_eq!(game.tick(START + 100_000, &[], &[]).unwrap(), []);
         let turn = Input {
             player: 1,
             control: "turn".into(),
             value: 1.0,
         };
         assert_eq!(
-            game.tick(START + 500_000, &[turn]).unwrap(),
+            game.tick(START + 500_000, &[], &[turn]).unwrap(),
             [
                 Order::Move {
                     sprite: 1,
@@ -783,7 +899,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let orders = game.tick(START + 250_000, &[]).unwrap();
+        let orders = game.tick(START + 250_000, &[], &[]).unwrap();
         assert_eq!(orders.len(), 4, "{orders:?}");
     }
 
@@ -804,9 +920,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(game.weights(), [(1, 0.5)]);
-        game.tick(START, &[]).unwrap();
+        game.tick(START, &[], &[]).unwrap();
         assert_eq!(game.weights(), [(2, 0.1)]);
-        assert!(game.tick(START, &[]).is_err());
+        assert!(game.tick(START, &[], &[]).is_err());
         assert_eq!(game.weights(), []);
     }
 
@@ -827,25 +943,25 @@ mod tests {
             "#,
         )
         .unwrap();
-        let failed = game.tick(START, &[]).unwrap_err().to_string();
+        let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
         assert!(failed.contains("broken"), "{failed}");
         // A wrong value from the script is the script's error.
         let (mut game, _, _) =
             load(r#"return { tick = function() pg.sprite{image = "kraken"} end }"#).unwrap();
-        let failed = game.tick(START, &[]).unwrap_err().to_string();
+        let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
         assert!(failed.contains("kraken"), "{failed}");
         let (mut game, _, _) = load(
             r#"return { tick = function() pg.sprite{image = "ship"}:animate(1, "spin") end }"#,
         )
         .unwrap();
-        assert!(game.tick(START, &[]).is_err());
+        assert!(game.tick(START, &[], &[]).is_err());
     }
 
     #[test]
     fn a_script_that_loops_is_stopped() {
         let (mut game, _, _) = load("return { tick = function() while true do end end }").unwrap();
         let started = Instant::now();
-        let failed = game.tick(START, &[]).unwrap_err().to_string();
+        let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
         assert!(failed.contains("took too long"), "{failed}");
         assert!(started.elapsed() < Duration::from_secs(2));
         // Also while loading.
@@ -863,7 +979,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert!(game.tick(START, &[]).is_err());
+        assert!(game.tick(START, &[], &[]).is_err());
     }
 
     #[test]
@@ -882,7 +998,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        game.tick(START, &[]).unwrap();
+        game.tick(START, &[], &[]).unwrap();
     }
 
     #[test]
@@ -896,11 +1012,16 @@ mod tests {
             "#,
             &[("lib/helper.luau", b"print('loaded') return { answer = 42 }")],
         );
-        Game::load(&dir, (64, 48), START, quick()).unwrap();
+        Game::load(&dir, (64, 48), START, &[], quick()).unwrap();
     }
 
     /// A game with a controller of two layouts and the phone image `ship`.
     fn panel(script: &str) -> Result<(Game, String, Vec<Order>), GameError> {
+        seated(script, &[])
+    }
+
+    /// [`panel`] with `players` seated.
+    fn seated(script: &str, players: &[Seat]) -> Result<(Game, String, Vec<Order>), GameError> {
         let manifest = br#"
 name = "Panel"
 entry = "main.luau"
@@ -943,7 +1064,7 @@ area = [50, 50, 50, 50]
             ("main.luau", script.as_bytes()),
             ("ship.png", &image),
         ]);
-        Game::load(&dir, (64, 48), START, quick())
+        Game::load(&dir, (64, 48), START, players, quick())
     }
 
     fn number(v: f32) -> Setting {
@@ -1010,7 +1131,7 @@ area = [50, 50, 50, 50]
                 },
             ]))
         );
-        game.tick(START, &[]).unwrap();
+        game.tick(START, &[], &[]).unwrap();
         let changes = game.changes();
         let set = |player, control: &str, setting| Change::Set {
             player,
@@ -1091,8 +1212,8 @@ area = [50, 50, 50, 50]
             control: MOTION.into(),
             value,
         };
-        game.tick(START, &[motion(1, 1.0)]).unwrap();
-        let failed = game.tick(START, &[motion(2, 0.0)]).unwrap_err();
+        game.tick(START, &[], &[motion(1, 1.0)]).unwrap();
+        let failed = game.tick(START, &[], &[motion(2, 0.0)]).unwrap_err();
         assert!(failed.to_string().contains("seen both"), "{failed}");
     }
 
@@ -1101,7 +1222,7 @@ area = [50, 50, 50, 50]
         let fails = |line: &str, why: &str| {
             let script = format!("return {{ tick = function() {line} end }}");
             let (mut game, _, _) = panel(&script).unwrap();
-            let failed = game.tick(START, &[]).unwrap_err().to_string();
+            let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
             assert!(failed.contains(why), "{line}: {failed}");
             assert!(game.changes().is_empty(), "{line}");
         };
@@ -1129,8 +1250,114 @@ area = [50, 50, 50, 50]
             "items",
         );
         fails(r#"pg.player(0)"#, "no player");
+        fails(r#"pg.over(1)"#, "pg.over");
+        fails(r#"pg.over(string.rep("x", 257))"#, "characters");
+        fails(
+            r#"pg.over{ list = { { image = "rock" } } }"#,
+            "phone = true",
+        );
         fails(r#"for i = 1, 1001 do pg.layout("lobby") end"#, "changes");
         // Changes of a failed tick are not sent.
         fails(r#"pg.layout("lobby") error("sunk")"#, "sunk");
+    }
+
+    fn anna() -> Seat {
+        Seat {
+            number: 1,
+            name: "Anna".into(),
+        }
+    }
+
+    #[test]
+    fn players_come_and_go() {
+        let (mut game, _, _) = seated(
+            r#"
+            local log = {}
+            local function names()
+                local out = {}
+                for _, p in pg.players() do table.insert(out, p.number .. "=" .. p.name) end
+                return table.concat(out, ",")
+            end
+            return {
+                start = function() table.insert(log, "start " .. names()) end,
+                join = function(p)
+                    table.insert(log, "join " .. p.number .. " " .. p.name .. " " .. names())
+                end,
+                leave = function(n)
+                    table.insert(log, "leave " .. n .. " " .. tostring(pg.player(n).name))
+                end,
+                tick = function()
+                    assert(pg.player(1).name == "Anna")
+                    error(table.concat(log, "; "))
+                end,
+            }
+            "#,
+            &[anna()],
+        )
+        .unwrap();
+        let bo = Seat {
+            number: 2,
+            name: "Bo".into(),
+        };
+        let failed = game
+            .tick(START, &[Event::Join(bo), Event::Leave(2)], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failed.contains("start 1=Anna; join 2 Bo 1=Anna,2=Bo; leave 2 nil"),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn join_and_leave_are_optional() {
+        let (mut game, _, _) = seated(
+            "return { tick = function() assert(#pg.players() == 1 and pg.players()[1].number == 2) end }",
+            &[anna()],
+        )
+        .unwrap();
+        let bo = Seat {
+            number: 2,
+            name: "Bo".into(),
+        };
+        game.tick(START, &[Event::Join(bo), Event::Leave(1)], &[])
+            .unwrap();
+    }
+
+    #[test]
+    fn the_game_says_when_it_is_over() {
+        let (mut game, _, _) = panel(
+            r#"
+            local n = 0
+            return { tick = function()
+                n += 1
+                if n == 1 then pg.over("Draw") end
+                if n == 2 then
+                    pg.over{ text = "Anna wins", list = { { image = "ship", text = "Anna" } } }
+                end
+                if n == 3 then pg.over() error("sunk") end
+            end }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(game.over(), None);
+        game.tick(START, &[], &[]).unwrap();
+        assert_eq!(
+            game.over(),
+            Some(Outcome {
+                text: "Draw".into(),
+                items: vec![]
+            })
+        );
+        // Taken once.
+        assert_eq!(game.over(), None);
+        game.tick(START, &[], &[]).unwrap();
+        let over = game.over().unwrap();
+        assert_eq!(over.text, "Anna wins");
+        assert_eq!(over.items[0].image, "ship");
+        assert_eq!(over.items[0].text, "Anna");
+        // Not from a failed tick.
+        assert!(game.tick(START, &[], &[]).is_err());
+        assert_eq!(game.over(), None);
     }
 }

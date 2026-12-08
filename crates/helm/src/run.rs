@@ -30,10 +30,16 @@ pub fn run(
     out: &mut impl Write,
     budget: Budget,
 ) -> Result<(), HelmError> {
-    let Some(Command::Start { width, height, t }) = read_frame(input)? else {
+    let Some(Command::Start {
+        width,
+        height,
+        t,
+        players,
+    }) = read_frame(input)?
+    else {
         return Err(HelmError::NoStart);
     };
-    let (mut game, name, orders) = match Game::load(dir, (width, height), t, budget) {
+    let (mut game, name, orders) = match Game::load(dir, (width, height), t, &players, budget) {
         Ok(loaded) => loaded,
         Err(e) => return fail(out, e.to_string()),
     };
@@ -52,10 +58,16 @@ pub fn run(
     while let Some(command) = read_frame(input)? {
         match command {
             Command::Start { .. } => return Err(HelmError::StartAgain),
-            Command::Tick { n, t, input } => match game.tick(t, &input) {
+            Command::Tick {
+                n,
+                t,
+                events,
+                input,
+            } => match game.tick(t, &events, &input) {
                 Ok(orders) => {
                     let weights = game.weights();
                     let changes = game.changes();
+                    let over = game.over();
                     answer(
                         out,
                         &Answer::Orders {
@@ -63,6 +75,7 @@ pub fn run(
                             orders,
                             weights,
                             changes,
+                            over,
                         },
                     )?
                 }
@@ -123,12 +136,14 @@ mod tests {
         width: 10,
         height: 10,
         t: 0,
+        players: vec![],
     };
 
     fn tick(n: u64, input: Vec<Input>) -> Command {
         Command::Tick {
             n,
             t: n * 1000,
+            events: vec![],
             input,
         }
     }
@@ -156,6 +171,7 @@ mod tests {
                     orders: vec![],
                     weights: vec![],
                     changes: vec![],
+                    over: None,
                 },
             ]
         );

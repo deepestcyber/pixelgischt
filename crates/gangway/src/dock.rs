@@ -13,7 +13,7 @@ use pixelgischt::gangway::Hail;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
-use crate::board::{Board, Seats};
+use crate::board::{Board, Tickets};
 use crate::link::Link;
 use crate::phone;
 
@@ -115,7 +115,7 @@ impl Dock {
 
 /// Fetches offers for the displays the captain named on `board` until
 /// `stop` is set, and serves each phone in a thread of its own, on a socket
-/// at `ip`. A phone becomes a player by its seat, when it says hello.
+/// at `ip`. A phone becomes a player by its ticket, when it says hello.
 pub fn run(
     dock: &Dock,
     ip: IpAddr,
@@ -123,7 +123,7 @@ pub fn run(
     hails: &Sender<Hail>,
     stop: &Arc<AtomicBool>,
 ) {
-    let seats = Arc::new(Seats::new());
+    let tickets = Arc::new(Tickets::new());
     while !stop.load(Ordering::Relaxed) {
         let names = board.displays();
         if names.is_empty() {
@@ -160,16 +160,16 @@ pub fn run(
         let display = offer.display;
         let at = link.local();
         println!("gangway: a phone at display {display}, served at {at}");
-        let (board, seats, hails, stop) = (
+        let (board, tickets, hails, stop) = (
             Arc::clone(board),
-            Arc::clone(&seats),
+            Arc::clone(&tickets),
             hails.clone(),
             Arc::clone(stop),
         );
         let spawned = thread::Builder::new()
             .name(format!("phone-{at}"))
             .spawn(
-                move || match phone::serve(link, &display, &board, &seats, &hails, &stop) {
+                move || match phone::serve(link, &display, &board, &tickets, &hails, &stop) {
                     Ok(()) => println!("gangway: the phone served at {at} is gone"),
                     Err(e) => eprintln!("gangway: the phone served at {at}: {e}"),
                 },

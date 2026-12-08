@@ -1,4 +1,4 @@
-//! A phone connects to gangway over WebRTC, is greeted by its seat, gets
+//! A phone connects to gangway over WebRTC, is greeted by its ticket, gets
 //! the game's controller, layout, settings and images, and its controls
 //! become input once per tick.
 
@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{LOCAL, Phone};
-use gangway::board::{Board, Seats};
+use gangway::board::{Board, Tickets};
 use gangway::link::Link;
 use gangway::phone::{self, CHUNK, PictureInfo, ToPhone, VERSION};
 use pixelgischt::controller::{
@@ -23,8 +23,9 @@ use pixelgischt::controller::{
 };
 use pixelgischt::game::Input;
 use pixelgischt::gangway::Hail;
+use pixelgischt::quarters::{Phase, Request, Status};
 
-const SEAT: &str = "seat0123456789ab";
+const TICKET: &str = "ticket0123456789";
 
 fn control(name: &str, kind: Kind) -> Control {
     Control {
@@ -70,7 +71,7 @@ fn ship() -> Controller {
 /// What the phones of one gangway share.
 struct Gangway {
     board: Arc<Board>,
-    seats: Arc<Seats>,
+    tickets: Arc<Tickets>,
     hails: mpsc::Sender<Hail>,
     stop: Arc<AtomicBool>,
 }
@@ -85,7 +86,7 @@ impl Gangway {
         let (hails, input) = mpsc::channel();
         let gangway = Gangway {
             board,
-            seats: Arc::new(Seats::new()),
+            tickets: Arc::new(Tickets::new()),
             hails,
             stop: Arc::new(AtomicBool::new(false)),
         };
@@ -98,14 +99,14 @@ impl Gangway {
         let (mut phone, offer) = Phone::new();
         let (link, answer) = Link::answer(LOCAL, &offer).unwrap();
         let served = {
-            let (board, seats, hails, stop) = (
+            let (board, tickets, hails, stop) = (
                 Arc::clone(&self.board),
-                Arc::clone(&self.seats),
+                Arc::clone(&self.tickets),
                 self.hails.clone(),
                 Arc::clone(&self.stop),
             );
             thread::spawn(move || {
-                phone::serve(link, "hall", &board, &seats, &hails, &stop).unwrap()
+                phone::serve(link, "hall", &board, &tickets, &hails, &stop).unwrap()
             })
         };
         phone.accept(&answer);
@@ -166,7 +167,7 @@ fn event(player: u32, control: &str, value: f32) -> Hail {
 fn the_player_comes_aboard_and_presses_become_input() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
-    assert_eq!(phone.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     assert_eq!(
         phone.next(),
         ToPhone::Game {
@@ -179,13 +180,14 @@ fn the_player_comes_aboard_and_presses_become_input() {
         next(&mut phone, &input),
         Hail::Aboard {
             player: 1,
-            display: "hall".into()
+            display: "hall".into(),
+            name: "Player 1".into(),
         }
     );
     // The game learns that the phone has no motion sensor.
     assert_eq!(hail(&mut phone, &input, true), event(1, MOTION, 0.0));
     // Greeted again: aboard already, and the game comes again.
-    assert_eq!(phone.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     phone.game();
     phone.state(r#"{"turn":[0,false]}"#);
     phone.state(r#"{"turn":[1,true]}"#);
@@ -201,18 +203,71 @@ fn the_player_comes_aboard_and_presses_become_input() {
 }
 
 #[test]
+fn the_player_names_themself_asks_and_sees_the_state_of_play() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    phone.say(&format!(
+        r#"{{"hello":{{"version":{VERSION},"ticket":"{TICKET}","name":" Anna\u0007 "}}}}"#
+    ));
+    assert_eq!(phone.next(), ToPhone::Welcome { player: 1 });
+    phone.game();
+    // The state of play, as the captain posted it: none yet.
+    assert_eq!(phone.status(), Status::default());
+    let aboard = |name: &str| Hail::Aboard {
+        player: 1,
+        display: "hall".into(),
+        name: name.into(),
+    };
+    assert_eq!(next(&mut phone, &input), aboard("Anna"));
+    phone.say(r#"{"name":"Captain Herrings X"}"#);
+    assert_eq!(next(&mut phone, &input), aboard("Captain Herrings"));
+    phone.say(r#"{"name":""}"#);
+    assert_eq!(next(&mut phone, &input), aboard("Player 1"));
+    phone.say(r#"{"request":{"open":"race"}}"#);
+    assert_eq!(
+        next(&mut phone, &input),
+        Hail::Request {
+            player: 1,
+            request: Request::Open("race".into())
+        }
+    );
+    let lobby = Status {
+        display: "hall".into(),
+        games: vec![],
+        phase: Phase::Lobby {
+            game: "race".into(),
+            opener: 1,
+            seats: vec![],
+        },
+    };
+    gangway.board.status(lobby.clone());
+    assert_eq!(phone.status(), lobby);
+    gangway.stop(served);
+}
+
+#[test]
+fn names_and_requests_before_the_greeting_are_ignored() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    phone.say(r#"{"name":"Anna"}"#);
+    phone.say(r#"{"request":"join"}"#);
+    quiet(&mut phone, &input);
+    gangway.stop(served);
+}
+
+#[test]
 fn a_phone_that_comes_back_is_the_same_player() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut first, first_served) = gangway.connect();
-    assert_eq!(first.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
+    assert_eq!(first.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     let (mut other, other_served) = gangway.connect();
     assert_eq!(
-        other.hello(VERSION, "another0seat0abc"),
+        other.hello(VERSION, "another0ticket00"),
         ToPhone::Welcome { player: 2 }
     );
-    // The page reloaded: a new connection with the seat it keeps.
+    // The page reloaded: a new connection with the ticket it keeps.
     let (mut again, again_served) = gangway.connect();
-    assert_eq!(again.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
+    assert_eq!(again.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     // Each connection comes aboard.
     let mut aboard = Vec::new();
     while aboard.len() < 3 {
@@ -249,7 +304,7 @@ fn hull(player: Option<u32>, value: f32) -> Change {
 fn the_phone_gets_each_new_game_layout_and_setting() {
     let (gangway, _input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
-    phone.hello(VERSION, SEAT);
+    phone.hello(VERSION, TICKET);
     phone.game();
     gangway.board.post(ship(), vec![]);
     assert_eq!(
@@ -306,7 +361,7 @@ fn the_phone_gets_each_new_game_layout_and_setting() {
 fn a_motion_sensor_brings_the_wheel() {
     let (gangway, input) = Gangway::new(ship(), vec![]);
     let (mut phone, served) = gangway.connect();
-    phone.hello_with(VERSION, SEAT, true);
+    phone.hello_with(VERSION, TICKET, true);
     phone.next();
     assert_eq!(phone.next(), ToPhone::Layout(Some("wheel".into())));
     next(&mut phone, &input);
@@ -331,7 +386,7 @@ fn the_phone_gets_the_pictures() {
     };
     let (gangway, _input) = Gangway::new(turn(), vec![picture]);
     let (mut phone, served) = gangway.connect();
-    phone.hello(VERSION, SEAT);
+    phone.hello(VERSION, TICKET);
     assert_eq!(
         phone.next(),
         ToPhone::Game {
@@ -355,11 +410,11 @@ fn the_phone_gets_the_pictures() {
 }
 
 #[test]
-fn an_old_page_or_a_bad_seat_is_refused_and_its_presses_ignored() {
+fn an_old_page_or_a_bad_ticket_is_refused_and_its_presses_ignored() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
     assert!(matches!(
-        phone.hello(VERSION + 1, SEAT),
+        phone.hello(VERSION + 1, TICKET),
         ToPhone::Refused { .. }
     ));
     assert!(matches!(
@@ -376,7 +431,7 @@ fn an_old_page_or_a_bad_seat_is_refused_and_its_presses_ignored() {
 fn controls_the_layout_does_not_have_are_ignored() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
-    phone.hello(VERSION, SEAT);
+    phone.hello(VERSION, TICKET);
     assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
     phone.state(r#"{"fire":[3,false]}"#);
     quiet(&mut phone, &input);
@@ -389,7 +444,7 @@ fn presses_before_the_greeting_are_ignored() {
     let (mut phone, served) = gangway.connect();
     phone.state(r#"{"turn":[1,false]}"#);
     quiet(&mut phone, &input);
-    assert_eq!(phone.hello(VERSION, SEAT), ToPhone::Welcome { player: 1 });
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
     gangway.stop(served);
 }
@@ -398,7 +453,7 @@ fn presses_before_the_greeting_are_ignored() {
 fn ends_when_the_captain_is_gone() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();
-    phone.hello(VERSION, SEAT);
+    phone.hello(VERSION, TICKET);
     drop(input);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !served.is_finished() {

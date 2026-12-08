@@ -1,5 +1,5 @@
 //! What gangway's threads share: what the captain said, and the players'
-//! seats.
+//! tickets.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,18 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
+use pixelgischt::quarters::Status;
 
 /// The game's ticks a second until the captain says.
 pub const RATE: u32 = 30;
 
-/// Seats remembered, at most; past that, the oldest are forgotten.
-pub const MAX_SEATS: usize = 10_000;
+/// Tickets remembered, at most; past that, the oldest are forgotten.
+pub const MAX_TICKETS: usize = 10_000;
 
-/// The shortest and longest seat token taken.
-pub const SEAT: std::ops::RangeInclusive<usize> = 16..=64;
+/// The shortest and longest ticket token taken.
+pub const TICKET: std::ops::RangeInclusive<usize> = 16..=64;
 
-/// What the captain said: its displays, its tick rate, the controller of
-/// the game running and what the game set on it.
+/// What the captain said: its displays, its tick rate, the state of play,
+/// the controller of the game running and what the game set on it.
 #[derive(Debug)]
 pub struct Board {
     displays: Mutex<Vec<String>>,
@@ -38,6 +39,8 @@ pub struct Game {
     rig: Rig,
     /// When each cooldown of the rig came, by its `n`.
     cooldowns: HashMap<u64, Instant>,
+    /// The state of play; it outlasts games.
+    pub status: Arc<Status>,
 }
 
 /// What one player is to see: their layout, fallback taken, and the
@@ -90,8 +93,18 @@ impl Board {
             version,
             controller: Arc::new(controller),
             pictures: Arc::new(pictures),
+            status: Arc::clone(&game.status),
             ..Game::default()
         };
+    }
+
+    /// Posts the state of play.
+    pub fn status(&self, status: Status) {
+        let mut game = lock(&self.game);
+        if *game.status != status {
+            game.status = Arc::new(status);
+            game.version += 1;
+        }
     }
 
     /// Posts what the game set on its controller, all of it.
@@ -113,7 +126,8 @@ impl Board {
         game.version += 1;
     }
 
-    /// The counter of changes to the game: a new game, or what is set.
+    /// The counter of changes to the game: a new game, what is set, or the
+    /// state of play.
     pub fn version(&self) -> u64 {
         lock(&self.game).version
     }
@@ -154,46 +168,47 @@ impl Board {
     }
 }
 
-/// Players by the seat token their page keeps, so a phone that comes back
+/// Players by the ticket token their page keeps, so a phone that comes back
 /// is the same player. Numbered as they come, from 1.
 #[derive(Debug, Default)]
-pub struct Seats {
-    inner: Mutex<SeatsInner>,
+pub struct Tickets {
+    inner: Mutex<TicketsInner>,
 }
 
 #[derive(Debug, Default)]
-struct SeatsInner {
+struct TicketsInner {
     players: HashMap<String, u32>,
     /// The tokens, oldest first.
     order: VecDeque<String>,
     last: u32,
 }
 
-impl Seats {
-    pub fn new() -> Seats {
-        Seats::default()
+impl Tickets {
+    pub fn new() -> Tickets {
+        Tickets::default()
     }
 
-    /// The player of seat `token`: the one it had, or a new one. `None`
+    /// The player of ticket `token`: the one it had, or a new one. `None`
     /// for a token that is too short, too long or not letters and digits.
     pub fn take(&self, token: &str) -> Option<u32> {
-        let fits = SEAT.contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric());
+        let fits =
+            TICKET.contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric());
         if !fits {
             return None;
         }
-        let mut seats = lock(&self.inner);
-        if let Some(&player) = seats.players.get(token) {
+        let mut tickets = lock(&self.inner);
+        if let Some(&player) = tickets.players.get(token) {
             return Some(player);
         }
-        if seats.order.len() >= MAX_SEATS
-            && let Some(oldest) = seats.order.pop_front()
+        if tickets.order.len() >= MAX_TICKETS
+            && let Some(oldest) = tickets.order.pop_front()
         {
-            seats.players.remove(&oldest);
+            tickets.players.remove(&oldest);
         }
-        seats.last += 1;
-        let player = seats.last;
-        seats.players.insert(token.to_string(), player);
-        seats.order.push_back(token.to_string());
+        tickets.last += 1;
+        let player = tickets.last;
+        tickets.players.insert(token.to_string(), player);
+        tickets.order.push_back(token.to_string());
         Some(player)
     }
 }
@@ -208,29 +223,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_seat_keeps_its_player() {
-        let seats = Seats::new();
+    fn a_ticket_keeps_its_player() {
+        let tickets = Tickets::new();
         let a = "a".repeat(16);
         let b = "B9".repeat(10);
-        assert_eq!(seats.take(&a), Some(1));
-        assert_eq!(seats.take(&b), Some(2));
-        assert_eq!(seats.take(&a), Some(1));
-        assert_eq!(seats.take("short"), None);
-        assert_eq!(seats.take(&"a".repeat(65)), None);
-        assert_eq!(seats.take(&format!("{a}-")), None);
+        assert_eq!(tickets.take(&a), Some(1));
+        assert_eq!(tickets.take(&b), Some(2));
+        assert_eq!(tickets.take(&a), Some(1));
+        assert_eq!(tickets.take("short"), None);
+        assert_eq!(tickets.take(&"a".repeat(65)), None);
+        assert_eq!(tickets.take(&format!("{a}-")), None);
     }
 
     #[test]
-    fn the_oldest_seats_are_forgotten() {
-        let seats = Seats::new();
+    fn the_oldest_tickets_are_forgotten() {
+        let tickets = Tickets::new();
         let token = |i: usize| format!("{i:016}");
-        for i in 0..MAX_SEATS {
-            seats.take(&token(i));
+        for i in 0..MAX_TICKETS {
+            tickets.take(&token(i));
         }
-        assert_eq!(seats.take(&token(0)), Some(1));
+        assert_eq!(tickets.take(&token(0)), Some(1));
         // One more pushes the oldest out; it comes back as a new player.
-        assert_eq!(seats.take(&token(MAX_SEATS)), Some(MAX_SEATS as u32 + 1));
-        assert_eq!(seats.take(&token(0)), Some(MAX_SEATS as u32 + 2));
+        assert_eq!(
+            tickets.take(&token(MAX_TICKETS)),
+            Some(MAX_TICKETS as u32 + 1)
+        );
+        assert_eq!(tickets.take(&token(0)), Some(MAX_TICKETS as u32 + 2));
     }
 
     #[test]
@@ -256,6 +274,17 @@ mod tests {
         board.post(controller(), vec![]);
         assert_eq!(board.game().n, 2);
         assert!(board.view(1, true).settings.is_empty());
+        // The state of play counts too, and outlasts the game.
+        let status = Status {
+            display: "hall".into(),
+            ..Status::default()
+        };
+        board.status(status.clone());
+        assert_eq!(board.version(), 4);
+        board.status(status.clone());
+        assert_eq!(board.version(), 4);
+        board.post(controller(), vec![]);
+        assert_eq!(*board.game().status, status);
     }
 
     use pixelgischt::controller::{Change, Control, Cooldown, Kind, Value};

@@ -17,7 +17,8 @@ a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (game lifecycle), [ADR 21](../adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)
 (sailor statistics), [ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
 (layouts, output, phone capabilities), [ADR 23](../adr/0023-images-made-by-the-game.md)
-(images made by the game). Background: [concept](../concept.md#players-and-controllers),
+(images made by the game), [ADR 24](../adr/0024-player-names-and-the-operators-token.md)
+(player names, the operator's token). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
 and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
 The captain is [plan 0003](0003-captain-active.md).
@@ -29,7 +30,8 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Tracer: a tap on a phone reaches a game on drydock | done |
 | 2 | harbour: displays, tokens, versions, limits, NixOS module | done |
 | 3 | Controller from the manifest, input at a fixed rate | done |
-| 4 | Game lifecycle: free, lobby, running, over, queue | open |
+| 4a | Game lifecycle: free, lobby, running, over, names | done |
+| 4b | Queue, rematch, display change by QR, operator's token | open |
 | 5 | Layouts, output and the phone's capabilities | done |
 | 6 | Pixel Pirates controller | open |
 | 7 | Sailor statistics, live and summed | open |
@@ -66,7 +68,7 @@ Built:
   UDP socket of its own; `phone` greets a page, checks its version and turns
   its button counters into presses; `dock` fetches offers from harbour and
   serves each phone in a thread; `captain` keeps the link to the captain
-  and reconnects. Players are numbered as they come; seats came with
+  and reconnects. Players are numbered as they come; tickets came with
   part 3.
 - The page: connects on load, one button "Turn" for the tracer game, sends
   the state on `requestAnimationFrame`.
@@ -147,8 +149,8 @@ its state as ADR 19 says.
   turns the state into `{ player, control, value }` events once per tick.
 - Wake lock while a controller is shown; the sensor permission on iOS is
   asked with the first tap.
-- A phone that reconnects (page reloaded, WLAN dropped) gets its seat back:
-  a random token kept in the browser.
+- A phone that reconnects (page reloaded, WLAN dropped) is the same
+  player: its ticket, a random token kept in the browser.
 
 Built:
 
@@ -164,8 +166,9 @@ Built:
   `Welcome` carries the tick rate. Input sent right at a game's start is
   no longer dropped: the bridge hears it before the first orders go out.
 - gangway: a `Board` with what the captain said (displays, rate,
-  controller) and `Seats`, players by seat token, remembered for 10,000
-  seats. A phone's hello names its seat; the welcome is followed by the
+  controller) and `Tickets`, players by ticket token, remembered for
+  10,000 tickets. A phone's hello names its ticket; the welcome is
+  followed by the
   controller. Once per tick the newest state becomes input: value 1 per
   press (at most 10 a tick), 0 on release, axes clamped to their range when
   they change; controls the controller lacks are ignored.
@@ -178,12 +181,12 @@ Built:
 
 Tests: the controller's checks and its postcard and JSON forms, the
 manifest's controller, the helm sending it, the captain posting it and the
-gangway link passing each new one, the board and seats, the per-tick
+gangway link passing each new one, the board and tickets, the per-tick
 conversion (presses, releases, held, stale and lost messages, counters
 going back, axes, limits, unknown controls), and over WebRTC: a phone
-welcomed by seat, getting each new controller, its presses and release as
+welcomed by ticket, getting each new controller, its presses and release as
 input, the same player on coming back, refusals of an old page or a bad
-seat; the whole chain from harbour to the captain with the tracer's
+ticket; the whole chain from harbour to the captain with the tracer's
 controller.
 
 By hand: drydock, captain, sailor, harbour and gangway, the page in
@@ -205,26 +208,110 @@ Notes:
 
 ## 4. Game lifecycle
 
-Status: open
-
 Goal: players start, join, leave and end games themselves, as ADR 20 says.
 The state belongs to the installation; which display a game is played on
-comes with part 10.
+comes with part 10. Built in two steps.
+
+### 4a. Free, lobby, running, over
+
+Status: done
 
 - The captain's configuration lists the games on offer and the figurehead.
-- States free, lobby, running, over; places in the lobby for the players
-  (whom a player is comes from the seat token of part 3); queue with
-  priority for the next game; rematch.
+- States free, lobby, running, over; seats in the lobby for the players,
+  who are told apart by the ticket of part 3 and shown by the name they
+  give (ADR 24).
 - Manifest: number of players (minimum, maximum), late joining.
 - Game interface: join and leave events, `pg.over{...}` with a result that
   the phones show.
-- Ends: all players gone, 60 seconds without input, the operator's token.
-- The phone's screens for each state.
+- Ends: all players gone, 60 seconds without input.
+- The phone's screens for each state; requests also from the development
+  port.
+
+Built:
+
+- `pixelgischt::quarters`: `Request` (open, join, start, leave), `Status`
+  with the games on offer (`Offering`) and the `Phase`, and `name`, which
+  makes a given name fit to show. `pixelgischt::game`: `Player`,
+  `Event` (join, leave), `Outcome`; `Command::Start` with the players,
+  `Command::Tick` with the events, `Answer::Orders` with `over`.
+  `Hail::Aboard` with the name, `Hail::Request`, `Signal::Status`.
+- helm: `players = [min, max]` (default `[1, 8]`, at most 64) and `late` in
+  the manifest; `join` and `leave` of the script before the tick,
+  `pg.players()`, `pg.player(n).name`, `pg.over(text | { text, list })`,
+  taken once and dropped with a failed tick.
+- captain: `--game DIR` (repeatable) and `--figurehead DIR`, or `games`
+  and `figurehead` in the configuration file; `games/tracer` for both by
+  default, the id is the directory's name. Manifests are read at start.
+  The quartermaster (`captain::quarters`) keeps the state: free and lobby
+  run the figurehead, which takes anyone's input; the opener takes seat
+  1, a full lobby starts by itself, the opener starts once the minimum is
+  seated; a lobby without anyone joining or leaving for 2 minutes lapses;
+  running takes only the seated players' input, a seated player's input
+  other than `motion` keeps it alive for 60 seconds; over shows the
+  outcome for 10 seconds while the game keeps running without input, then
+  the figurehead anew. A game that fails is over without an outcome and
+  cleared at once. The bridge runs what the quartermaster wants, a helm
+  per game directory, and posts the state on the `Notice`; the gangway
+  link sends it as `Status`. The development port takes `open P GAME`,
+  `join P`, `start P`, `leave P`.
+- gangway: names from the hello and `{"name":...}`, made fit and sent as
+  `Aboard`; `{"request":...}` passed on as `Request`; the state of play
+  sent to each phone as `{"status":...}` after the game and when it
+  changes.
+- Page: a name, suggested at random the first time and kept; screens for
+  the games on offer (open), the lobby (join, start, leave), a game others
+  play (join when it takes late players) and its end with the outcome.
+  The controller shows only to a player seated in the game running, with
+  a corner button to leave.
+- Tracer: 1 to 8 players, late joining.
+
+Tests: the quartermaster's states and their times with injected clocks;
+the new messages in postcard and JSON; the manifest's players; the
+script's join, leave, players, names and outcome, and outcomes that fail;
+the captain's configuration of games; the development port's requests;
+the gangway link telling the state of play; the bridge switching from the
+figurehead to an opened game, dropping unseated input, telling the game
+who joined and left, and back to the figurehead after the outcome; over
+WebRTC a phone's name, requests and the state of play, and names and
+requests before the greeting ignored.
+
+By hand: drydock, captain with the tracer and a test game for one to
+three players, sailor, harbour and gangway, the page in headless Chromium
+driven over the DevTools protocol, a second and third player from the
+development port. The page offered both games with a suggested name; the
+name changed to Anna and stayed after a reload. Anna opened the test game,
+player 2 joined, Anna started it: the figurehead went, the game came, the
+controller showed with the players' list; player 3 joined late and left,
+which the list showed; player 3's input, unseated, did not reach the game.
+Anna's tap on the game's end button showed the outcome with the comings
+and goings on the page, ten seconds later the games on offer again and the
+figurehead on the display. As a spectator of a game others play, the page
+offered to join; joined, it showed the controller, and the corner button
+left it again. When the last player left, the game was over without an
+outcome.
+
+Notes:
+
+- A player joins a running game from any display for now; ADR 20 allows
+  it only from the game's display (4b).
+- A phone that goes keeps its seat; the game ends when its players give no
+  input for 60 seconds.
+- The figurehead is the tracer until part 8.
+
+### 4b. Queue, rematch, display, operator
+
+Status: open
+
+- Queue with priority for the next game; rematch for the last players on
+  the same display.
 - With several displays (part 10): opening a game from another display
   makes it active (a `Call::Shift` to the bridge, as the development port
   sends now); the queue is shared, the next lobby is on the display of the
   first player queued; rematch only on the same display. The captain knows
-  each player's display from `Aboard`.
+  each player's display from `Aboard`. Late joining only from the game's
+  display.
+- The operator's token (ADR 24): `#operator=TOKEN` on the page, passed to
+  the captain, which lets that phone end or change a running game.
 
 ## 5. Layouts, output and the phone's capabilities
 
@@ -384,7 +471,7 @@ Built:
   `Call`s: input, `Aboard` (logged for now), and `Shift`, which asks the new
   display for its size, ends the game, clears it, moves the crew and starts
   the game anew there. Unknown, silent or the same display: nothing moves.
-  The development port takes `display NAME` for it, until part 4 lets
+  The development port takes `display NAME` for it, until part 4b lets
   players do it.
 - Protocol: `Order::Moved` (captain to sailor), `Signal::Welcome` with the
   display names, `Hail::Aboard` with a player's display. Still version 1.
@@ -402,8 +489,8 @@ Built:
 - NixOS module: `tokenFile` instead of `displays.NAME.tokenFile`.
 - captain: `--config FILE`, a TOML file with the displays in order
   (`[[displays]]` with `name` and `address`), in place of `--display`. The
-  games on offer, the figurehead and the operator's token join it with
-  part 4.
+  games on offer and the figurehead joined it with part 4a, the
+  operator's token comes with 4b.
 
 Tests: the crew's move, the sailor told and let go, the bridge's shift
 (and what does not shift), the development port's `display`, captain and
@@ -422,8 +509,8 @@ Notes:
 
 - What gangway hears while the captain is away is dropped, `Aboard`
   included; after a reconnect the captain does not know the players'
-  displays until they come aboard again. Part 4, with seats, has to
-  handle it.
+  displays until they come aboard again. Part 4b, with the displays of
+  players, has to handle it.
 - Wakes on the old display may be cut short: the sailor stops its
   connections right after taking its sprites off. The game is cleared
   before the move, so there is little left to take off.
