@@ -495,6 +495,8 @@ Built:
   change at most twice a second, and only when they differ. Balls fired
   before a ship sets sail pass it, so that no ship sinks where it starts.
   `play.sh` opens and starts the game for player 1 and joins player 2.
+- captain: Pixel Pirates on offer by default, next to the tracer; the
+  tracer stays the figurehead.
 
 Tests: the captain's waiting line (order, display, limit, leaving it, the
 game letting players go, the rematch); `pg.waiting` and `p:leave` in the

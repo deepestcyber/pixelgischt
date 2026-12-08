@@ -3,7 +3,7 @@
 //! ```toml
 //! # Shown while nothing is played; by default games/tracer.
 //! figurehead = "games/tracer"
-//! # The games on offer; by default games/tracer.
+//! # The games on offer; by default games/tracer and games/pirates.
 //! games = ["games/tracer", "games/pirates"]
 //!
 //! # The displays, the first active at start; names as on their QR codes.
@@ -52,7 +52,8 @@ pub struct Config {
     pub listen: String,
 
     /// A game on offer: a directory with a `pixelgischt.toml`; repeat for
-    /// several. Its id is the directory's name. By default games/tracer.
+    /// several. Its id is the directory's name. By default games/tracer and
+    /// games/pirates.
     #[arg(long = "game", value_name = "DIRECTORY")]
     pub games: Vec<PathBuf>,
 
@@ -151,8 +152,11 @@ pub struct Games {
     pub offered: Vec<(String, PathBuf)>,
 }
 
-/// The game where none is given.
-const DEFAULT_GAME: &str = "games/tracer";
+/// The figurehead where none is given.
+const DEFAULT_FIGUREHEAD: &str = "games/tracer";
+
+/// The games on offer where none are given.
+const DEFAULT_GAMES: [&str; 2] = ["games/tracer", "games/pirates"];
 
 impl Config {
     /// The displays as NAME and HOST:PORT, the first active at start: from
@@ -174,7 +178,7 @@ impl Config {
     }
 
     /// The figurehead and the games on offer: from the options where
-    /// given, else from the file, else games/tracer. Checked: each id once.
+    /// given, else from the file, else the defaults. Checked: each id once.
     pub fn games(&self) -> Result<Games, ConfigError> {
         let file = match &self.config {
             Some(path) => Some(self.file(path)?),
@@ -185,11 +189,11 @@ impl Config {
             .figurehead
             .clone()
             .or(file_figurehead)
-            .unwrap_or_else(|| DEFAULT_GAME.into());
+            .unwrap_or_else(|| DEFAULT_FIGUREHEAD.into());
         let games = match (self.games.is_empty(), file_games) {
             (false, _) => self.games.clone(),
             (true, Some(games)) => games,
-            (true, None) => vec![DEFAULT_GAME.into()],
+            (true, None) => DEFAULT_GAMES.iter().map(PathBuf::from).collect(),
         };
         let mut offered: Vec<(String, PathBuf)> = Vec::new();
         for dir in games {
@@ -273,7 +277,10 @@ mod tests {
             config.games().unwrap(),
             Games {
                 figurehead: "games/tracer".into(),
-                offered: vec![("tracer".into(), "games/tracer".into())],
+                offered: vec![
+                    ("tracer".into(), "games/tracer".into()),
+                    ("pirates".into(), "games/pirates".into()),
+                ],
             }
         );
         assert_eq!(config.helm, None);

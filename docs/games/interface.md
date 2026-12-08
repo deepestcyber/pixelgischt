@@ -273,7 +273,7 @@ target/release/sailor --captain 127.0.0.1:1339
 ```
 
 The captain offers the games given with `--game DIR` (repeat for several,
-`games/tracer` by default) by the name of their directory, and shows the
+`games/tracer` and `games/pirates` by default) by the name of their directory, and shows the
 figurehead, `--figurehead DIR` (`games/tracer` by default), while nothing
 is played. The figurehead takes anyone's input.
 
