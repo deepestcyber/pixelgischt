@@ -567,6 +567,21 @@ Goal: what the prototype did not cover.
 - A checklist for event networks: WLAN clients reach the wired LAN over
   UDP, no client isolation in the way.
 
+First findings, with an iPhone through harbour over HTTPS:
+
+- The page asked for the motion sensor on the first `pointerdown`, which
+  is no user activation for a touch: Safari refused without asking, and
+  the page never asked again. It now asks on `pointerup`, `touchend` and
+  `click`, again on every tap until the browser answers.
+- A global `function orientation()` of the page hid `window.orientation`:
+  where `screen.orientation.angle` was 0 or missing, the wheel's angle
+  was `NaN` and the wheel stood still. Renamed; 0 counts as an angle now.
+- iOS was told by `DeviceMotionEvent.requestPermission`, which Chrome has
+  too, so Android would have steered the wrong way round. Now by the user
+  agent (and iPadOS by its touch points).
+- `#debug` in the page's address shows what the sensor says: permission,
+  events, raw gravity, the screen's angle, the wheel's degrees and value.
+
 ## 10. One installation, several displays
 
 Status: done

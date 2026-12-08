@@ -52,6 +52,9 @@
   #screen .item canvas { height: 1.6em; }
   #leave { position: absolute; right: 6px; top: 6px; z-index: 3; font-size: 14px; padding: 6px 10px;
     display: none; opacity: 0.8; }
+  #debug { position: absolute; left: 4px; bottom: 4px; z-index: 6; display: none; pointer-events: none;
+    font: 12px/1.3 ui-monospace, monospace; color: #ff0; background: rgba(0, 0, 0, 0.75);
+    padding: 4px 6px; border-radius: 6px; white-space: pre; }
 </style>
 </head>
 <body>
@@ -60,6 +63,7 @@
 <div id="turn-phone"></div>
 <button id="leave">Leave</button>
 <div id="screen"></div>
+<div id="debug"></div>
 <script>
 "use strict";
 // The players' controller (plan 0005, parts 3 and 5; ADRs 19 and 22). The
@@ -191,7 +195,7 @@ function draw(name) {
     };
     shown[control.name].set(settings[control.name] || {});
   }
-  orientation();
+  held();
 }
 
 const usable = (name) => {
@@ -419,46 +423,100 @@ const TURN = 45;  // degrees for full left or right
 const DEAD = 3;   // degrees around the middle that count as straight
 let sensor = false;
 let wheels = [];
+// iOS and iPadOS, which give gravity the other way round. Asking for the
+// sensor is no sign of it: Chrome asks too.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// What the sensor did, for #debug.
+const probe = { permission: "not asked", events: 0, raw: null, angle: null, degrees: null, value: null, shown: 0 };
 
 function motion(e) {
   const g = e.accelerationIncludingGravity;
-  if (!g || g.x === null || g.y === null) return;
+  probe.events++;
+  probe.raw = g ? [g.x, g.y, g.z] : null;
+  if (!g || g.x === null || g.y === null) return report();
   if (!sensor) {
     sensor = true;
     tell({ motion: true });
   }
   // iOS reports gravity the other way round.
-  const sign = typeof DeviceMotionEvent.requestPermission === "function" ? -1 : 1;
+  const sign = IOS ? -1 : 1;
   const gx = sign * g.x, gy = sign * g.y;
   // Into the screen's frame, which turns with the phone.
-  const a = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+  const a = angle() * Math.PI / 180;
   const sx = gx * Math.cos(a) - gy * Math.sin(a);
   const sy = gx * Math.sin(a) + gy * Math.cos(a);
   let degrees = -Math.atan2(sx, sy) * 180 / Math.PI;
   if (Math.abs(degrees) < DEAD) degrees = 0;
   const value = Math.max(-1, Math.min(1, degrees / TURN));
   for (const w of wheels) if (shown[w.name] && shown[w.name].kind === "wheel") w.show(value);
+  probe.angle = [screen.orientation ? screen.orientation.angle : "-", window.orientation === undefined ? "-" : window.orientation, angle()];
+  probe.degrees = degrees;
+  probe.value = value;
+  report();
 }
 
+// How far the screen is turned, in degrees: 0 upright, 90 turned to the
+// left. 0 counts too; older Safari has only `window.orientation`.
+function angle() {
+  if (screen.orientation && typeof screen.orientation.angle === "number") return screen.orientation.angle;
+  return typeof window.orientation === "number" ? window.orientation : 0;
+}
+
+// Asks for the sensor where the browser wants it asked (iOS), once a tap
+// allows it: only a tap that ends counts as one, so a press does not. Until
+// the browser answers, every tap asks again.
 async function sensors() {
-  try {
-    if (typeof DeviceMotionEvent === "undefined") return;
-    if (typeof DeviceMotionEvent.requestPermission === "function") {
-      if (await DeviceMotionEvent.requestPermission() !== "granted") return;
-    }
-    window.addEventListener("devicemotion", motion);
-  } catch (e) {
-    // No sensor: the game's fallback.
+  if (typeof DeviceMotionEvent === "undefined") {
+    probe.permission = "no DeviceMotionEvent";
+    return report();
   }
+  if (typeof DeviceMotionEvent.requestPermission !== "function") return;
+  if (["asking", "granted", "denied"].includes(probe.permission)) return;
+  probe.permission = "asking";
+  try {
+    probe.permission = await DeviceMotionEvent.requestPermission();
+    if (probe.permission === "granted") window.addEventListener("devicemotion", motion);
+  } catch (e) {
+    // Not taken as a tap: the next one asks again. Without a sensor the
+    // game's fallback stays.
+    probe.permission = "failed: " + ((e && e.name) || e);
+  }
+  report();
 }
 // Where no permission is asked, listen right away.
 if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
+  probe.permission = "not asked for";
   window.addEventListener("devicemotion", motion);
 }
 
+// ---- Diagnosis: #debug in the address shows what the sensor says ----
+
+function report() {
+  const box = $("debug");
+  const on = new URLSearchParams(location.hash.slice(1)).has("debug");
+  box.style.display = on ? "block" : "none";
+  if (!on) return;
+  const now = performance.now();
+  if (now - probe.shown < 200) return;
+  probe.shown = now;
+  const n = (v) => (typeof v === "number" ? v.toFixed(2) : String(v));
+  box.textContent = [
+    "permission " + probe.permission + ", sensor " + sensor + ", events " + probe.events + ", ios " + IOS,
+    "raw x y z " + (probe.raw ? probe.raw.map(n).join(" ") : "-"),
+    "angle screen/window/used " + (probe.angle ? probe.angle.join(" / ") : "-"),
+    "degrees " + n(probe.degrees) + ", value " + n(probe.value),
+    "layout " + (layout ? layout.name : "-") + ", wheels " + wheels.map((w) => w.name).join(" "),
+  ].join("\n");
+}
+addEventListener("hashchange", () => { probe.shown = 0; report(); });
+
 // ---- Holding the phone ----
 
-function orientation() {
+// Asks to turn the phone when it is held the other way than the layout
+// wants. Not named `orientation`: a global function of that name would
+// hide `window.orientation`, which the wheel reads.
+function held() {
   const wanted = layout ? layout.orientation : null;
   const landscape = innerWidth > innerHeight;
   const wrong = wanted && (wanted === "landscape") !== landscape;
@@ -481,14 +539,14 @@ async function awake() {
 }
 document.addEventListener("visibilitychange", awake);
 
-// The first touch may ask for what needs one: the sensor, the wake lock.
-let touched = false;
-addEventListener("pointerdown", () => {
-  if (touched) return;
-  touched = true;
-  sensors();
-  awake();
-}, { capture: true });
+// A tap may ask for what needs one: the sensor, the wake lock.
+for (const type of ["pointerup", "touchend", "click"]) {
+  addEventListener(type, () => {
+    sensors();
+    awake();
+  }, { capture: true });
+}
+report();
 
 // ---- The link to gangway ----
 
