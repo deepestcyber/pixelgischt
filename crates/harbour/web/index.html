@@ -632,7 +632,10 @@ function screen() {
   const here = (d) => d === display;
   const at = (d) => (here(d) ? "here" : "at display " + d);
   const queued = status.queue.some((w) => seated(w));
-  const placed = queued || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
+  // Waiting for a seat in the running game (ADR 25).
+  const line = phase.running ? phase.running.waiting.findIndex((w) => w.number === player) : -1;
+  const placed = queued || line >= 0
+    || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
   const parts = [];
   const offer = (label, request) => {
     for (const g of status.games) {
@@ -676,8 +679,16 @@ function screen() {
     const r = phase.running, g = game(r.game);
     parts.push(el("h1", g.name), el("div", "is being played " + at(r.display) + ".", "note"),
       el("h2", "Playing"), people(r));
-    if (g.late && here(r.display) && !placed && r.seats.length < g.players[1]) {
-      parts.push(action("Join", "join"));
+    if (r.waiting.length) {
+      parts.push(el("h2", "Waiting for a seat"), people({ seats: r.waiting }));
+    }
+    if (line >= 0) {
+      const row = el("div", undefined, "row");
+      row.append(el("span", line === 0 ? "You get the next seat." : "You are number " + (line + 1) + " in line.", "note"),
+        action("Leave", "leave", true, true));
+      parts.push(row);
+    } else if (g.late && here(r.display) && !placed) {
+      parts.push(action(r.seats.length < g.players[1] ? "Join" : "Wait for a seat", "join"));
     }
   } else if (phase.over) {
     const o = phase.over;

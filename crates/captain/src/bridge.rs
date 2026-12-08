@@ -394,6 +394,7 @@ fn sail(
             t: crew.now(),
             events,
             input,
+            waiting: quarters.waiting(),
         };
         match ask(to, &tick, pace.answer)? {
             Answer::Orders {
@@ -401,12 +402,17 @@ fn sail(
                 orders,
                 weights,
                 changes,
+                leaving,
                 over,
             } if answered == *n => {
                 notice.change(&changes);
                 // A tick without orders sends nothing.
                 if !orders.is_empty() {
                     crew.order(*n, orders, &weights);
+                }
+                if !leaving.is_empty() {
+                    println!("captain: the game lets players {leaving:?} go");
+                    quarters.release(wanted.run(), &leaving, Instant::now());
                 }
                 if let Some(outcome) = over {
                     quarters.over(wanted.run(), outcome, Instant::now());

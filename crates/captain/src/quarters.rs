@@ -1,8 +1,9 @@
 //! The quartermaster: who plays what, and where. Keeps the installation's
 //! state of play (plan 0005 part 4, ADR 20): nothing played and the
 //! figurehead on the display, a lobby where players gather for a game, the
-//! game running with its seated players, the game over with its outcome,
-//! and the lobbies waiting in the queue for the next game.
+//! game running with its seated players and those waiting for a seat
+//! (ADR 25), the game over with its outcome, and the lobbies waiting in the
+//! queue for the next game.
 //!
 //! Each game is at a display: the one its opener's phone was opened at.
 //! The quartermaster says which display is active; the bridge moves the
@@ -20,6 +21,9 @@ use pixelgischt::quarters::{self, Offering, Phase, Request, Status, Waiting};
 
 /// Lobbies waiting in the queue, at most.
 pub const MAX_QUEUE: usize = 8;
+
+/// Players waiting for a seat in the running game, at most.
+pub const MAX_WAITING: usize = 16;
 
 /// How long each phase may last.
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +137,8 @@ enum State {
         display: String,
         opener: u32,
         seats: Vec<u32>,
+        /// Waiting for a seat, first first.
+        waiting: Vec<u32>,
         last: Instant,
     },
     Over {
@@ -140,6 +146,8 @@ enum State {
         display: String,
         opener: u32,
         seats: Vec<u32>,
+        /// Those who waited for a seat: invited to the rematch too.
+        waiting: Vec<u32>,
         outcome: Option<Outcome>,
         since: Instant,
         /// Whether the game's helm still runs.
@@ -241,11 +249,13 @@ impl Quarters {
     }
 
     /// Whether `player` has a seat: in the lobby, the game running or the
-    /// queue.
+    /// queue, or waits for one in the game running.
     fn placed(&self, player: u32) -> bool {
         let seated = match &self.state {
             State::Lobby(l) => l.seats.contains(&player),
-            State::Running { seats, .. } => seats.contains(&player),
+            State::Running { seats, waiting, .. } => {
+                seats.contains(&player) || waiting.contains(&player)
+            }
             State::Free | State::Over { .. } => false,
         };
         seated || self.queue.iter().any(|q| q.seats.contains(&player))
@@ -329,7 +339,10 @@ impl Quarters {
                 Ok(())
             }
             State::Running {
-                display: at, seats, ..
+                display: at,
+                seats,
+                waiting,
+                ..
             } => {
                 if !late {
                     return Err("the game takes no one late".into());
@@ -338,7 +351,12 @@ impl Quarters {
                     return Err(format!("the game is played at display {at}"));
                 }
                 if seats.len() >= most {
-                    return Err("the game is full".into());
+                    // Full: wait for a seat (ADR 25).
+                    if waiting.len() >= MAX_WAITING {
+                        return Err("too many wait for a seat".into());
+                    }
+                    waiting.push(player);
+                    return Ok(());
                 }
                 seats.push(player);
                 let player = self.player(player);
@@ -408,16 +426,57 @@ impl Quarters {
                 }
                 Ok(())
             }
+            State::Running { waiting, .. } if waiting.contains(&player) => {
+                waiting.retain(|&w| w != player);
+                Ok(())
+            }
             State::Running { seats, .. } if seats.contains(&player) => {
-                seats.retain(|&s| s != player);
-                let empty = seats.is_empty();
-                self.events.push(Event::Leave(player));
-                if empty {
-                    self.end(None, now, true);
-                }
+                self.unseat(player, now);
                 Ok(())
             }
             _ => Err("not seated".into()),
+        }
+    }
+
+    /// `player` gives up their seat in the running game: the first one
+    /// waiting takes it; with nobody left, the game ends.
+    fn unseat(&mut self, player: u32, now: Instant) {
+        let State::Running { seats, waiting, .. } = &mut self.state else {
+            return;
+        };
+        let Some(index) = seats.iter().position(|&s| s == player) else {
+            return;
+        };
+        seats.remove(index);
+        let next = (!waiting.is_empty()).then(|| waiting.remove(0));
+        let empty = seats.is_empty() && next.is_none();
+        if let Some(next) = next {
+            seats.push(next);
+        }
+        self.events.push(Event::Leave(player));
+        if let Some(next) = next {
+            let next = self.player(next);
+            self.events.push(Event::Join(next));
+        }
+        if empty {
+            self.end(None, now, true);
+        }
+    }
+
+    /// Game run `run` lets `players` go, as if they had left (ADR 25).
+    pub fn release(&mut self, run: u64, players: &[u32], now: Instant) {
+        if run == self.run {
+            for &player in players {
+                self.unseat(player, now);
+            }
+        }
+    }
+
+    /// How many wait for a seat in the running game.
+    pub fn waiting(&self) -> u32 {
+        match &self.state {
+            State::Running { waiting, .. } => waiting.len() as u32,
+            _ => 0,
         }
     }
 
@@ -457,6 +516,7 @@ impl Quarters {
                 display: l.display.clone(),
                 opener: l.opener(),
                 seats: l.seats.clone(),
+                waiting: Vec::new(),
                 last: now,
             };
             self.run += 1;
@@ -470,6 +530,7 @@ impl Quarters {
             display,
             opener,
             seats,
+            waiting,
             ..
         } = &self.state
         {
@@ -478,6 +539,7 @@ impl Quarters {
                 display: display.clone(),
                 opener: *opener,
                 seats: seats.clone(),
+                waiting: waiting.clone(),
                 outcome,
                 since: now,
                 held,
@@ -532,13 +594,16 @@ impl Quarters {
             game,
             display,
             opener,
-            seats,
+            mut seats,
+            waiting,
             ..
         } = std::mem::replace(&mut self.state, State::Free)
         else {
             return;
         };
         self.run += 1;
+        // Those who waited for a seat are invited along with those seated.
+        seats.extend(waiting);
         if !self.queue.is_empty() {
             self.next(now, Some((display, seats)));
         } else if !seats.is_empty() {
@@ -658,11 +723,13 @@ impl Quarters {
                 game,
                 display,
                 seats,
+                waiting,
                 ..
             } => Phase::Running {
                 game: id(*game),
                 display: display.clone(),
                 seats: self.players(seats),
+                waiting: self.players(waiting),
             },
             State::Over {
                 game,
@@ -848,7 +915,8 @@ mod tests {
             Phase::Running {
                 game: "race".into(),
                 display: "hall".into(),
-                seats: seats(&[1, 2])
+                seats: seats(&[1, 2]),
+                waiting: vec![],
             }
         );
         assert!(q.request(1, Request::Start, t).is_err());
@@ -920,10 +988,6 @@ mod tests {
             Err("the game is played at display hall".into())
         );
         q.request(3, Request::Join, t).unwrap();
-        assert_eq!(
-            q.request(5, Request::Join, t),
-            Err("the game is full".into())
-        );
         assert!(q.input(&turn(2), t));
         q.request(3, Request::Leave, t).unwrap();
         assert_eq!(
@@ -943,6 +1007,120 @@ mod tests {
         assert!(q.take_events().is_empty());
         // The run goes on.
         assert_eq!(q.wanted().run(), 1);
+    }
+
+    #[test]
+    fn players_wait_for_a_seat_in_a_full_game() {
+        let (mut q, t) = racing();
+        q.request(2, Request::Join, t).unwrap();
+        q.request(3, Request::Join, t).unwrap();
+        q.take_events();
+        // Full: 4 and 5 wait, in order; not at another display.
+        q.request(4, Request::Join, t).unwrap();
+        q.aboard(5, "hall", "Ed");
+        q.request(5, Request::Join, t).unwrap();
+        q.aboard(6, "foyer", "");
+        assert_eq!(
+            q.request(6, Request::Join, t),
+            Err("the game is played at display hall".into())
+        );
+        assert_eq!(q.request(4, Request::Join, t), Err("seated already".into()));
+        assert_eq!(q.request(4, open("duel"), t), Err("seated already".into()));
+        assert_eq!(q.waiting(), 2);
+        assert_eq!(
+            phase(&q),
+            Phase::Running {
+                game: "race".into(),
+                display: "hall".into(),
+                seats: seats(&[1, 2, 3]),
+                waiting: vec![
+                    Player {
+                        number: 4,
+                        name: "Player 4".into()
+                    },
+                    Player {
+                        number: 5,
+                        name: "Ed".into()
+                    },
+                ],
+            }
+        );
+        // Waiting is no seat: no input for the game.
+        assert!(!q.input(&turn(4), t));
+        assert!(q.take_events().is_empty());
+        // A seat frees: the first waiting takes it.
+        q.request(2, Request::Leave, t).unwrap();
+        assert_eq!(
+            q.take_events(),
+            [
+                Event::Leave(2),
+                Event::Join(Player {
+                    number: 4,
+                    name: "Player 4".into()
+                }),
+            ]
+        );
+        assert!(
+            matches!(&phase(&q), Phase::Running { seats: s, waiting, .. }
+            if *s == seats(&[1, 3, 4]) && waiting.len() == 1)
+        );
+        // Leaving the waiting list.
+        q.request(5, Request::Leave, t).unwrap();
+        assert_eq!(q.waiting(), 0);
+        assert!(q.take_events().is_empty());
+        assert!(q.request(5, Request::Leave, t).is_err());
+        // Not more than so many wait.
+        for n in 10..10 + MAX_WAITING as u32 {
+            q.request(n, Request::Join, t).unwrap();
+        }
+        assert_eq!(
+            q.request(99, Request::Join, t),
+            Err("too many wait for a seat".into())
+        );
+    }
+
+    #[test]
+    fn the_game_lets_players_go() {
+        let (mut q, t) = racing();
+        q.request(2, Request::Join, t).unwrap();
+        q.request(3, Request::Join, t).unwrap();
+        q.request(4, Request::Join, t).unwrap();
+        q.take_events();
+        // From an earlier run: not this game's.
+        q.release(0, &[1], t);
+        assert!(q.take_events().is_empty());
+        // Players not seated are ignored.
+        q.release(1, &[2, 9], t);
+        assert_eq!(
+            q.take_events(),
+            [
+                Event::Leave(2),
+                Event::Join(Player {
+                    number: 4,
+                    name: "Player 4".into()
+                }),
+            ]
+        );
+        // The one let go may wait again.
+        q.request(2, Request::Join, t).unwrap();
+        assert_eq!(q.waiting(), 1);
+        // Everyone let go, with someone waiting: the game goes on.
+        q.release(1, &[1, 3], t);
+        assert!(matches!(&phase(&q), Phase::Running { seats: s, .. } if *s == seats(&[4, 2])));
+        q.release(1, &[4, 2], t);
+        assert!(matches!(phase(&q), Phase::Over { .. }));
+    }
+
+    #[test]
+    fn those_waiting_are_invited_to_the_rematch() {
+        let (mut q, t) = racing();
+        q.request(2, Request::Join, t).unwrap();
+        q.request(3, Request::Join, t).unwrap();
+        q.request(4, Request::Join, t).unwrap();
+        q.over(1, Outcome::default(), t);
+        assert_eq!(q.waiting(), 0);
+        q.tick(t + secs(10));
+        assert!(matches!(&phase(&q), Phase::Lobby { invited, .. } if *invited == [1, 2, 3, 4]));
     }
 
     #[test]

@@ -11,7 +11,21 @@ return {
 	gun_spacing = 6, -- along the hull
 	hit_radius = 9,
 	hp = 10,
-	respawn = 4,
+	decide = 10, -- a sunk ship's player has this long to sail again
+	list_every = 0.5, -- the phones' list of ships changes at most this often
+	-- Where ships set sail: x and y as shares of the display's size, and the
+	-- heading in degrees clockwise from east. A new ship takes the place
+	-- farthest from the ships afloat.
+	berths = {
+		{ 1 / 8, 1 / 4, 270 },
+		{ 3 / 8, 1 / 4, 270 },
+		{ 5 / 8, 1 / 4, 90 },
+		{ 7 / 8, 1 / 4, 90 },
+		{ 1 / 8, 3 / 4, 270 },
+		{ 3 / 8, 3 / 4, 270 },
+		{ 5 / 8, 3 / 4, 90 },
+		{ 7 / 8, 3 / 4, 90 },
+	},
 	wind_every = 30, -- the wind turns now and then, by up to
 	wind_turn = math.rad(60),
 	-- The share of the sailors drawing a sprite: ships, their bars and the wind

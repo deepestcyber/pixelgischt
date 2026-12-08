@@ -18,11 +18,13 @@ pub enum Request {
     /// another game is open, a waiting lobby in the queue.
     Open(String),
     /// Takes a seat in the lobby, or in a running game that lets players
-    /// join late; only at the player's display.
+    /// join late, or waits for a seat in it while it is full (ADR 25); only
+    /// at the player's display.
     Join,
     /// Starts the lobby's game; only its opener, once enough are seated.
     Start,
-    /// Gives up the player's seat, in the lobby, the game or the queue.
+    /// Gives up the player's seat, in the lobby, the game or the queue, or
+    /// their place among those waiting for a seat.
     Leave,
     /// Takes a seat in the waiting lobby of the player with this number.
     Queue(u32),
@@ -83,11 +85,13 @@ pub enum Phase {
         seats: Vec<Player>,
         invited: Vec<u32>,
     },
-    /// Game `game` is played by `seats`.
+    /// Game `game` is played by `seats`; `waiting` wait for a seat, first
+    /// first.
     Running {
         game: String,
         display: String,
         seats: Vec<Player>,
+        waiting: Vec<Player>,
     },
     /// Game `game` is over, with its outcome if it gave one.
     Over {

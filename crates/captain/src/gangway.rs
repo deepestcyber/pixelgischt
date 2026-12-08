@@ -444,6 +444,7 @@ mod tests {
             game: "race".into(),
             display: "hall".into(),
             seats: vec![],
+            waiting: vec![],
         });
         notice.status(running.clone());
         assert_eq!(next(&mut gangway), Signal::Status(running));

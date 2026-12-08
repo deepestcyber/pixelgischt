@@ -18,7 +18,8 @@ a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (sailor statistics), [ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
 (layouts, output, phone capabilities), [ADR 23](../adr/0023-images-made-by-the-game.md)
 (images made by the game), [ADR 24](../adr/0024-player-names-and-the-operators-token.md)
-(player names, the operator's token). Background: [concept](../concept.md#players-and-controllers),
+(player names, the operator's token), [ADR 25](../adr/0025-waiting-for-a-seat-in-a-running-game.md)
+(waiting for a seat in a running game). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
 and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
 The captain is [plan 0003](0003-captain-active.md).
@@ -33,9 +34,9 @@ Status values: `open`, `in progress`, `done`.
 | 4a | Game lifecycle: free, lobby, running, over, names | done |
 | 4b | Queue, rematch, display change by QR, operator's token | done |
 | 5 | Layouts, output and the phone's capabilities | done |
-| 6 | Pixel Pirates controller | open |
+| 6 | Pixel Pirates for up to 8, with its controller | done |
 | 7 | Sailor statistics, live and summed | open |
-| 8 | Figurehead: the display shows itself and how to join | open |
+| 8 | Figurehead: the display shows itself and how to join (after 9) | open |
 | 9 | Field tests: Android, several phones, event networks | open |
 | 10 | One installation, several displays | done |
 | 11 | Images made by the game | open |
@@ -449,25 +450,78 @@ Notes:
 - The captain sends the whole rig on every change, at most once a tick;
   gangway sends phones only what changed.
 
-## 6. Pixel Pirates controller
+## 6. Pixel Pirates for up to 8
 
-Status: open
+Status: done
 
-Goal: a ship steered like a wheel.
+Goal: Pixel Pirates as a game people walk up to and play together, with a
+ship steered like a wheel; the slice from phone to display for a real
+game.
 
+- 1 to 8 players, one ship and colour each; one can sail alone. Players
+  join and leave at any time. There is no winner: the game goes on as
+  long as anyone sails.
+- Kills count for each ship, for each life: a ship that sinks starts again
+  from none. Every phone lists the ships, most kills first.
+- A sunk ship's player is asked on the phone whether to sail again, for
+  10 seconds; nothing pressed goes ashore. While someone waits for a seat,
+  a sunk ship goes ashore at once and its player can wait again; someone
+  starting to wait while a sunk player decides greys out sailing again.
+  This needs the engine to let players wait for a seat and the game to let
+  players go ([ADR 25](../adr/0025-waiting-for-a-seat-in-a-running-game.md)).
 - The phone held across in both hands. Turning it like a steering wheel
-  steers: the angle of gravity in the screen's plane (`devicemotion`), so
-  tilting the phone towards the player does not matter. ±45° gives the
-  rudder −1 to 1, with a small dead zone. Without a sensor a fallback
-  layout steers with a rocker at the bottom in the middle, between the
-  broadside buttons (part 5).
-- Two buttons under the thumbs: port on the left, starboard on the right.
-  While a broadside reloads its button fills up and cannot be pressed.
-- A bar for the hull's damage.
-- The wind as an arrow relative to the ship's heading; the display keeps
-  showing it absolute.
-- The game sends hull, reloads and the relative wind (part 5).
-- A list of all players, each with their ship as the display shows it.
+  steers; without a sensor a rocker at the bottom in the middle, between
+  the broadside buttons (part 5). Port on the left, starboard on the
+  right; while a broadside reloads its button fills up. A bar for the
+  hull, the wind as an arrow relative to the ship's heading; the display
+  keeps showing it absolute.
+
+Built:
+
+- Engine (ADR 25): a running game that takes late players and is full
+  lets players at its display wait for a seat (`Join`), at most 16,
+  shown in `Phase::Running { waiting }`; `Leave` leaves the line. A seat
+  that frees goes to the first one waiting, with `Leave` and `Join`
+  events for the game. `Command::Tick` carries `waiting`, `Answer::Orders`
+  `leaving`; in Luau `pg.waiting()` and `pg.player(n):leave()`. When the
+  game ends, those waiting are invited to the rematch with its players.
+  The page shows the line, "Wait for a seat", and the player's place in
+  it.
+- Pixel Pirates: `players = [1, 8]`, `late = true`; 8 ship images, also on
+  the phones (`draw.py`); berths from `rules.luau`, a new ship takes the
+  one farthest from the ships afloat. Layouts `wheel` (fallback `touch`)
+  with hull, ships, wind, port, rudder, starboard, and `sunk` with a note,
+  "Sail again", "Go ashore" and the ships. The list and the relative wind
+  change at most twice a second, and only when they differ. Balls fired
+  before a ship sets sail pass it, so that no ship sinks where it starts.
+  `play.sh` opens and starts the game for player 1 and joins player 2.
+
+Tests: the captain's waiting line (order, display, limit, leaving it, the
+game letting players go, the rematch); `pg.waiting` and `p:leave` in the
+helm and across its wire; Pixel Pirates in the helm: the eight colours,
+berths, the relative wind, reload on the phone, hull, sailing again,
+going ashore by choice and by time, making room for someone waiting,
+greying out, players coming and going, the list by kills.
+
+By hand: drydock at 120x80, captain, sailor, harbour, gangway and headless
+Chromium with three players at once (one browser context each), Pixel
+Pirates copied with 2 seats, ships lying still a third of the display
+apart and sunk by one hit. Cy waited for the full game ("You get the next
+seat."); Anna's broadside sank Bo, who went ashore at once while Cy took
+the seat; Bo waited again and took Anna's seat when Cy sank her. With
+nobody waiting, Bo, sunk, saw "Sunk by Cy. Sail again? 9 s left."; Anna
+began to wait and "Sail again" greyed out with "Someone waits for your
+seat"; "Go ashore" gave her the seat. Sunk again with nobody waiting, Anna
+sailed again with "Sail again". The first run found ships sinking where
+they set sail, to the rest of a broadside: fixed and tested. The wheel
+itself was not tried: no sensor in headless Chromium.
+
+Notes:
+
+- `idle` (60 s without input) still ends the game: a ship sailing
+  straight with nobody touching the phone counts as nobody playing.
+- A sunk player deciding holds a seat for up to 10 seconds while someone
+  waits; the game, not the captain, decides that.
 
 ## 7. Sailor statistics
 
@@ -488,7 +542,8 @@ Goal: sailor operators see what their sailors sent, as ADR 21 says.
 Status: open
 
 Goal: when no game runs, the active display shows the figurehead, a game
-that shows the display and how to join.
+that shows the display and how to join. Comes after the field tests
+(part 9); until then the tracer is the figurehead.
 Details to be worked out; perhaps a QR code drawn from sprites, readable
 when the fog allows.
 
@@ -608,6 +663,8 @@ Goal: a game paints images while it runs and shows them on the phones, as
   (ADR 22). Protocol versions stay at 1 until the first release.
 - Games paint pictures in Luau for the phones; gangway sends each phone
   the newest version within a budget (ADR 23).
+- A full running game that takes late players lets players wait for a
+  seat; the game knows how many wait and can let players go (ADR 25).
 
 ## Open questions
 

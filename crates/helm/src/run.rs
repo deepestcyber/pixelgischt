@@ -63,10 +63,12 @@ pub fn run(
                 t,
                 events,
                 input,
-            } => match game.tick(t, &events, &input) {
+                waiting,
+            } => match game.set_waiting(waiting).tick(t, &events, &input) {
                 Ok(orders) => {
                     let weights = game.weights();
                     let changes = game.changes();
+                    let leaving = game.leaving();
                     let over = game.over();
                     answer(
                         out,
@@ -75,6 +77,7 @@ pub fn run(
                             orders,
                             weights,
                             changes,
+                            leaving,
                             over,
                         },
                     )?
@@ -145,6 +148,7 @@ mod tests {
             t: n * 1000,
             events: vec![],
             input,
+            waiting: 0,
         }
     }
 
@@ -171,6 +175,7 @@ mod tests {
                     orders: vec![],
                     weights: vec![],
                     changes: vec![],
+                    leaving: vec![],
                     over: None,
                 },
             ]
@@ -188,6 +193,39 @@ mod tests {
         let answers = answers(&out);
         assert_eq!(answers.len(), 3);
         assert!(matches!(&answers[2], Answer::Failed { reason } if reason.contains("main.luau")));
+    }
+
+    #[test]
+    fn the_number_waiting_goes_in_and_the_players_let_go_come_out() {
+        let dir = dir("return { tick = function() \
+             if pg.waiting() == 2 then pg.player(1):leave() end end }");
+        let start = Command::Start {
+            width: 10,
+            height: 10,
+            t: 0,
+            players: vec![pixelgischt::game::Player {
+                number: 1,
+                name: "Anna".into(),
+            }],
+        };
+        let waiting = Command::Tick {
+            n: 2,
+            t: 2000,
+            events: vec![],
+            input: vec![],
+            waiting: 2,
+        };
+        let wire = commands(&[start, tick(1, vec![]), waiting]);
+        let mut out = Vec::new();
+        run(&dir, &mut &wire[..], &mut out, Budget::default()).unwrap();
+        let leaving: Vec<Vec<u32>> = answers(&out)
+            .into_iter()
+            .filter_map(|a| match a {
+                Answer::Orders { leaving, .. } => Some(leaving),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(leaving, [vec![], vec![1]]);
     }
 
     #[test]

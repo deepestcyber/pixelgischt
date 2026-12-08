@@ -1,15 +1,17 @@
 //! Pixel Pirates (`games/pirates`) played through the helm's game, tick by
-//! tick, with the time and the input made up.
+//! tick, with the time, the players and their input made up.
 
 // This whole file is test code, but `allow-unwrap-in-tests` only covers
 // `#[test]` functions, not the helpers shared between them.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use helm::game::{Budget, Game};
-use pixelgischt::game::Input;
+use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
+use pixelgischt::game::{Event, Input, Player};
 use pixelgischt::protocol::{End, Order};
 
 // Image ids: the manifest's images by name, sorted.
@@ -17,10 +19,11 @@ const BALL: u32 = 1;
 const BAR: u32 = 2;
 const BLAST: u32 = 3;
 const SHIP_BLUE: u32 = 4;
-const SHIP_RED: u32 = 5;
-const SINK: u32 = 6;
-const SPLASH: u32 = 7;
-const WIND: u32 = 8;
+const SHIP_GREEN: u32 = 6;
+const SHIP_RED: u32 = 10;
+const SINK: u32 = 12;
+const SPLASH: u32 = 13;
+const WIND: u32 = 14;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
@@ -42,26 +45,83 @@ fn pirates(name: &str, rules: impl Fn(String) -> String) -> PathBuf {
     to
 }
 
+fn unchanged(text: String) -> String {
+    text
+}
+
+/// Replaces `from` in the rules, which must be there.
+fn rule(text: String, from: &str, to: &str) -> String {
+    let changed = text.replace(from, to);
+    assert_ne!(changed, text, "{from:?} is not in the rules");
+    changed
+}
+
+/// Only two berths, 20 pixels apart on a 60x60 display, the first heading
+/// north, the second south: broadside to broadside.
+fn close(text: String) -> String {
+    let start = text.find("\tberths = {").unwrap();
+    let end = start + text[start..].find("\n\t},\n").unwrap() + "\n\t},\n".len();
+    let mut changed = text[..start].to_string();
+    changed.push_str("\tberths = { { 1 / 3, 1 / 2, 270 }, { 2 / 3, 1 / 2, 90 } },\n");
+    changed.push_str(&text[end..]);
+    changed
+}
+
+/// Close, lying still, and sunk by one hit: every broadside sinks.
+fn frail(text: String) -> String {
+    rule(
+        rule(close(text), "hp = 10,", "hp = 1,"),
+        "speed = 40,",
+        "speed = 0,",
+    )
+}
+
+fn player(number: u32, name: &str) -> Player {
+    Player {
+        number,
+        name: name.into(),
+    }
+}
+
 struct Sea {
     game: Game,
+    controller: Controller,
     n: u64,
     /// Every order so far.
     log: Vec<Order>,
+    /// What the game set on the controllers so far.
+    rig: Rig,
+    /// Players the game let go, tick by tick.
+    leaving: Vec<u32>,
 }
 
 impl Sea {
+    /// The game with Anna (1) and Bo (2) seated.
     fn new(dir: &Path, size: (u32, u32)) -> Sea {
-        let (game, name, orders) = Game::load(dir, size, START, &[], Budget::default()).unwrap();
+        Sea::with(dir, size, &[player(1, "Anna"), player(2, "Bo")])
+    }
+
+    fn with(dir: &Path, size: (u32, u32), players: &[Player]) -> Sea {
+        let (mut game, name, orders) =
+            Game::load(dir, size, START, players, Budget::default()).unwrap();
         assert_eq!(name, "Pixel Pirates");
+        let mut rig = Rig::default();
+        for change in game.changes() {
+            rig.apply(&change);
+        }
         Sea {
+            controller: game.controller(),
             game,
             n: 0,
             log: orders,
+            rig,
+            leaving: Vec::new(),
         }
     }
 
-    /// The next tick; returns its orders.
-    fn tick(&mut self, input: &[(u32, &str, f32)]) -> Vec<Order> {
+    /// The next tick, with `events` and `waiting` players waiting for a
+    /// seat; returns its orders.
+    fn step(&mut self, events: &[Event], waiting: u32, input: &[(u32, &str, f32)]) -> Vec<Order> {
         self.n += 1;
         let input: Vec<Input> = input
             .iter()
@@ -71,20 +131,93 @@ impl Sea {
                 value,
             })
             .collect();
-        let orders = self.game.tick(START + self.n * TICK, &[], &input).unwrap();
+        let orders = self
+            .game
+            .set_waiting(waiting)
+            .tick(START + self.n * TICK, events, &input)
+            .unwrap();
+        for change in self.game.changes() {
+            self.rig.apply(&change);
+        }
+        self.leaving.extend(self.game.leaving());
         self.log.extend(orders.iter().cloned());
         orders
     }
 
+    /// The next tick; returns its orders.
+    fn tick(&mut self, input: &[(u32, &str, f32)]) -> Vec<Order> {
+        self.step(&[], 0, input)
+    }
+
     /// Ticks for `seconds` without input; returns their orders.
     fn wait(&mut self, seconds: f64) -> Vec<Order> {
+        self.wait_with(seconds, 0)
+    }
+
+    /// Ticks for `seconds` without input, `waiting` players waiting for a
+    /// seat; returns their orders.
+    fn wait_with(&mut self, seconds: f64, waiting: u32) -> Vec<Order> {
         let ticks = (seconds * 1e6 / TICK as f64).round() as u64;
-        (0..ticks).flat_map(|_| self.tick(&[])).collect()
+        (0..ticks)
+            .flat_map(|_| self.step(&[], waiting, &[]))
+            .collect()
     }
 
     /// The sprite placed first with `image`.
     fn sprite(&self, image: u32) -> u32 {
         placed(&self.log, image)[0]
+    }
+
+    /// The layout `player` sees.
+    fn layout(&self, player: u32) -> String {
+        self.rig
+            .layout_of(player, &self.controller)
+            .unwrap()
+            .to_string()
+    }
+
+    /// What is set on `player`'s controls.
+    fn settings(&self, player: u32) -> BTreeMap<String, Setting> {
+        self.rig.settings_of(player)
+    }
+
+    /// The value of `control` on `player`'s phone.
+    fn value(&self, player: u32, control: &str) -> Option<Value> {
+        self.settings(player)
+            .get(control)
+            .and_then(|s| s.value.clone())
+    }
+
+    /// The list of ships, as every phone shows it.
+    fn ships(&self) -> Vec<Item> {
+        match self.value(1, "ships") {
+            Some(Value::List(items)) => items,
+            other => panic!("no list of ships: {other:?}"),
+        }
+    }
+
+    /// The texts of the list of ships.
+    fn listed(&self) -> Vec<String> {
+        self.ships().into_iter().map(|i| i.text).collect()
+    }
+
+    fn text(&self, player: u32, control: &str) -> String {
+        match self.value(player, control) {
+            Some(Value::Text(text)) => text,
+            other => panic!("no text on {control}: {other:?}"),
+        }
+    }
+
+    fn enabled(&self, player: u32, control: &str) -> Option<bool> {
+        self.settings(player).get(control).and_then(|s| s.enabled)
+    }
+
+    /// Fires Anna's starboard guns at Bo's ship, broadside to broadside,
+    /// until it sinks; returns the orders.
+    fn broadside(&mut self) -> Vec<Order> {
+        let mut orders = self.tick(&[(1, "starboard", 1.0)]);
+        orders.extend(self.wait(0.2));
+        orders
     }
 }
 
@@ -101,10 +234,6 @@ fn placed(orders: &[Order], image: u32) -> Vec<u32> {
         .collect()
 }
 
-fn unchanged(text: String) -> String {
-    text
-}
-
 #[test]
 fn the_ships_set_sail_with_the_wind_across() {
     let sea = Sea::new(&pirates("sail", unchanged), (1920, 1080));
@@ -113,29 +242,60 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 8);
+    assert_eq!(images, 14);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
     assert_eq!(placed(&sea.log, BAR).len(), 2);
-    // Red heads north, blue south, both at full speed with the wind from
-    // the west.
+    // Anna's red ship heads north, Bo's blue one south, as far apart as
+    // the berths go, both at full speed with the wind from the west.
     let red = sea.sprite(SHIP_RED);
     let blue = sea.sprite(SHIP_BLUE);
-    let velocity = |ship: u32| {
+    let last = |ship: u32| {
         sea.log
             .iter()
             .rev()
             .find_map(|o| match *o {
-                Order::Move { sprite, vx, vy, .. } if sprite == ship => Some((vx, vy)),
+                Order::Move {
+                    sprite,
+                    x,
+                    y,
+                    vx,
+                    vy,
+                    ..
+                } if sprite == ship => Some((x, y, vx, vy)),
                 _ => None,
             })
             .unwrap()
     };
-    let (vx, vy) = velocity(red);
+    let (x, y, vx, vy) = last(red);
+    assert_eq!((x, y), (240 - 12, 270 - 12));
     assert!(vx.abs() < 0.01 && (vy + 40.0).abs() < 0.01, "{vx} {vy}");
-    let (vx, vy) = velocity(blue);
+    let (x, y, vx, vy) = last(blue);
+    assert_eq!((x, y), (1680 - 12, 810 - 12));
     assert!(vx.abs() < 0.01 && (vy - 40.0).abs() < 0.01, "{vx} {vy}");
+    // Both phones steer, their hulls whole.
+    for p in [1, 2] {
+        assert_eq!(sea.layout(p), "wheel");
+        assert_eq!(sea.value(p, "hull"), Some(Value::Number(1.0)));
+    }
+}
+
+#[test]
+fn the_phones_show_the_wind_as_it_comes_to_the_ship() {
+    let mut sea = Sea::new(&pirates("wind", unchanged), (1920, 1080));
+    sea.tick(&[]);
+    // Blowing east: to Anna heading north, 90° to starboard; to Bo
+    // heading south, 270°.
+    assert_eq!(sea.value(1, "wind"), Some(Value::Number(90.0)));
+    assert_eq!(sea.value(2, "wind"), Some(Value::Number(270.0)));
+    // Anna turns to starboard: the wind comes more from ahead.
+    sea.tick(&[(1, "rudder", 1.0)]);
+    sea.wait(1.0);
+    let Some(Value::Number(wind)) = sea.value(1, "wind") else {
+        panic!("no wind");
+    };
+    assert!((0.0..90.0).contains(&wind), "{wind}");
 }
 
 #[test]
@@ -164,7 +324,7 @@ fn the_rudder_turns_a_ship_frame_by_frame() {
     sea.tick(&[(1, "rudder", 0.0)]);
     sea.wait(0.1);
     assert_eq!(sea.wait(1.0), []);
-    // Players other than 1 and 2 steer nothing.
+    // Players not seated steer nothing.
     sea.tick(&[(3, "rudder", 1.0)]);
     assert_eq!(sea.wait(1.0), []);
 }
@@ -177,6 +337,10 @@ fn guns_fire_from_either_side_and_reload() {
     // Drawn by a quarter of the crew.
     let weights: Vec<(u32, f32)> = balls.iter().map(|&b| (b, 0.25)).collect();
     assert_eq!(sea.game.weights(), weights);
+    // The phone shows the reload.
+    let cooldown = sea.settings(1)["starboard"].cooldown.unwrap();
+    assert_eq!(cooldown.seconds, 3.0);
+    assert!(!sea.settings(2).contains_key("starboard"));
     assert_eq!(placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL).len(), 0);
     assert_eq!(placed(&sea.tick(&[(1, "port", 1.0)]), BALL).len(), 3);
     assert_eq!(placed(&sea.tick(&[(2, "port", 0.0)]), BALL).len(), 0);
@@ -219,11 +383,9 @@ fn balls_splash_at_the_end_of_their_range() {
 
 #[test]
 fn a_broadside_close_by_hits() {
-    // Ships 20 pixels apart, broadside to broadside.
-    let mut sea = Sea::new(&pirates("hit", unchanged), (60, 60));
+    let mut sea = Sea::new(&pirates("hit", close), (60, 60));
     let bar = placed(&sea.log, BAR)[1];
-    let mut orders = sea.tick(&[(1, "starboard", 1.0)]);
-    orders.extend(sea.wait(0.2));
+    let orders = sea.broadside();
     assert!(!placed(&orders, BLAST).is_empty(), "{orders:?}");
     let hp = orders
         .iter()
@@ -234,6 +396,8 @@ fn a_broadside_close_by_hits() {
         })
         .unwrap();
     assert!(hp < 10, "{hp}");
+    // Bo's phone shows the hull as it is.
+    assert_eq!(sea.value(2, "hull"), Some(Value::Number(hp as f32 / 10.0)));
     // A ship's own balls do not hit it: red is unhurt.
     let red_bar = placed(&sea.log, BAR)[0];
     assert!(
@@ -241,23 +405,28 @@ fn a_broadside_close_by_hits() {
             .iter()
             .any(|o| matches!(*o, Order::Frame { sprite, .. } if sprite == red_bar))
     );
+    assert_eq!(sea.value(1, "hull"), Some(Value::Number(1.0)));
 }
 
 #[test]
-fn a_ship_without_hit_points_sinks_and_comes_back() {
-    let dir = pirates("sink", |text| {
-        let changed = text.replace("hp = 10,", "hp = 1,");
-        assert_ne!(changed, text);
-        changed
-    });
-    let mut sea = Sea::new(&dir, (60, 60));
+fn a_sunk_ship_sails_again_when_its_player_wants() {
+    let mut sea = Sea::new(&pirates("again", frail), (60, 60));
     let blue = sea.sprite(SHIP_BLUE);
-    let mut orders = sea.tick(&[(1, "starboard", 1.0)]);
-    orders.extend(sea.wait(0.2));
+    let orders = sea.broadside();
     assert_eq!(placed(&orders, SINK).len(), 1, "{orders:?}");
     assert!(orders.contains(&Order::Remove { sprite: blue }));
-    // Back after four seconds, whole.
-    let back = sea.wait(4.0);
+    // Bo is asked; Anna has a kill.
+    assert_eq!(sea.layout(2), "sunk");
+    assert_eq!(sea.text(2, "note"), "Sunk by Anna. Sail again? 10 s left.");
+    assert_eq!(sea.enabled(2, "respawn"), Some(true));
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 1", "Bo: 0 (sunk)"]);
+    sea.wait(3.0);
+    assert_eq!(sea.text(2, "note"), "Sunk by Anna. Sail again? 7 s left.");
+    // Guns and rudder of the sunk ship do nothing.
+    assert!(placed(&sea.tick(&[(2, "port", 1.0), (2, "rudder", 1.0)]), BALL).is_empty());
+    // Sail again: a new ship, whole, steering.
+    let back = sea.tick(&[(2, "respawn", 1.0)]);
     let ships = placed(&back, SHIP_BLUE);
     assert_eq!(ships.len(), 1);
     assert_ne!(ships[0], blue);
@@ -269,4 +438,139 @@ fn a_ship_without_hit_points_sinks_and_comes_back() {
             ..
         }
     )));
+    assert_eq!(sea.layout(2), "wheel");
+    assert_eq!(sea.value(2, "hull"), Some(Value::Number(1.0)));
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 1", "Bo: 0"]);
+    assert!(sea.leaving.is_empty());
+}
+
+#[test]
+fn a_sunk_ship_goes_ashore_when_its_player_wants_or_waits_too_long() {
+    let mut sea = Sea::new(&pirates("ashore", frail), (60, 60));
+    sea.broadside();
+    sea.tick(&[(2, "ashore", 1.0)]);
+    assert_eq!(sea.leaving, [2]);
+    // Gone with the player's leave.
+    sea.step(&[Event::Leave(2)], 0, &[]);
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 1"]);
+
+    let mut sea = Sea::new(&pirates("late", frail), (60, 60));
+    sea.broadside();
+    sea.wait(9.5);
+    assert!(sea.leaving.is_empty());
+    sea.wait(0.5);
+    assert_eq!(sea.leaving, [2]);
+    // Asked once only.
+    sea.wait(1.0);
+    assert_eq!(sea.leaving, [2]);
+}
+
+#[test]
+fn balls_fired_before_a_ship_sets_sail_pass_it() {
+    let mut sea = Sea::new(&pirates("pass", frail), (60, 60));
+    let mut orders = sea.step(&[], 1, &[(1, "starboard", 1.0)]);
+    orders.extend(sea.wait_with(0.1, 1));
+    assert_eq!(placed(&orders, SINK).len(), 1);
+    // Cy takes Bo's seat and berth while the rest of the broadside flies.
+    sea.step(&[Event::Leave(2), Event::Join(player(3, "Cy"))], 0, &[]);
+    let orders = sea.wait(2.0);
+    assert!(placed(&orders, SINK).is_empty(), "{orders:?}");
+    assert!(placed(&orders, BLAST).is_empty(), "{orders:?}");
+    // Fired after, they hit.
+    sea.wait(1.0);
+    assert_eq!(placed(&sea.broadside(), SINK).len(), 1);
+}
+
+#[test]
+fn a_sunk_ship_makes_room_for_someone_waiting() {
+    let mut sea = Sea::new(&pirates("room", frail), (60, 60));
+    let mut orders = sea.step(&[], 1, &[(1, "starboard", 1.0)]);
+    orders.extend(sea.wait_with(0.2, 1));
+    assert_eq!(placed(&orders, SINK).len(), 1);
+    // Ashore at once, not asked.
+    assert_eq!(sea.leaving, [2]);
+    assert_eq!(sea.layout(2), "wheel");
+}
+
+#[test]
+fn someone_waiting_takes_the_chance_to_sail_again() {
+    let mut sea = Sea::new(&pirates("chance", frail), (60, 60));
+    sea.broadside();
+    sea.wait(1.0);
+    // Someone comes to wait for a seat while Bo thinks it over.
+    sea.wait_with(1.0, 1);
+    assert_eq!(sea.enabled(2, "respawn"), Some(false));
+    assert_eq!(
+        sea.text(2, "note"),
+        "Sunk by Anna. Someone waits for your seat: ashore in 8 s."
+    );
+    assert!(placed(&sea.step(&[], 1, &[(2, "respawn", 1.0)]), SHIP_BLUE).is_empty());
+    sea.wait_with(8.0, 1);
+    assert_eq!(sea.leaving, [2]);
+}
+
+#[test]
+fn players_come_and_go_with_ships_of_their_own() {
+    let dir = pirates("come", unchanged);
+    let mut sea = Sea::with(&dir, (1920, 1080), &[player(1, "Anna")]);
+    let red = sea.sprite(SHIP_RED);
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 0"]);
+    // Bo comes: blue; Cy: green.
+    sea.step(
+        &[Event::Join(player(2, "Bo")), Event::Join(player(7, "Cy"))],
+        0,
+        &[],
+    );
+    assert_eq!(placed(&sea.log, SHIP_BLUE).len(), 1);
+    assert_eq!(placed(&sea.log, SHIP_GREEN).len(), 1);
+    assert_eq!(sea.layout(7), "wheel");
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 0", "Bo: 0", "Cy: 0"]);
+    let ships = sea.ships();
+    assert_eq!(ships[2].image, "ship_green");
+    assert_eq!(ships[2].colour, "#28be3c");
+    // Anna goes, and her ship with her; her colour is free for the next.
+    let orders = sea.step(&[Event::Leave(1)], 0, &[]);
+    assert!(orders.contains(&Order::Remove { sprite: red }));
+    sea.step(&[Event::Join(player(9, "Di"))], 0, &[]);
+    assert_eq!(placed(&sea.log, SHIP_RED).len(), 2);
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Bo: 0", "Cy: 0", "Di: 0"]);
+    // Someone who is not there leaves: nothing happens.
+    sea.step(&[Event::Leave(42)], 0, &[]);
+}
+
+#[test]
+fn eight_ships_each_in_a_colour_of_its_own() {
+    let players: Vec<Player> = (1..=8).map(|n| player(n, &format!("P{n}"))).collect();
+    let sea = Sea::with(&pirates("eight", unchanged), (1920, 1080), &players);
+    let mut images: Vec<u32> = sea
+        .log
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place { image, .. } if (SHIP_BLUE..SINK).contains(&image) => Some(image),
+            _ => None,
+        })
+        .collect();
+    images.sort();
+    assert_eq!(images, (SHIP_BLUE..SINK).collect::<Vec<u32>>());
+}
+
+#[test]
+fn the_list_has_the_most_kills_first_and_kills_count_for_a_life() {
+    let mut sea = Sea::new(&pirates("kills", frail), (60, 60));
+    sea.broadside();
+    sea.tick(&[(2, "respawn", 1.0)]);
+    sea.wait(3.0);
+    sea.broadside();
+    sea.wait(0.5);
+    assert_eq!(sea.listed(), ["Anna: 2", "Bo: 0 (sunk)"]);
+    // Bo's ship heads north in the list, sunk; Anna's as she sails.
+    let ships = sea.ships();
+    assert_eq!(ships[1].frame, 24);
+    assert_eq!(ships[0].image, "ship_red");
+    assert_eq!(ships[0].colour, "#dc2828");
 }

@@ -148,7 +148,12 @@ starts it; the seated players are the game's players, `pg.players()` at
 input reaches the game. While the game runs, a player
 may leave, and when the manifest says `late = true` others may join:
 before the next `tick`, the game's `join` gets `{ number, name }` of each
-newcomer and its `leave` the number of each player gone. The game ends
+newcomer and its `leave` the number of each player gone. When the game
+is full, players at its display can wait for a seat; the first one
+waiting takes the next seat that frees
+([ADR 25](../adr/0025-waiting-for-a-seat-in-a-running-game.md)). A game
+can free a seat itself with `pg.player(n):leave()`, for instance to let
+someone waiting play. The game ends
 when it calls `pg.over`, when all its players have left, or after 60
 seconds without input from them; the phones then show its outcome for 10
 seconds, while the game still runs without input, and the figurehead
@@ -174,8 +179,9 @@ the display together.
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
 | `pg.layout(name)` | Shows layout `name` to every player, also those who come later. |
 | `pg.set{ ... }` | Sets controls for every player, also those who come later. |
-| `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p.motion`, whether their phone has a motion sensor; `p.number`; `p.name`, the name they gave, `nil` when they are not seated. |
+| `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p:leave()` lets them go, their seat frees, and `leave` follows before the next tick; `p.motion`, whether their phone has a motion sensor; `p.number`; `p.name`, the name they gave, `nil` when they are not seated. |
 | `pg.players()` | The players seated, by number: a list of `{ number, name }`. |
+| `pg.waiting()` | How many players wait for a seat: 0 unless the game is full. |
 | `pg.over(outcome)` | The game is over; `outcome` is a text, or `{ text = ..., list = { item, ... } }` with items as for a list control, such as the players in their order. The phones show it. Once said, later calls change nothing. |
 
 `pg.sprite` takes `image` (a name from the manifest; required), `frame`

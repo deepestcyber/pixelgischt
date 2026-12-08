@@ -138,6 +138,10 @@ struct Panel {
     cooldowns: u64,
     /// The players seated, by number, with their names.
     players: BTreeMap<u32, String>,
+    /// How many players wait for a seat (ADR 25).
+    waiting: u32,
+    /// The players the game lets go in the current call.
+    leaving: Vec<u32>,
     /// How the game ended, once the script said so.
     over: Option<Outcome>,
 }
@@ -434,6 +438,14 @@ impl UserData for Player {
         methods.add_method("set", |lua, p, values: Table| {
             p.panel.borrow_mut().set(lua, Some(p.n), values)
         });
+        // Lets a seated player go; the captain frees their seat (ADR 25).
+        methods.add_method("leave", |_, p, ()| {
+            let mut panel = p.panel.borrow_mut();
+            if panel.players.contains_key(&p.n) && !panel.leaving.contains(&p.n) {
+                panel.leaving.push(p.n);
+            }
+            Ok(())
+        });
     }
 }
 
@@ -486,6 +498,8 @@ impl Game {
             motion: HashMap::new(),
             cooldowns: 0,
             players: players.iter().map(|p| (p.number, p.name.clone())).collect(),
+            waiting: 0,
+            leaving: Vec::new(),
             over: None,
         }));
 
@@ -567,6 +581,18 @@ impl Game {
         self.panel.borrow_mut().over.take()
     }
 
+    /// How many players wait for a seat, for `pg.waiting()` from the next
+    /// tick on.
+    pub fn set_waiting(&mut self, waiting: u32) -> &mut Game {
+        self.panel.borrow_mut().waiting = waiting;
+        self
+    }
+
+    /// The players the last tick let go.
+    pub fn leaving(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.panel.borrow_mut().leaving)
+    }
+
     /// The weights of the sprites created by the start or the last tick,
     /// where not 1 (ADR 17).
     pub fn weights(&mut self) -> Weights {
@@ -593,6 +619,7 @@ impl Game {
         if called.is_err() {
             let mut panel = self.panel.borrow_mut();
             panel.changes.clear();
+            panel.leaving.clear();
             panel.over = None;
         }
         called?;
@@ -727,6 +754,11 @@ fn interface(
             }
             Ok(players)
         })?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
+        "waiting",
+        lua.create_function(move |_, ()| Ok(p.borrow().waiting))?,
     )?;
     let p = Rc::clone(panel);
     pg.set(
@@ -1307,6 +1339,42 @@ area = [50, 50, 50, 50]
             failed.contains("start 1=Anna; join 2 Bo 1=Anna,2=Bo; leave 2 nil"),
             "{failed}"
         );
+    }
+
+    #[test]
+    fn the_game_sees_who_waits_and_lets_players_go() {
+        let (mut game, _, _) = seated(
+            r#"
+            local n = 0
+            return { tick = function()
+                n += 1
+                if n == 1 then
+                    assert(pg.waiting() == 0)
+                elseif n == 2 then
+                    assert(pg.waiting() == 3)
+                    pg.player(1):leave()
+                    pg.player(1):leave()
+                    -- Not seated: nothing to let go.
+                    pg.player(7):leave()
+                    -- Still seated until the captain says otherwise.
+                    assert(#pg.players() == 1)
+                elseif n == 3 then
+                    pg.player(1):leave()
+                    error("broken")
+                end
+            end }
+            "#,
+            &[anna()],
+        )
+        .unwrap();
+        game.tick(START, &[], &[]).unwrap();
+        assert!(game.leaving().is_empty());
+        game.set_waiting(3).tick(START + 1, &[], &[]).unwrap();
+        assert_eq!(game.leaving(), [1]);
+        assert!(game.leaving().is_empty());
+        // A failed tick lets nobody go.
+        game.tick(START + 2, &[], &[]).unwrap_err();
+        assert!(game.leaving().is_empty());
     }
 
     #[test]

@@ -1,4 +1,5 @@
--- Pixel Pirates: two sailing ships, players 1 and 2.
+-- Pixel Pirates: up to 8 sailing ships, one for each player, fight as long
+-- as anyone sails. Players come and go at any time.
 --
 -- Controls: "rudder" from -1 (to port) to 1 (to starboard), held until changed;
 -- "port" and "starboard" fire that side's guns, which then need to reload.
@@ -6,6 +7,12 @@
 -- A ship sails fastest with the wind across, slower before the wind, and
 -- hardly at all into it. The arrow in the top left corner shows where the wind
 -- blows. Ships leaving the display come back on the other side.
+--
+-- A sunk ship's player chooses on the phone: "respawn" sails again,
+-- "ashore" gives up the seat, and nothing within `rules.decide` seconds goes
+-- ashore too. While someone waits for a seat, a sunk ship goes ashore at
+-- once and nobody sails again: its player can wait for a seat like anyone.
+-- Kills count for each life: a ship that sinks starts again from none.
 
 local rules = require("./rules")
 
@@ -16,9 +23,24 @@ local BALL = 4
 -- Layers, bottom up.
 local SEA, BALLS, SHIPS, FIRE, BARS = 1, 2, 3, 4, 5
 
+-- The ships' colours, one for each player, as draw.py paints them.
+local COLOURS = {
+	{ name = "red", hex = "#dc2828" },
+	{ name = "blue", hex = "#3264f0" },
+	{ name = "green", hex = "#28be3c" },
+	{ name = "yellow", hex = "#f0d21e" },
+	{ name = "orange", hex = "#f58214" },
+	{ name = "purple", hex = "#963cd2" },
+	{ name = "cyan", hex = "#1ec8dc" },
+	{ name = "pink", hex = "#f56ebe" },
+}
+
 local wind = { angle = 0, next = rules.wind_every }
-local ships = {}
+local ships = {} -- by player number
 local balls = {}
+-- The list of ships on the phones: when it may change next, and what it
+-- showed last.
+local listed = { next = 0, shown = "" }
 
 -- The angle from a to b, between -pi and pi.
 local function towards(a, b)
@@ -70,16 +92,46 @@ local function steer(ship, x, y)
 	ship.bar:move(x - 8, y - SHIP // 2 - 3, ship.vx, ship.vy)
 end
 
+-- The berth farthest from the ships afloat.
+local function berth()
+	local best, far = nil, -1
+	for _, b in rules.berths do
+		local x, y = math.round(b[1] * pg.width), math.round(b[2] * pg.height)
+		local near = math.huge
+		for _, other in ships do
+			if other.afloat then
+				local ox, oy = centre(other)
+				near = math.min(near, (ox - x) ^ 2 + (oy - y) ^ 2)
+			end
+		end
+		if near > far then
+			best, far = { x = x, y = y, heading = math.rad(b[3]) }, near
+		end
+	end
+	return best
+end
+
 local function launch(ship)
-	ship.heading = ship.start.heading
+	local at = berth()
+	ship.heading = at.heading
 	ship.rudder = 0
 	ship.hp = rules.hp
+	ship.kills = 0
 	ship.ready = { port = 0, starboard = 0 }
-	ship.sprite = pg.sprite({ image = ship.image, layer = SHIPS })
+	ship.sprite = pg.sprite({ image = "ship_" .. COLOURS[ship.colour].name, layer = SHIPS })
 	ship.bar = pg.sprite({ image = "bar", layer = BARS, frame = rules.hp })
 	ship.sprite:frame(direction(ship.heading))
-	steer(ship, ship.start.x, ship.start.y)
+	steer(ship, at.x, at.y)
 	ship.afloat = true
+	-- Balls fired before pass it: no sinking where one sets sail.
+	ship.since = pg.time()
+	ship.decide = nil
+	ship.note = nil
+	ship.bearing = nil
+	local player = pg.player(ship.player)
+	player:layout("wheel")
+	player:set({ hull = 1 })
+	listed.next = 0
 end
 
 local function fire(ship, side, now)
@@ -87,6 +139,7 @@ local function fire(ship, side, now)
 		return
 	end
 	ship.ready[side] = now + rules.reload
+	pg.player(ship.player):set({ [side] = { cooldown = rules.reload } })
 	local ahead = ship.course / rules.directions * TAU
 	local aim = ahead + (if side == "starboard" then math.pi / 2 else -math.pi / 2)
 	local x, y = centre(ship)
@@ -110,6 +163,7 @@ local function fire(ship, side, now)
 		table.insert(balls, {
 			sprite = sprite,
 			owner = ship,
+			fired = now,
 			ends = now + life,
 			x = bx + vx * life,
 			y = by + vy * life,
@@ -117,19 +171,48 @@ local function fire(ship, side, now)
 	end
 end
 
-local function sink(ship, now)
+-- The player of `ship` gives up the seat; the ship goes with the
+-- player's `leave`.
+local function ashore(ship)
+	ship.decide = nil
+	pg.player(ship.player):leave()
+end
+
+-- Tells a sunk ship's player how long is left to choose.
+local function count(ship, now)
+	local left = math.max(0, math.ceil(ship.decide - now))
+	local waits = pg.waiting() > 0
+	local text = (if ship.by then `Sunk by {ship.by}. ` else "Sunk. ")
+		.. (if waits then `Someone waits for your seat: ashore in {left} s.` else `Sail again? {left} s left.`)
+	if text ~= ship.note then
+		ship.note = text
+		pg.player(ship.player):set({ note = text, respawn = { enabled = not waits } })
+	end
+end
+
+-- `ship` sinks, by a ball of `by`.
+local function sink(ship, now, by)
 	local x, y = centre(ship)
 	ship.sprite:remove()
 	ship.bar:remove()
 	ship.afloat = false
-	ship.back = now + rules.respawn
 	burst("sink", x, y, 10)
-	for _, other in ships do
-		if other ~= ship then
-			other.score += 1
-		end
+	ship.kills = 0
+	if by and ships[by.player] == by then
+		by.kills += 1
 	end
-	print(`{ship.name} sinks; red {ships[1].score}, blue {ships[2].score}`)
+	listed.next = 0
+	print(`{ship.name} sinks` .. (if by then `, {by.name} has {by.kills}` else ""))
+	if pg.waiting() > 0 then
+		-- Someone waits for a seat: this one makes room.
+		ashore(ship)
+		return
+	end
+	ship.decide = now + rules.decide
+	ship.by = if by then by.name else nil
+	ship.note = nil
+	pg.player(ship.player):layout("sunk")
+	count(ship, now)
 end
 
 -- Balls that hit a ship, or fall into the sea at the end of their range.
@@ -145,16 +228,17 @@ local function fly(now)
 			bx += BALL // 2
 			by += BALL // 2
 			for _, ship in ships do
-				if ship ~= ball.owner and ship.afloat then
+				if ship ~= ball.owner and ship.afloat and ball.fired >= ship.since then
 					local x, y = centre(ship)
 					if (bx - x) ^ 2 + (by - y) ^ 2 <= rules.hit_radius ^ 2 then
 						ball.sprite:remove()
 						burst("blast", bx, by, 15)
 						ship.hp -= 1
 						if ship.hp <= 0 then
-							sink(ship, now)
+							sink(ship, now, ball.owner)
 						else
 							ship.bar:frame(ship.hp)
+							pg.player(ship.player):set({ hull = ship.hp / rules.hp })
 						end
 						hit = true
 						break
@@ -206,24 +290,90 @@ local function blow(now)
 	wind.sprite:frame(math.round(wind.angle / TAU * 16) % 16)
 end
 
+-- The ships on every phone, most kills first, and the wind relative to
+-- each ship's heading on its player's phone: now and then, not every tick.
+local function list(now)
+	if now < listed.next then
+		return
+	end
+	listed.next = now + rules.list_every
+	local order = {}
+	for _, ship in ships do
+		table.insert(order, ship)
+	end
+	table.sort(order, function(a, b)
+		if a.kills ~= b.kills then
+			return a.kills > b.kills
+		end
+		return a.player < b.player
+	end)
+	local items, keys = {}, {}
+	for _, ship in order do
+		local colour = COLOURS[ship.colour]
+		local item = {
+			image = "ship_" .. colour.name,
+			-- Sunk ships head north.
+			frame = if ship.afloat then ship.course else rules.directions * 3 // 4,
+			text = `{ship.name}: {ship.kills}` .. (if ship.afloat then "" else " (sunk)"),
+			colour = colour.hex,
+		}
+		table.insert(items, item)
+		table.insert(keys, `{item.image}/{item.frame}/{item.text}`)
+	end
+	local shown = table.concat(keys, "|")
+	if shown ~= listed.shown then
+		listed.shown = shown
+		pg.set({ ships = items })
+	end
+	for _, ship in ships do
+		if ship.afloat then
+			-- Degrees clockwise from ahead, in steps of the ship's directions.
+			local step = 360 / rules.directions
+			local off = math.deg(wind.angle) - ship.course * step
+			local bearing = math.round(off / step) * step % 360
+			if bearing ~= ship.bearing then
+				ship.bearing = bearing
+				pg.player(ship.player):set({ wind = bearing })
+			end
+		end
+	end
+end
+
 local last = 0
+
+-- A player comes aboard: a ship of a colour nobody has.
+local function join(player)
+	local used = {}
+	for _, ship in ships do
+		used[ship.colour] = true
+	end
+	local colour = 1
+	while used[colour] and colour < #COLOURS do
+		colour += 1
+	end
+	local ship = { player = player.number, name = player.name, colour = colour, kills = 0 }
+	ships[player.number] = ship
+	launch(ship)
+end
+
+-- A player is gone, and their ship with them.
+local function leave(number)
+	local ship = ships[number]
+	if not ship then
+		return
+	end
+	if ship.afloat then
+		ship.sprite:remove()
+		ship.bar:remove()
+	end
+	ships[number] = nil
+	listed.next = 0
+end
 
 local function start()
 	wind.sprite = pg.sprite({ image = "wind", layer = BARS, x = 4, y = 4 })
-	ships[1] = {
-		name = "red",
-		image = "ship_red",
-		score = 0,
-		start = { x = pg.width // 3, y = pg.height // 2, heading = -math.pi / 2 },
-	}
-	ships[2] = {
-		name = "blue",
-		image = "ship_blue",
-		score = 0,
-		start = { x = 2 * pg.width // 3, y = pg.height // 2, heading = math.pi / 2 },
-	}
-	for _, ship in ships do
-		launch(ship)
+	for _, player in pg.players() do
+		join(player)
 	end
 end
 
@@ -233,11 +383,20 @@ local function tick(input)
 	last = now
 	for _, event in input do
 		local ship = ships[event.player]
-		if ship then
+		if not ship then
+			continue
+		end
+		if ship.afloat then
 			if event.control == "rudder" then
 				ship.rudder = math.clamp(event.value, -1, 1)
 			elseif (event.control == "port" or event.control == "starboard") and event.value ~= 0 then
 				fire(ship, event.control, now)
+			end
+		elseif ship.decide and event.value ~= 0 then
+			if event.control == "respawn" and pg.waiting() == 0 then
+				launch(ship)
+			elseif event.control == "ashore" then
+				ashore(ship)
 			end
 		end
 	end
@@ -245,11 +404,16 @@ local function tick(input)
 	for _, ship in ships do
 		if ship.afloat then
 			sail(ship, dt)
-		elseif now >= ship.back then
-			launch(ship)
+		elseif ship.decide then
+			if now >= ship.decide then
+				ashore(ship)
+			else
+				count(ship, now)
+			end
 		end
 	end
 	fly(now)
+	list(now)
 end
 
-return { start = start, tick = tick }
+return { start = start, join = join, leave = leave, tick = tick }

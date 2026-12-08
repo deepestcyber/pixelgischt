@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Plays Pixel Pirates from one keyboard, until phones can: sends the keys as
-# input lines to the captain's development port.
+# Plays Pixel Pirates from one keyboard, without phones: opens the game for
+# players 1 and 2 and sends the keys as input lines to the captain's
+# development port. The captain offers the game as "pirates".
 #
 #   red  (player 1): a / s / d  rudder port / amidships / starboard,
 #                    q / e      fire port / starboard
@@ -17,6 +18,9 @@ exec 3<>"/dev/tcp/$host/$port"
 cat <&3 >/dev/null &
 trap 'kill $! 2>/dev/null; stty sane' EXIT
 stty -echo -icanon min 1
+
+# Player 1 opens and starts the game; player 2 joins it while it runs.
+printf 'open 1 pirates\nstart 1\njoin 2\n' >&3
 
 echo "red: a s d, q e   blue: j k l, u o   x: quit"
 while IFS= read -rsn1 key; do

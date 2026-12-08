@@ -65,6 +65,10 @@ exactly its outline and clears behind itself). The Labyrinth waits until this is
 
 A game for two players: sea battles between sailing ships.
 
+Since grown to up to eight players who come and go, with kills counted and no winner
+([plan 0005](../development/0005-gangway-active.md), part 6); the sketch below is where it
+started.
+
 - Each player steers a sailing ship. A ship cannot move freely: it has a heading, turns at a
   limited rate, and its speed depends on its heading against the wind.
 - Ships fire cannons from their sides, port or starboard, across their heading; the guns need

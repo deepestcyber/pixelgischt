@@ -124,8 +124,20 @@ def wind():
     return turned(15, 16, paint)
 
 
-write("ship_red.png", ship((220, 40, 40, 255)))
-write("ship_blue.png", ship((50, 100, 240, 255)))
+# One colour of sail for each of the 8 ships; main.luau has them too.
+SAILS = {
+    "red": (220, 40, 40, 255),
+    "blue": (50, 100, 240, 255),
+    "green": (40, 190, 60, 255),
+    "yellow": (240, 210, 30, 255),
+    "orange": (245, 130, 20, 255),
+    "purple": (150, 60, 210, 255),
+    "cyan": (30, 200, 220, 255),
+    "pink": (245, 110, 190, 255),
+}
+
+for colour, sail in SAILS.items():
+    write(f"ship_{colour}.png", ship(sail))
 write("ball.png", ball())
 write("splash.png", splash())
 write("blast.png", blast(16, 6))

@@ -22,13 +22,14 @@ pub enum Command {
         t: u64,
         players: Vec<Player>,
     },
-    /// Tick `n` at time `t`, with the players who joined or left and the
-    /// input since the last.
+    /// Tick `n` at time `t`, with the players who joined or left, the
+    /// input since the last, and how many players wait for a seat.
     Tick {
         n: u64,
         t: u64,
         events: Vec<Event>,
         input: Vec<Input>,
+        waiting: u32,
     },
 }
 
@@ -73,12 +74,14 @@ pub enum Answer {
         changes: Vec<Change>,
     },
     /// Answer to `Tick` `n`: the orders the game gave, perhaps none, what
-    /// it changed on the controllers, and its outcome when it is over.
+    /// it changed on the controllers, the players it lets go, and its
+    /// outcome when it is over.
     Orders {
         n: u64,
         orders: Vec<Order>,
         weights: Weights,
         changes: Vec<Change>,
+        leaving: Vec<u32>,
         over: Option<Outcome>,
     },
     /// The game failed or broke a limit, and ends; the helm exits.
@@ -126,6 +129,7 @@ mod tests {
                     control: "fire".into(),
                     value: 1.0,
                 }],
+                waiting: 2,
             },
         ];
         let answers = [
@@ -149,6 +153,7 @@ mod tests {
                 orders: vec![Order::Remove { sprite: 1 }],
                 weights: vec![(1, 0.25)],
                 changes: vec![],
+                leaving: vec![2],
                 over: Some(Outcome {
                     text: "Bo wins".into(),
                     items: vec![Item {

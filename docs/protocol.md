@@ -144,7 +144,7 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | `Hello` | `version: u32` | First message. |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
 | `Aboard` | `player: u32`, `display: String`, `name: String` | A player's phone was greeted; it was opened at this display, and the player gave this name, made fit to show (no control characters, no spaces at the ends, at most 16 characters, `Player N` for none). Again when the player gives another name. |
-| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display; `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat; `End(token)` the lobby or the game running, with the operator's token. The captain grants what it can and tells the outcome in the next `Status`. |
+| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End(token)` the lobby or the game running, with the operator's token. The captain grants what it can and tells the outcome in the next `Status`. |
 
 | Signal | Fields | Meaning |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
 | `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): right after `Welcome`, and again whenever a game starts. |
 | `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
-| `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`), the phase: `Free`; `Lobby { game, display, opener, seats, invited }`, `invited` the last game's players for whom seats are kept; `Running { game, display, seats }`; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats }`. Seats as `{ number, name }` in the order they came. Right after `Welcome`, and whenever it changes. |
+| `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`), the phase: `Free`; `Lobby { game, display, opener, seats, invited }`, `invited` the last game's players for whom seats are kept; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats }`. Seats as `{ number, name }` in the order they came. Right after `Welcome`, and whenever it changes. |
 
 A second `Hello`, or anything before the first, ends the connection.
 gangway connects again a second later; what comes while the captain is away
@@ -188,7 +188,7 @@ opened by the page, with JSON messages
   - `{"status":{"display":"hall","games":[...],"phase":"free"}}`: the
     state of play as the captain's `Status` has it, in JSON: a phase is
     `"free"`, `{"lobby":{"game":"tracer","display":"hall","opener":1,"seats":[{"number":1,"name":"Anna"}],"invited":[]}}`,
-    `{"running":{"game":...,"display":...,"seats":[...]}}` or
+    `{"running":{"game":...,"display":...,"seats":[...],"waiting":[...]}}` or
     `{"over":{"game":...,"display":...,"seats":[...],"outcome":{"text":"...","items":[item, ...]}}}`
     (`outcome` `null` for none); `queue` is a list of
     `{"game":...,"display":...,"opener":7,"seats":[...]}`. After each `game` and when it changes. The

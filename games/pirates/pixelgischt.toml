@@ -1,16 +1,51 @@
-# Pixel Pirates: two sailing ships fight it out (docs/games/pioneers.md).
+# Pixel Pirates: up to 8 sailing ships fight on, as long as anyone sails
+# (docs/games/pioneers.md, plan 0005 part 6).
 name = "Pixel Pirates"
 entry = "main.luau"
+players = [1, 8]
+late = true
 
 # Drawn by draw.py. Ships and the wind have one frame per direction,
-# clockwise from east.
+# clockwise from east. The ships show on the phones too, in the list.
 [images.ship_red]
 file = "ship_red.png"
 frames = 32
+phone = true
 
 [images.ship_blue]
 file = "ship_blue.png"
 frames = 32
+phone = true
+
+[images.ship_green]
+file = "ship_green.png"
+frames = 32
+phone = true
+
+[images.ship_yellow]
+file = "ship_yellow.png"
+frames = 32
+phone = true
+
+[images.ship_orange]
+file = "ship_orange.png"
+frames = 32
+phone = true
+
+[images.ship_purple]
+file = "ship_purple.png"
+frames = 32
+phone = true
+
+[images.ship_cyan]
+file = "ship_cyan.png"
+frames = 32
+phone = true
+
+[images.ship_pink]
+file = "ship_pink.png"
+frames = 32
+phone = true
 
 [images.ball]
 file = "ball.png"
@@ -34,3 +69,121 @@ frames = 11
 [images.wind]
 file = "wind.png"
 frames = 16
+
+# Sailing: steering by turning the phone, or by touch without a motion
+# sensor. The wind is shown as it comes, relative to the ship's heading.
+[controller.layouts.wheel]
+orientation = "landscape"
+fallback = "touch"
+
+[[controller.layouts.wheel.controls]]
+name = "hull"
+kind = "bar"
+label = "Hull"
+colour = "#3c3"
+area = [0, 0, 22, 30]
+
+[[controller.layouts.wheel.controls]]
+name = "ships"
+kind = "list"
+label = "Ships"
+area = [22, 0, 56, 60]
+
+[[controller.layouts.wheel.controls]]
+name = "wind"
+kind = "direction"
+label = "Wind"
+area = [78, 0, 22, 30]
+
+[[controller.layouts.wheel.controls]]
+name = "port"
+kind = "button"
+label = "Port"
+colour = "#a33"
+area = [0, 30, 22, 70]
+
+[[controller.layouts.wheel.controls]]
+name = "rudder"
+kind = "wheel"
+label = "Rudder"
+area = [22, 60, 56, 40]
+
+[[controller.layouts.wheel.controls]]
+name = "starboard"
+kind = "button"
+label = "Starboard"
+colour = "#3a3"
+area = [78, 30, 22, 70]
+
+[controller.layouts.touch]
+orientation = "landscape"
+
+[[controller.layouts.touch.controls]]
+name = "hull"
+kind = "bar"
+label = "Hull"
+colour = "#3c3"
+area = [0, 0, 22, 30]
+
+[[controller.layouts.touch.controls]]
+name = "ships"
+kind = "list"
+label = "Ships"
+area = [22, 0, 56, 60]
+
+[[controller.layouts.touch.controls]]
+name = "wind"
+kind = "direction"
+label = "Wind"
+area = [78, 0, 22, 30]
+
+[[controller.layouts.touch.controls]]
+name = "port"
+kind = "button"
+label = "Port"
+colour = "#a33"
+area = [0, 30, 22, 70]
+
+[[controller.layouts.touch.controls]]
+name = "rudder"
+kind = "rocker"
+label = "Rudder"
+area = [22, 60, 56, 40]
+
+[[controller.layouts.touch.controls]]
+name = "starboard"
+kind = "button"
+label = "Starboard"
+colour = "#3a3"
+area = [78, 30, 22, 70]
+
+# Sunk: sail again, or go ashore and make room. Nothing pressed in time
+# goes ashore.
+[controller.layouts.sunk]
+orientation = "landscape"
+
+[[controller.layouts.sunk.controls]]
+name = "note"
+kind = "text"
+label = "Sunk"
+area = [0, 0, 60, 40]
+
+[[controller.layouts.sunk.controls]]
+name = "respawn"
+kind = "button"
+label = "Sail again"
+colour = "#3a3"
+area = [0, 40, 30, 60]
+
+[[controller.layouts.sunk.controls]]
+name = "ashore"
+kind = "button"
+label = "Go ashore"
+colour = "#a33"
+area = [30, 40, 30, 60]
+
+[[controller.layouts.sunk.controls]]
+name = "ships"
+kind = "list"
+label = "Ships"
+area = [60, 0, 40, 100]
