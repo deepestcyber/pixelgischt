@@ -7,7 +7,8 @@
 //! sprites they draw. When a sailor logs in or goes, sprites drawn by fewer
 //! sailors than their weight asks for are handed to more; nothing else
 //! moves. A sailor gets a batch only when there is something for it.
-//! Every sailor holds the map (ADR 26).
+//! Every sailor holds the world: the map, the dark sprites, whatever their
+//! weight, and the lanterns (ADR 26).
 //!
 //! The crew also keeps what the sailors say they sent (ADR 21): per sailor
 //! for this stay, and per name over all stays.
@@ -182,6 +183,7 @@ impl Crew {
         let mut out = inner.rebalance();
         let mut state = inner.chart.shared();
         state.extend(out.remove(&id).unwrap_or_default());
+        state.extend(inner.chart.lanterns());
         state.push(Order::Tick { n: inner.n, t: now });
         inner.send(out, now);
         Joined {
@@ -222,8 +224,11 @@ impl Crew {
                     inner.pixels.remove(id);
                     inner.sailors.keys().copied().collect()
                 }
-                // Every sailor holds the map.
-                Order::Map { .. } | Order::Tile { .. } => inner.sailors.keys().copied().collect(),
+                // Every sailor holds the map and sees by every lantern.
+                Order::Map { .. }
+                | Order::Tile { .. }
+                | Order::Lantern { .. }
+                | Order::Douse { .. } => inner.sailors.keys().copied().collect(),
                 Order::Clear => {
                     inner.holders.clear();
                     inner.weights.clear();
@@ -234,7 +239,8 @@ impl Crew {
                     inner.sailors.keys().copied().collect()
                 }
                 &Order::Place { sprite, .. } => {
-                    if !inner.holders.contains_key(&sprite) {
+                    // A sprite placed anew as dark wants every sailor.
+                    if !inner.holders.contains_key(&sprite) || inner.chart.is_dark(sprite) {
                         inner.assign(sprite);
                     }
                     inner.holders.get(&sprite).cloned().unwrap_or_default()
@@ -363,12 +369,20 @@ impl Inner {
     /// How many sailors sprite `sprite` wants.
     fn wanted(&self, sprite: u32) -> usize {
         let n = self.sailors.len();
+        // Dark sprites are part of the world every sailor holds (ADR 26).
+        if self.chart.is_dark(sprite) {
+            return n;
+        }
         let weight = self.weights.get(&sprite).copied().unwrap_or(FULL);
         let share = (f64::from(weight) * n as f64).ceil() as usize;
         share.clamp(1, n.max(1)).min(n)
     }
 
     fn cost(&self, sprite: u32) -> u64 {
+        // A dark sprite is sent with the light, not whole.
+        if self.chart.is_dark(sprite) {
+            return 0;
+        }
         self.chart
             .image_of(sprite)
             .and_then(|image| self.pixels.get(&image))
@@ -514,6 +528,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             t: 0,
+            dark: false,
         }
     }
 
@@ -566,6 +581,63 @@ mod tests {
                 cells: vec![0, 1],
             }
         );
+    }
+
+    #[test]
+    fn dark_sprites_and_lanterns_go_to_every_sailor() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        let early: Vec<Joined> = (0..4).map(|seed| crew.join(seed, "deck")).collect();
+        let mut dark = place(7, 1);
+        if let Order::Place { dark, .. } = &mut dark {
+            *dark = true;
+        }
+        let lantern = Order::Lantern {
+            lantern: 1,
+            x: 0,
+            y: 0,
+            vx: 0.0,
+            vy: 0.0,
+            t: 0,
+            spread: 5.0,
+            strength: 2.0,
+            follow: Some(7),
+        };
+        // A weight of a quarter does not spread a dark sprite.
+        crew.order(
+            1,
+            vec![image(1, 9), dark.clone(), lantern.clone()],
+            &[(7, 0.25)],
+        );
+        for sailor in &early {
+            assert_eq!(take(&sailor.batches)[1..], [dark.clone(), lantern.clone()]);
+            // Sent with the light, it is no load of its own.
+            assert_eq!(crew.load(sailor.id), 0);
+        }
+        // A whole sprite placed again as dark goes to every sailor.
+        crew.order(2, vec![place(8, 1)], &[(8, 0.25)]);
+        let holders = early
+            .iter()
+            .filter(|s| !take(&s.batches).is_empty())
+            .count();
+        assert_eq!(holders, 1);
+        let mut again = place(8, 1);
+        if let Order::Place { dark, .. } = &mut again {
+            *dark = true;
+        }
+        crew.order(3, vec![again], &[]);
+        for sailor in &early {
+            assert!(crew.drawn_by(sailor.id).contains(&8));
+        }
+        // A late sailor gets them all.
+        let late = crew.join(9, "deck");
+        let state: Vec<&Order> = late.state.iter().collect();
+        assert!(state.contains(&&dark));
+        assert!(state.contains(&&lantern));
+        assert!(matches!(state.last(), Some(Order::Tick { .. })));
+        crew.order(4, vec![Order::Douse { lantern: 1 }], &[]);
+        for sailor in &early {
+            assert!(take(&sailor.batches).contains(&Order::Douse { lantern: 1 }));
+        }
     }
 
     #[test]

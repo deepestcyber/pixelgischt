@@ -55,6 +55,12 @@ pub enum CaptainError {
     NoMap,
     #[error("cell {column},{row} is outside the map")]
     OutsideMap { column: u32, row: u32 },
+    #[error(
+        "the captain gave lantern {0} a spread, strength or velocity that is no number, or out of range"
+    )]
+    BadLantern(u32),
+    #[error("the captain referred to lantern {0}, which is not lit")]
+    UnknownLantern(u32),
     #[error("no Pong from the captain for {0:?}")]
     Silent(Duration),
     #[error("the captain gave sprite {0} a velocity or frame rate that is no number, or negative")]
@@ -351,6 +357,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             t: 0,
+            dark: false,
         }
     }
 
@@ -620,6 +627,7 @@ mod tests {
             vx: 20.0,
             vy: 0.0,
             t: 0,
+            dark: false,
         };
         let wire = frames(&[pong(0), image(1, &[solid(1, 1)]), moving, tick()]);
         let started = Instant::now();

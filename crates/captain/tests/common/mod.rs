@@ -213,6 +213,44 @@ impl Captain {
         }
     }
 
+    /// A captain without a game, for `display` of `size`: it takes sailors,
+    /// and the test orders the crew itself.
+    pub fn idle(display: &Display, size: (u32, u32)) -> Captain {
+        let muster = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = muster.local_addr().unwrap();
+        let station = Station {
+            name: "drydock".into(),
+            display: display.addr.clone(),
+            size,
+        };
+        let crew = Arc::new(Crew::new(Instant::now(), station));
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let (crew, stop, serving) =
+                (Arc::clone(&crew), Arc::clone(&stop), Arc::clone(&serving));
+            thread::spawn(move || {
+                for stream in muster.incoming() {
+                    let stream = stream.unwrap();
+                    let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
+                    let handle = thread::spawn(move || {
+                        let _ = serve(stream, &crew, SILENCE, &stop);
+                    });
+                    serving.lock().unwrap().push(handle);
+                }
+            });
+        }
+        let (input, _) = mpsc::channel();
+        Captain {
+            addr,
+            crew,
+            input,
+            stop,
+            commanding: thread::spawn(|| {}),
+            serving,
+        }
+    }
+
     /// Waits until `n` sailors are logged in.
     pub fn wait_for_sailors(&self, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -257,8 +295,6 @@ impl Sailor {
         let station = login(&mut &stream, &mut &stream, seed, "deck").unwrap();
         let painter = Painter {
             display: station.size,
-            pois: Vec::new(),
-            peak: 1,
             rng: Xoshiro256PlusPlus::seed_from_u64(seed),
         };
         let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);

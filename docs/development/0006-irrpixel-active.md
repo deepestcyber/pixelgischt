@@ -10,7 +10,7 @@ stays on the display until the fog takes it.
 
 The engine gains what it needs:
 [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md) (a map of tiles
-and lit sprites, seen by lanterns; sprites drawn whole above). It answers
+and dark sprites, seen by lanterns; sprites drawn whole above). It answers
 the world model of [plan 0003](0003-captain-active.md), part 8. Background: the
 [game interface](../games/interface.md), the [protocol](../protocol.md),
 [ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md) (layers).
@@ -20,9 +20,9 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Map: orders, chart, sailors hold it | done |
-| 2 | Lanterns and lit sprites: the sailor sends what is lit | open |
+| 2 | Lanterns and dark sprites: the sailor sends what is lit | done |
 | 3 | Wakes of whole sprites in the world's colours | open |
-| 4 | Game interface: `pg.map`, `pg.lantern`, `lit` sprites | open |
+| 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | open |
 | 5 | Irrpixel, the game | open |
 | 6 | On drydock with fog: what reads well | open |
 
@@ -53,24 +53,50 @@ Built:
   captain goes) takes the map away.
 - Nothing draws the map yet: that is the lanterns' part.
 
-## 2. Lanterns and lit sprites
+## 2. Lanterns and dark sprites
 
-Status: open
+Status: done
 
 Goal: the sailors send the world where lanterns light it.
 
-- A sprite says whether it is lit; lit sprites go to every sailor,
+- A sprite says whether it is dark; dark sprites go to every sailor,
   whatever their weight.
 - Orders to place a lantern (position, velocity, time, spread, strength,
   or following a sprite), move it, change its strength, let it expire,
   remove it.
 - The sailor renders the lit pixels into broadsides: per pixel, the light
   of all lanterns added, sent that often a round on average, in the colour
-  of the topmost lit sprite there, else the tile; pixels covered by sprites
-  drawn whole left out. Rendered anew as lanterns and lit sprites move.
+  of the topmost dark sprite there, else the tile; pixels covered by sprites
+  drawn whole left out. Rendered anew as lanterns and dark sprites move.
 - Tuning: how far out a pixel is worth computing, how often the light is
   rendered anew, how strength maps to copies. Measured, not guessed.
 - Points of interest and the sailor's `--poi` options go.
+
+Built:
+
+- `Place` carries `dark`. The captain's chart keeps dark sprites and
+  lanterns; the crew sends dark sprites, the map and lanterns to every
+  sailor and counts dark sprites as no cost when spreading the rest.
+- `Lantern` places a lantern or replaces it whole, which also moves it and
+  changes its strength; `Douse` removes it. A lantern going out by itself
+  is not in the protocol yet: for now the helm sends `Douse` at the time.
+- Points of interest are gone: `pixelgischt::poi`, the weighted render of
+  broadsides and the sailor's `--poi` and `--poi-peak`.
+- `pixelgischt::light`: lanterns, their reach (out to a light of 1/1000)
+  and a buffer filled per lantern area, the normal distribution separated
+  into rows and columns.
+- `sailor::world` renders a scene: per lantern area the light of all
+  lanterns, copies per pixel rounded at random, the colour of the topmost
+  dark sprite, else the tile, pixels under whole sprites left out. A pixel
+  in the area of several lanterns is counted once.
+- The battery holds the light as one more broadside. The sailor renders it
+  anew when a batch changed something, when dark sprites, lanterns or whole
+  sprites moved, and at least once a second, so the random rounding varies.
+- End-to-end test `crates/captain/tests/world.rs`: a lantern lights a map
+  on drydock, then a dark sprite with a lantern following it.
+- Tuning left for part 6: the test for pixels under whole sprites walks
+  all whole sprites per lit pixel, and the light is rendered anew every
+  frame while dark sprites or lanterns move.
 
 ## 3. Wakes of whole sprites
 
@@ -79,18 +105,18 @@ Status: open
 Goal: a sprite drawn whole, moving over the world, leaves the world
 behind, not black.
 
-- A wake pixel takes the world's colour there (lit sprites, else tiles);
+- A wake pixel takes the world's colour there (dark sprites, else tiles);
   the background colour only where the world has nothing.
-- Lit sprites leave no wake.
+- Dark sprites leave no wake.
 
 ## 4. Game interface
 
 Status: open
 
-Goal: games lay maps, light them and choose which sprites are lit.
+Goal: games lay maps, light them and choose which sprites are dark.
 
 - `pg.map{ image, columns, rows, cells }` and a way to change cells.
-- `lit = true` for `pg.sprite`.
+- `dark = true` for `pg.sprite`.
 - `pg.lantern{ x, y, vx, vy, spread, strength, follow }` with `move`,
   `strength`, `expire`, `remove`, like sprites.
 - Limits: cells, lanterns at a time. The helm checks them.
@@ -104,9 +130,9 @@ Goal: the game, for one player.
 
 - A maze generated at random for every game, as tiles; the exit on the
   edge.
-- The player, a lit sprite, moves freely, pixel by pixel, and cannot pass
+- The player, a dark sprite, moves freely, pixel by pixel, and cannot pass
   walls; a lantern follows it.
-- Torches, lit sprites with a lantern: the player sets one down; it dims
+- Torches, dark sprites with a lantern: the player sets one down; it dims
   and goes out after a while. How many and how long is play testing.
 - What must always be seen, such as the time, as sprites drawn whole.
 - A controller to steer and set torches; the game ends at the exit with

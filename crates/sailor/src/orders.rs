@@ -1,20 +1,31 @@
-//! What the captain has ordered: its images, its map (ADR 26), and its
-//! sprites with their trajectories, animations and expiry
-//! (`docs/protocol.md`).
+//! What the captain has ordered: its images, its map, its sprites with
+//! their trajectories, animations and expiry, and its lanterns
+//! (`docs/protocol.md`, ADR 26).
 //!
 //! Orders change only this state. [`Orders::step`] brings the battery in
 //! line with it for a point in time on the captain's clock: where each
 //! sprite is, which frame it shows, and which sprites have gone by
 //! themselves. The sailor steps once per frame it renders and after each
 //! batch.
+//!
+//! Sprites drawn whole go to the battery, each in a slot of its own. Dark
+//! sprites and the map are the world: stepping renders what the lanterns
+//! light of it into the battery's light, anew when something there
+//! changed, and at least every [`REDRAW`], so that dim pixels, rounded at
+//! random, come in other places.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use pixelgischt::light::{self, Light};
 use pixelgischt::protocol::{self, End, MAX_CELLS, NO_TILE, Order, SILENCE};
 use pixelgischt::{Color, Image, Trajectory};
 
 use crate::battery::Battery;
 use crate::captain::CaptainError;
+use crate::world::{Dark, Scene};
+
+/// The light is rendered anew at least this often, in microseconds.
+pub const REDRAW: u64 = 1_000_000;
 
 /// How long a sprite that went by itself is remembered: orders the captain
 /// sent before it knew are ignored rather than counted as errors.
@@ -61,6 +72,26 @@ struct Sprite {
     slot: Option<usize>,
     /// What its slot shows: image, frame and position. `None` to draw anew.
     shown: Option<(u32, u32, i32, i32)>,
+    /// Part of the world, seen where lanterns light it, not in a slot.
+    dark: bool,
+}
+
+/// A lantern as the captain ordered it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Lantern {
+    trajectory: Trajectory,
+    spread: f32,
+    strength: f32,
+    /// The sprite it follows, `trajectory` then relative to its top left.
+    follow: Option<u32>,
+}
+
+/// What the light was last rendered from: the lanterns where they were,
+/// and the dark sprites by id, image, frame and position.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Seen {
+    lanterns: Vec<light::Lantern>,
+    dark: Vec<(u32, u32, u32, i32, i32)>,
 }
 
 /// The map: a grid of tiles from the display's top left, each a frame of
@@ -87,6 +118,14 @@ pub struct Orders {
     gone: HashMap<u32, u64>,
     /// Battery slots of removed sprites, for the next new one.
     free: Vec<usize>,
+    lanterns: BTreeMap<u32, Lantern>,
+    /// What the light was last rendered from, and when; `None` while there
+    /// is no light.
+    seen: Option<(Seen, u64)>,
+    /// Something the light shows changed since.
+    dirty: bool,
+    /// A buffer for rendering the light.
+    light: Light,
 }
 
 impl Orders {
@@ -94,6 +133,12 @@ impl Orders {
     /// [`step`](Orders::step), but for removals. `Pong`, `Tick` and `Moved`
     /// are the caller's and change nothing here.
     pub fn carry_out(&mut self, order: Order, battery: &mut Battery) -> Result<(), CaptainError> {
+        if !matches!(
+            order,
+            Order::Pong { .. } | Order::Tick { .. } | Order::Moved { .. }
+        ) {
+            self.dirty = true;
+        }
         match order {
             Order::Welcome { .. } => return Err(CaptainError::WelcomeAgain),
             Order::Refused { reason } => return Err(CaptainError::Refused(reason)),
@@ -154,6 +199,7 @@ impl Orders {
                 vx,
                 vy,
                 t,
+                dark,
             } => {
                 self.frame(image, frame)?;
                 finite(sprite, &[vx, vy])?;
@@ -170,6 +216,7 @@ impl Orders {
                         expires: None,
                         slot,
                         shown: None,
+                        dark,
                     },
                 );
             }
@@ -261,6 +308,38 @@ impl Orders {
                 let index = row as usize * map.columns as usize + column as usize;
                 map.cells[index] = tile;
             }
+            Order::Lantern {
+                lantern,
+                x,
+                y,
+                vx,
+                vy,
+                t,
+                spread,
+                strength,
+                follow,
+            } => {
+                let fits = [vx, vy, spread, strength].iter().all(|v| v.is_finite())
+                    && spread > 0.0
+                    && strength >= 0.0;
+                if !fits {
+                    return Err(CaptainError::BadLantern(lantern));
+                }
+                self.lanterns.insert(
+                    lantern,
+                    Lantern {
+                        trajectory: Trajectory { x, y, vx, vy, t },
+                        spread,
+                        strength,
+                        follow,
+                    },
+                );
+            }
+            Order::Douse { lantern } => {
+                self.lanterns
+                    .remove(&lantern)
+                    .ok_or(CaptainError::UnknownLantern(lantern))?;
+            }
         }
         Ok(())
     }
@@ -273,20 +352,7 @@ impl Orders {
     /// The map's colour at display pixel `x`, `y`: of the tile there, `None`
     /// where there is no tile, the tile is transparent or no map is laid.
     pub fn tile_at(&self, x: i64, y: i64) -> Option<Color> {
-        let map = self.map.as_ref()?;
-        let tiles = self.images.get(&map.image)?;
-        let (width, height) = (i64::from(tiles[0].width()), i64::from(tiles[0].height()));
-        if x < 0 || y < 0 {
-            return None;
-        }
-        let (column, row) = (x / width, y / height);
-        if column >= i64::from(map.columns) || row >= i64::from(map.rows) {
-            return None;
-        }
-        let tile = map.cells[(row * i64::from(map.columns) + column) as usize];
-        let frame = tiles.get(usize::from(tile))?;
-        // Within the tile: both below its size, which fits u32.
-        frame.get((x % width) as u32, (y % height) as u32)
+        tile_at(self.map.as_ref(), &self.images, x, y)
     }
 
     /// Brings the battery in line with the orders at `now` on the captain's
@@ -311,6 +377,16 @@ impl Orders {
             }
             if sprite.expires.is_some_and(|t| t <= now) {
                 ended.push(id);
+                continue;
+            }
+            if sprite.dark {
+                // Sent with the light: out of its slot, if it had one.
+                if let Some(slot) = sprite.slot.take() {
+                    battery.remove(slot);
+                    self.free.push(slot);
+                    sprite.shown = None;
+                    changed = true;
+                }
                 continue;
             }
             let (x, y) = sprite.trajectory.at(now);
@@ -351,7 +427,86 @@ impl Orders {
             self.gone.insert(id, now);
             changed = true;
         }
-        changed
+        self.light_up(now, changed, battery) || changed
+    }
+
+    /// Renders the light anew if what it shows changed, the sprites drawn
+    /// whole `moved`, or it is due; returns whether it did.
+    fn light_up(&mut self, now: u64, moved: bool, battery: &mut Battery) -> bool {
+        let seen = self.seen_at(now);
+        let due = match &self.seen {
+            None => !seen.lanterns.is_empty(),
+            Some((before, at)) => {
+                self.dirty || moved || *before != seen || now.saturating_sub(*at) >= REDRAW
+            }
+        };
+        if !due {
+            return false;
+        }
+        self.dirty = false;
+        let mut dark: Vec<(u64, Dark<'_>)> = self
+            .sprites
+            .iter()
+            .filter(|(_, s)| s.dark)
+            .map(|(&id, s)| {
+                let (x, y) = s.trajectory.at(now);
+                let image = &self.images[&s.image][s.frame as usize];
+                let rank = u64::from(s.layer) << 32 | u64::from(id);
+                (rank, Dark { image, x, y })
+            })
+            .collect();
+        // The topmost first (ADR 12).
+        dark.sort_unstable_by_key(|&(rank, _)| std::cmp::Reverse(rank));
+        let dark: Vec<Dark<'_>> = dark.into_iter().map(|(_, l)| l).collect();
+        let light = &mut self.light;
+        let (lanterns, tiles) = (&seen.lanterns, |x: u32, y: u32| {
+            tile_at(self.map.as_ref(), &self.images, i64::from(x), i64::from(y))
+        });
+        battery.light(|broadside, rng, display, cover| {
+            Scene {
+                lanterns,
+                dark: &dark,
+                tiles,
+                covered: |x, y| cover.covered(x, y),
+                display,
+            }
+            .render(broadside, light, rng);
+        });
+        self.seen = (!seen.lanterns.is_empty()).then_some((seen, now));
+        true
+    }
+
+    /// The lanterns and dark sprites where they are at `now`. A lantern
+    /// following a sprite that is not there gives no light.
+    fn seen_at(&self, now: u64) -> Seen {
+        let lanterns = self
+            .lanterns
+            .values()
+            .filter_map(|l| {
+                let (mut x, mut y) = l.trajectory.at(now);
+                if let Some(id) = l.follow {
+                    let (sx, sy) = self.sprites.get(&id)?.trajectory.at(now);
+                    let t = l.trajectory;
+                    (x, y) = (sx.saturating_add(t.x), sy.saturating_add(t.y));
+                }
+                Some(light::Lantern {
+                    x,
+                    y,
+                    spread: f64::from(l.spread),
+                    strength: f64::from(l.strength),
+                })
+            })
+            .collect();
+        let dark = self
+            .sprites
+            .iter()
+            .filter(|(_, s)| s.dark)
+            .map(|(&id, s)| {
+                let (x, y) = s.trajectory.at(now);
+                (id, s.image, s.frame, x, y)
+            })
+            .collect();
+        Seen { lanterns, dark }
     }
 
     /// Takes every sprite off the display and forgets every image, for a
@@ -365,6 +520,8 @@ impl Orders {
         }
         self.images.clear();
         self.map = None;
+        self.lanterns.clear();
+        self.dirty = true;
         self.gone.clear();
     }
 
@@ -405,6 +562,26 @@ impl Orders {
     }
 }
 
+/// The colour of `map` at display pixel `x`, `y`, with the frames of
+/// `images`: of the tile there, `None` where there is no tile, the tile is
+/// transparent or there is no map.
+fn tile_at(map: Option<&Map>, images: &HashMap<u32, Vec<Image>>, x: i64, y: i64) -> Option<Color> {
+    let map = map?;
+    let tiles = images.get(&map.image)?;
+    let (width, height) = (i64::from(tiles[0].width()), i64::from(tiles[0].height()));
+    if x < 0 || y < 0 {
+        return None;
+    }
+    let (column, row) = (x / width, y / height);
+    if column >= i64::from(map.columns) || row >= i64::from(map.rows) {
+        return None;
+    }
+    let tile = map.cells[(row * i64::from(map.columns) + column) as usize];
+    let frame = tiles.get(usize::from(tile))?;
+    // Within the tile: both below its size, which fits u32.
+    frame.get((x % width) as u32, (y % height) as u32)
+}
+
 /// Velocities must be numbers.
 fn finite(sprite: u32, values: &[f32]) -> Result<(), CaptainError> {
     if values.iter().all(|v| v.is_finite()) {
@@ -441,6 +618,7 @@ mod tests {
             vx,
             vy: 0.0,
             t: 0,
+            dark: false,
         }
     }
 
@@ -788,6 +966,165 @@ mod tests {
         bridge.run(tiles(3)).unwrap();
     }
 
+    fn lantern(lantern: u32, x: i32, y: i32, strength: f32, follow: Option<u32>) -> Order {
+        Order::Lantern {
+            lantern,
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            t: 0,
+            spread: 3.0,
+            strength,
+            follow,
+        }
+    }
+
+    /// `place`, dark.
+    fn dark_place(sprite: u32, image: u32, x: i32, vx: f32) -> Order {
+        let mut order = place(sprite, image, x, vx);
+        if let Order::Place { dark, .. } = &mut order {
+            *dark = true;
+        }
+        order
+    }
+
+    /// A lantern order with velocity, spread or strength changed.
+    fn with(mut order: Order, change: impl FnOnce(&mut f32, &mut f32, &mut f32)) -> Order {
+        if let Order::Lantern {
+            vx,
+            spread,
+            strength,
+            ..
+        } = &mut order
+        {
+            change(vx, spread, strength);
+        }
+        order
+    }
+
+    /// The pixels the light sends, each with its colour.
+    fn lit(bridge: &Bridge) -> HashMap<(u32, u32), u32> {
+        std::str::from_utf8(bridge.battery.lit().bytes())
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let f: Vec<&str> = line.split(' ').collect();
+                let xy = (f[1].parse().unwrap(), f[2].parse().unwrap());
+                (xy, u32::from_str_radix(f[3], 16).unwrap())
+            })
+            .collect()
+    }
+
+    /// A map of red tiles over all of the 20×10 display of the test
+    /// battery, which has whole sprites at 0,0 (2×2) and 5,5 (3×3).
+    fn red_map(bridge: &mut Bridge) {
+        bridge.run(tiles(3)).unwrap();
+        bridge.run(map(10, 5, vec![0; 50])).unwrap();
+    }
+
+    #[test]
+    fn lanterns_light_the_map_and_dark_sprites() {
+        let mut bridge = Bridge::new();
+        red_map(&mut bridge);
+        assert!(!bridge.step(0));
+        assert!(bridge.battery.lit().is_empty());
+        bridge.run(lantern(1, 15, 2, 3.0, None)).unwrap();
+        assert!(bridge.step(0));
+        let shown = lit(&bridge);
+        assert_eq!(shown[&(15, 2)], 0xff0000);
+        // The whole sprites send their own pixels; far out, nothing.
+        assert!(shown.keys().all(|&(x, _)| x >= 5));
+        assert!(!shown.contains_key(&(0, 0)));
+        // A dark sprite shows over the map, not in a slot of its own.
+        let slots = bridge.battery.len();
+        bridge.run(image(1, &[solid(2, 2)])).unwrap();
+        bridge.run(dark_place(9, 1, 14, 0.0)).unwrap();
+        assert!(bridge.step(0));
+        assert_eq!(bridge.battery.len(), slots);
+        let shown = lit(&bridge);
+        assert_eq!(shown[&(14, 0)], 0x123456);
+        assert_eq!(shown[&(16, 0)], 0xff0000);
+        // Nothing changed and not due: no new light.
+        assert!(!bridge.step(REDRAW - 1));
+        assert!(bridge.step(REDRAW));
+        // Doused, the light goes; the display keeps what was sent.
+        bridge.run(Order::Douse { lantern: 1 }).unwrap();
+        assert!(bridge.step(REDRAW));
+        assert!(bridge.battery.lit().is_empty());
+        assert!(!bridge.step(3 * REDRAW));
+    }
+
+    #[test]
+    fn a_lantern_follows_its_sprite_and_moves_by_itself() {
+        let mut bridge = Bridge::new();
+        red_map(&mut bridge);
+        bridge.run(image(1, &[solid(1, 1)])).unwrap();
+        // Following sprite 9, one pixel right of its top left.
+        bridge.run(lantern(1, 1, 0, 3.0, Some(9))).unwrap();
+        bridge.step(0);
+        // No sprite 9 yet: no light.
+        assert!(bridge.battery.lit().is_empty());
+        bridge.run(dark_place(9, 1, 12, 5.0)).unwrap();
+        bridge.step(0);
+        assert!(lit(&bridge).contains_key(&(13, 0)));
+        // A second later, the sprite is 5 pixels on, and so is the light.
+        assert!(bridge.step(1_000_000));
+        let shown = lit(&bridge);
+        assert_eq!(shown[&(17, 0)], 0x123456);
+        assert!(shown.contains_key(&(18, 0)));
+        assert!(!shown.contains_key(&(5, 0)));
+        // A lantern on its own moves by its velocity.
+        bridge
+            .run(with(lantern(2, 18, 9, 3.0, None), |vx, _, _| *vx = -5.0))
+            .unwrap();
+        bridge.run(Order::Remove { sprite: 9 }).unwrap();
+        bridge.step(2_000_000);
+        let shown = lit(&bridge);
+        assert!(shown.contains_key(&(8, 9)), "{shown:?}");
+    }
+
+    #[test]
+    fn lanterns_that_do_not_fit_are_errors() {
+        let mut bridge = Bridge::new();
+        for bad in [
+            with(lantern(1, 0, 0, 1.0, None), |_, spread, _| *spread = 0.0),
+            lantern(1, 0, 0, -1.0, None),
+            lantern(1, 0, 0, f32::NAN, None),
+            with(lantern(1, 0, 0, 1.0, None), |vx, _, _| *vx = f32::INFINITY),
+        ] {
+            assert!(matches!(bridge.run(bad), Err(CaptainError::BadLantern(1))));
+        }
+        assert!(matches!(
+            bridge.run(Order::Douse { lantern: 4 }),
+            Err(CaptainError::UnknownLantern(4))
+        ));
+        // Abandoned, the lanterns go with everything else.
+        bridge.run(lantern(4, 0, 0, 1.0, None)).unwrap();
+        bridge.orders.abandon(&mut bridge.battery);
+        assert!(matches!(
+            bridge.run(Order::Douse { lantern: 4 }),
+            Err(CaptainError::UnknownLantern(4))
+        ));
+    }
+
+    #[test]
+    fn a_sprite_placed_again_as_dark_leaves_its_slot() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &[solid(1, 1)])).unwrap();
+        bridge.run(place(9, 1, 12, 0.0)).unwrap();
+        bridge.step(0);
+        let slots = bridge.battery.len();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(dark_place(9, 1, 12, 0.0)).unwrap();
+        assert!(bridge.step(0));
+        // Its pixel goes as a wake, its slot is free for the next.
+        assert_eq!(salvo(&mut bridge.battery, &fleet), [(12, 0)]);
+        bridge.run(place(10, 1, 3, 0.0)).unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.battery.len(), slots);
+    }
+
     #[test]
     fn higher_layers_then_higher_ids_are_on_top() {
         let mut bridge = Bridge::new();
@@ -802,6 +1139,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             t: 0,
+            dark: false,
         };
         bridge.run(on(1)).unwrap();
         bridge.run(place(6, 1, 2, 0.0)).unwrap();

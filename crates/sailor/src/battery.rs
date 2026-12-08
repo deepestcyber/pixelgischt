@@ -17,49 +17,31 @@
 //! rendered without what sprites of a higher [rank](Battery::rank) cover.
 //! When a sprite changes, those below it that it covered or covers now are
 //! rendered again with the next publish.
+//!
+//! Next to the sprites, the battery fires the light: what lanterns light
+//! of the world (ADR 26), rendered by [`crate::world`] into
+//! [`light`](Battery::light).
 
 use std::borrow::Cow;
 use std::mem;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pixelgischt::{Broadside, Color, Image, Poi, poi};
+use pixelgischt::{Broadside, Color, Image};
 use rand::rngs::Xoshiro256PlusPlus;
 
 use crate::fleet::Fleet;
 
-/// How sprites are rendered: display size, points of interest and the random
-/// order.
+/// How sprites are rendered: display size and the random order.
 #[derive(Clone, Debug)]
 pub struct Painter {
     pub display: (u32, u32),
-    /// Without points of interest, every pixel counts the same.
-    pub pois: Vec<Poi>,
-    /// How often a pixel of full weight appears per round.
-    pub peak: u32,
     pub rng: Xoshiro256PlusPlus,
 }
 
 impl Painter {
     fn sprite(&mut self, broadside: &mut Broadside, image: &Image, x: i32, y: i32) {
-        broadside.render_weighted(
-            image,
-            x,
-            y,
-            self.display,
-            &self.pois,
-            self.peak,
-            &mut self.rng,
-        );
-    }
-
-    /// Weight of a display pixel, as rendering gives it.
-    fn weight(&self, x: u32, y: u32) -> f64 {
-        if self.pois.is_empty() {
-            1.0
-        } else {
-            poi::weight(&self.pois, i64::from(x), i64::from(y))
-        }
+        broadside.render(image, x, y, self.display, &mut self.rng);
     }
 }
 
@@ -100,6 +82,9 @@ pub struct Battery {
     dirty: Vec<bool>,
     /// Pixels left since the last publish, with the sprite that left them.
     wake: Vec<(usize, u32, u32)>,
+    /// What the lanterns light, and its spare.
+    light: Arc<Broadside>,
+    light_spare: Arc<Broadside>,
     times: RenderTimes,
 }
 
@@ -137,6 +122,8 @@ impl Battery {
             ranks: vec![0; count],
             dirty: vec![false; count],
             wake: Vec::new(),
+            light: Arc::default(),
+            light_spare: Arc::default(),
             times: RenderTimes::default(),
         };
         for index in 0..count {
@@ -215,9 +202,45 @@ impl Battery {
         (&self.images[index], self.at[index])
     }
 
-    /// The current broadsides, one per sprite.
+    /// The current broadsides, one per sprite, then the light, if any.
     pub fn broadsides(&self) -> Vec<Arc<Broadside>> {
-        self.current.clone()
+        let mut broadsides = self.current.clone();
+        if !self.light.is_empty() {
+            broadsides.push(Arc::clone(&self.light));
+        }
+        broadsides
+    }
+
+    /// Renders the light anew: `render` gets the broadside to render into,
+    /// the random order, the display's size and what the sprites cover.
+    /// Fired after the next publish.
+    pub fn light(
+        &mut self,
+        render: impl FnOnce(&mut Broadside, &mut Xoshiro256PlusPlus, (u32, u32), &Cover<'_>),
+    ) {
+        let started = Instant::now();
+        let mut next = mem::take(&mut self.light_spare);
+        if Arc::get_mut(&mut next).is_none() {
+            next = Arc::default();
+        }
+        let broadside = Arc::get_mut(&mut next).expect("a spare has no other owner");
+        let cover = Cover {
+            images: &self.images,
+            at: &self.at,
+        };
+        render(
+            broadside,
+            &mut self.painter.rng,
+            self.painter.display,
+            &cover,
+        );
+        self.light_spare = mem::replace(&mut self.light, next);
+        self.times.add(started.elapsed());
+    }
+
+    /// The light as rendered last.
+    pub fn lit(&self) -> &Broadside {
+        &self.light
     }
 
     /// Puts sprite `index` at `x`, `y` and re-renders it, unless it is there
@@ -307,7 +330,7 @@ impl Battery {
             salvo.render_lines(lines, &mut self.painter.rng);
             Arc::new(salvo)
         });
-        fleet.store(self.current.clone(), salvo);
+        fleet.store(self.broadsides(), salvo);
     }
 
     /// Re-render times since the last call.
@@ -333,10 +356,7 @@ impl Battery {
             if x >= width || y >= height || covers(image, at, x, y) {
                 continue;
             }
-            // A pixel never sent needs no clearing.
-            if self.painter.weight(x, y) > 0.0 {
-                self.wake.push((index, x, y));
-            }
+            self.wake.push((index, x, y));
         }
     }
 
@@ -389,6 +409,22 @@ impl Battery {
     /// spare.
     fn put(&mut self, slot: usize, next: Arc<Broadside>) {
         self.spares[slot] = mem::replace(&mut self.current[slot], next);
+    }
+}
+
+/// What the battery's sprites cover of the display.
+pub struct Cover<'a> {
+    images: &'a [Image],
+    at: &'a [Option<(i32, i32)>],
+}
+
+impl Cover<'_> {
+    /// Whether a sprite draws the display pixel `x`, `y`.
+    pub fn covered(&self, x: u32, y: u32) -> bool {
+        self.images
+            .iter()
+            .zip(self.at)
+            .any(|(image, &at)| covers(image, at, x, y))
     }
 }
 
@@ -466,11 +502,9 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn painter(pois: Vec<Poi>, peak: u32) -> Painter {
+    fn painter() -> Painter {
         Painter {
             display: (20, 10),
-            pois,
-            peak,
             rng: Xoshiro256PlusPlus::seed_from_u64(1),
         }
     }
@@ -479,7 +513,7 @@ pub(crate) mod tests {
     pub(crate) fn battery() -> Battery {
         Battery::new(
             vec![(solid(2, 2), 0, 0), (solid(3, 3), 5, 5)],
-            painter(Vec::new(), 1),
+            painter(),
             Color::BLACK,
         )
     }
@@ -665,23 +699,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pixels_outside_the_display_or_never_sent_leave_no_wake() {
+    fn pixels_outside_the_display_leave_no_wake() {
         // Half off the display at the left.
-        let mut battery = Battery::new(
-            vec![(solid(4, 1), -2, 0)],
-            painter(Vec::new(), 1),
-            Color::BLACK,
-        );
+        let mut battery = Battery::new(vec![(solid(4, 1), -2, 0)], painter(), Color::BLACK);
         let fleet = Fleet::new(battery.broadsides());
-        battery.place(0, 10, 0);
-        assert_eq!(salvo(&mut battery, &fleet), [(0, 0), (1, 0)]);
-        // A point of interest whose radius reaches only x 0..=1.
-        let poi = Poi::new(0, 0, 5.0, 1.0).unwrap();
-        let mut battery = Battery::new(
-            vec![(solid(4, 1), 0, 0)],
-            painter(vec![poi], 4),
-            Color::BLACK,
-        );
         battery.place(0, 10, 0);
         assert_eq!(salvo(&mut battery, &fleet), [(0, 0), (1, 0)]);
     }
@@ -698,7 +719,7 @@ pub(crate) mod tests {
     fn overlapping() -> (Battery, Fleet) {
         let battery = Battery::new(
             vec![(solid(3, 1), 0, 0), (solid(3, 1), 2, 0)],
-            painter(Vec::new(), 1),
+            painter(),
             Color::BLACK,
         );
         let fleet = Fleet::new(battery.broadsides());

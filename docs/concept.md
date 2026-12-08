@@ -62,13 +62,15 @@ PG competes with heavily optimised PF clients, so it needs very high throughput.
 
 Pixels of a sprite are sent in random order, which makes them more visible on a contested canvas.
 
-Idea: **points of interest** (POI) on the field (players, projectiles, ...). Pixels around a POI
-are sent with a normal distribution, or a cheaper approximation or a precomputed one. Visibility
-is strongest at the point and falls off with distance. Beyond a certain distance the probability
-is a hard zero, since sprites are bounded anyway.
+**Lanterns** light a world ([ADR 26](adr/0026-a-map-of-tiles-lit-by-lanterns.md)): a map of
+tiles and the sprites marked dark (player, torches, pickups). A lantern sits at a point, moves or
+follows a sprite; its light falls off as a normal distribution, without a radius, and lanterns add
+up. The light at a pixel is how often a sailor sends it per round, so the world is clear around a
+lantern and fades into the fog with distance. Sprites drawn whole (signs, counters) are always
+sent and lie above the world.
 
-Points of interest acting on all sprites turned out not to fit games with several figures. Being
-thought through again as views of a world; see the [pioneer games](games/pioneers.md#labyrinth).
+Lanterns replace the earlier points of interest, which weighted all sprites alike and stopped at a
+radius.
 
 ## Erasing
 

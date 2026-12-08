@@ -15,8 +15,8 @@ The two turned out to need different models of what a sailor sends:
   change, and what is sent is a view of it, such as the area around a figure. The Labyrinth
   needs this. It is not designed yet; see [Labyrinth](#labyrinth).
 
-The engine is built for the sprite model first. The protocol has no points of interest and no
-background until the world model is designed.
+The engine is built for the sprite model first. The world model is a map of tiles and dark
+sprites, seen by lanterns ([ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md)).
 
 ## Labyrinth
 
@@ -62,7 +62,7 @@ everything becomes a world with views (a sprite in the sprite model being a view
 exactly its outline and clears behind itself). The Labyrinth waits until this is decided.
 
 Decided in [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a game may have a world of a
-map of tiles and lit sprites, seen by lanterns, with sprites drawn whole above it. The Labyrinth
+map of tiles and dark sprites, seen by lanterns, with sprites drawn whole above it. The Labyrinth
 is being built as Irrpixel, for one player, in [plan 0006](../development/0006-irrpixel-active.md).
 
 ## Pixel Pirates

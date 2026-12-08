@@ -379,7 +379,7 @@ sprites, starting from the Labyrinth.
 
 Became [plan 0006](0006-irrpixel-active.md), on
 [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a map of tiles
-and lit sprites, seen by lanterns, with sprites drawn whole above.
+and dark sprites, seen by lanterns, with sprites drawn whole above.
 
 ## 9. Measurements
 

@@ -48,8 +48,6 @@ fn frames(count: u32, size: u32) -> Cost {
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(count.into());
     let painter = Painter {
         display: DISPLAY,
-        pois: Vec::new(),
-        peak: 1,
         rng: Xoshiro256PlusPlus::seed_from_u64(1),
     };
     let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
@@ -69,6 +67,7 @@ fn frames(count: u32, size: u32) -> Cost {
             vx: rng.random_range(-150.0..150.0),
             vy: rng.random_range(-150.0..150.0),
             t: 0,
+            dark: false,
         };
         orders.carry_out(place, &mut battery).unwrap();
     }

@@ -99,6 +99,8 @@ pub enum Order {
     Forget {
         id: u32,
     },
+    /// `dark`: part of the world, seen where lanterns light it (ADR 26);
+    /// else drawn whole.
     Place {
         sprite: u32,
         image: u32,
@@ -109,6 +111,7 @@ pub enum Order {
         vx: f32,
         vy: f32,
         t: u64,
+        dark: bool,
     },
     Move {
         sprite: u32,
@@ -164,6 +167,27 @@ pub enum Order {
         column: u32,
         row: u32,
         tile: u16,
+    },
+    /// Lights the world (ADR 26), or replaces lantern `lantern` whole: from
+    /// `x`, `y` at time `t`, moving at `vx`, `vy`; following sprite
+    /// `follow` instead, if given, `x`, `y` then its place relative to the
+    /// sprite's top left, without velocity. `spread` in pixels, greater
+    /// than 0; `strength` the copies per round of a pixel right at it, at
+    /// least 0.
+    Lantern {
+        lantern: u32,
+        x: i32,
+        y: i32,
+        vx: f32,
+        vy: f32,
+        t: u64,
+        spread: f32,
+        strength: f32,
+        follow: Option<u32>,
+    },
+    /// Lantern `lantern` goes out.
+    Douse {
+        lantern: u32,
     },
 }
 
@@ -358,6 +382,7 @@ mod tests {
                 vx: -12.5,
                 vy: 0.25,
                 t: 1_000_000,
+                dark: false,
             },
             Order::Move {
                 sprite: 1,
@@ -391,6 +416,18 @@ mod tests {
                 row: 1,
                 tile: NO_TILE,
             },
+            Order::Lantern {
+                lantern: 2,
+                x: -3,
+                y: 40,
+                vx: 0.5,
+                vy: 0.0,
+                t: 7,
+                spread: 30.0,
+                strength: 4.0,
+                follow: Some(1),
+            },
+            Order::Douse { lantern: 2 },
         ]
     }
 

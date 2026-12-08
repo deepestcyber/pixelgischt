@@ -44,18 +44,17 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 
     // The first connection asks for the size and then streams too.
     let (first, size) = connect_and_query(&display);
-    let (painter, seed) = painter(config, size, config.seed.unwrap_or_else(rand::random));
+    let (painter, seed) = painter(size, config.seed.unwrap_or_else(rand::random));
     // Wakes in black, until the captain delivers a background.
     let battery = Battery::new(sprites, painter, Color::BLACK);
     let broadsides = battery.broadsides();
     let pixels: usize = broadsides.iter().map(|b| b.pixel_count()).sum();
     println!(
         "sailor: display {display} is {}x{}; {} sprite(s), {pixels} lines per round, \
-         {} point(s) of interest, {} connection(s), seed {seed}",
+         {} connection(s), seed {seed}",
         size.0,
         size.1,
         battery.len(),
-        config.pois.len(),
         config.connections
     );
 
@@ -145,7 +144,7 @@ impl Crew {
         seed: u64,
         tally: &Arc<Tally>,
     ) -> anyhow::Result<Crew> {
-        let (painter, _) = painter(config, station.size, seed);
+        let (painter, _) = painter(station.size, seed);
         let battery = Battery::new(Vec::new(), painter, Color::BLACK);
         let fleet = Arc::new(Fleet::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -207,19 +206,11 @@ impl Crew {
     }
 }
 
-/// The painter for a display of `size`, with `seed` for its random order or
-/// one of its own, and that seed.
-fn painter(config: &Config, size: (u32, u32), seed: u64) -> (Painter, u64) {
-    // Without points of interest, every pixel once.
-    let peak = if config.pois.is_empty() {
-        1
-    } else {
-        config.poi_peak
-    };
+/// The painter for a display of `size`, with `seed` for its random order,
+/// and that seed.
+fn painter(size: (u32, u32), seed: u64) -> (Painter, u64) {
     let painter = Painter {
         display: size,
-        pois: config.pois.clone(),
-        peak,
         rng: Xoshiro256PlusPlus::seed_from_u64(seed),
     };
     (painter, seed)

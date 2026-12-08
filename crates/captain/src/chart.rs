@@ -16,6 +16,7 @@ struct Sprite {
     trajectory: Trajectory,
     animation: Option<(u64, f32, End)>,
     expires: Option<u64>,
+    dark: bool,
 }
 
 #[derive(Debug, Default)]
@@ -25,6 +26,8 @@ pub struct Chart {
     /// The `Map` order, with the `Tile` orders since taken in.
     map: Option<Order>,
     sprites: BTreeMap<u32, Sprite>,
+    /// The `Lantern` orders, by id.
+    lanterns: BTreeMap<u32, Order>,
 }
 
 impl Chart {
@@ -47,6 +50,7 @@ impl Chart {
                 vx,
                 vy,
                 t,
+                dark,
             } => {
                 let sprite_state = Sprite {
                     image,
@@ -55,6 +59,7 @@ impl Chart {
                     trajectory: Trajectory { x, y, vx, vy, t },
                     animation: None,
                     expires: None,
+                    dark,
                 };
                 self.sprites.insert(sprite, sprite_state);
             }
@@ -115,10 +120,17 @@ impl Chart {
                     *cell = tile;
                 }
             }
+            &Order::Lantern { lantern, .. } => {
+                self.lanterns.insert(lantern, order.clone());
+            }
+            Order::Douse { lantern } => {
+                self.lanterns.remove(lantern);
+            }
             Order::Clear => {
                 self.images.clear();
                 self.map = None;
                 self.sprites.clear();
+                self.lanterns.clear();
             }
             Order::Welcome { .. }
             | Order::Refused { .. }
@@ -155,7 +167,19 @@ impl Chart {
         for &sprite in self.sprites.keys() {
             orders.extend(self.replay_sprite(sprite));
         }
+        orders.extend(self.lanterns());
         orders
+    }
+
+    /// The `Lantern` orders of the lanterns lit now; every sailor gets them,
+    /// after the sprites they may follow.
+    pub fn lanterns(&self) -> Vec<Order> {
+        self.lanterns.values().cloned().collect()
+    }
+
+    /// Whether sprite `sprite` is dark, part of the world every sailor holds.
+    pub fn is_dark(&self, sprite: u32) -> bool {
+        self.sprites.get(&sprite).is_some_and(|s| s.dark)
     }
 
     /// What every sailor holds: the `Image` orders of the images known
@@ -181,6 +205,7 @@ impl Chart {
             vx,
             vy,
             t,
+            dark: s.dark,
         }];
         if let Some((t, fps, end)) = s.animation {
             orders.push(Order::Animate {
@@ -238,6 +263,7 @@ mod tests {
             vx: 3.0,
             vy: 4.0,
             t: 5,
+            dark: false,
         }
     }
 
@@ -284,7 +310,8 @@ mod tests {
                     y: 0,
                     vx: 0.0,
                     vy: 0.0,
-                    t: 9
+                    t: 9,
+                    dark: false,
                 },
                 Order::Animate {
                     sprite: 8,
@@ -346,6 +373,46 @@ mod tests {
         assert_eq!(chart.shared()[1], map(vec![1; 4]));
         chart.apply(&Order::Clear);
         assert_eq!(chart.shared(), []);
+    }
+
+    #[test]
+    fn keeps_dark_sprites_and_lanterns() {
+        let mut chart = Chart::default();
+        let lantern = |strength| Order::Lantern {
+            lantern: 2,
+            x: 1,
+            y: 1,
+            vx: 0.0,
+            vy: 0.0,
+            t: 0,
+            spread: 8.0,
+            strength,
+            follow: Some(7),
+        };
+        let mut dark = place(7);
+        if let Order::Place { dark, .. } = &mut dark {
+            *dark = true;
+        }
+        for order in [
+            image(1, 4),
+            dark.clone(),
+            place(8),
+            lantern(1.0),
+            lantern(3.0),
+        ] {
+            chart.apply(&order);
+        }
+        assert!(chart.is_dark(7));
+        assert!(!chart.is_dark(8) && !chart.is_dark(9));
+        // Lanterns after the sprites they follow.
+        assert_eq!(chart.replay(), [image(1, 4), dark, place(8), lantern(3.0)]);
+        assert_eq!(chart.lanterns(), [lantern(3.0)]);
+        chart.apply(&Order::Douse { lantern: 2 });
+        assert_eq!(chart.lanterns(), []);
+        chart.apply(&lantern(1.0));
+        chart.apply(&Order::Clear);
+        assert_eq!(chart.lanterns(), []);
+        assert!(!chart.is_dark(7));
     }
 
     #[test]

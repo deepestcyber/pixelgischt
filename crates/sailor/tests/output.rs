@@ -215,8 +215,6 @@ fn a_moved_sprite_leaves_no_trail() {
     let ship = image(10, 10);
     let painter = Painter {
         display: SIZE,
-        pois: Vec::new(),
-        peak: 1,
         rng: Xoshiro256PlusPlus::seed_from_u64(1),
     };
     let mut battery = Battery::new(vec![(ship.clone(), 0, 0)], painter, Color::BLACK);
@@ -255,8 +253,6 @@ fn many_moves_of_big_sprites_send_only_valid_lines() {
     let ship = image(150, 120);
     let painter = Painter {
         display: BIG,
-        pois: Vec::new(),
-        peak: 1,
         rng: Xoshiro256PlusPlus::seed_from_u64(1),
     };
     let mut battery = Battery::new(vec![(ship.clone(), 0, 0)], painter, Color::BLACK);

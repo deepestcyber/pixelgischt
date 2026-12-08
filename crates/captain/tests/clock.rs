@@ -57,8 +57,6 @@ fn the_sailor_knows_the_captains_clock() {
     let station = login(&mut &stream, &mut &stream, 1, "deck").unwrap();
     let painter = Painter {
         display: station.size,
-        pois: Vec::new(),
-        peak: 1,
         rng: Xoshiro256PlusPlus::seed_from_u64(1),
     };
     let stop_sailor = Arc::new(AtomicBool::new(false));

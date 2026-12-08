@@ -36,11 +36,12 @@ seen always.
   frame's size. A cell holds a frame or nothing. The game sets the cells
   when it lays the map and changes single cells later. One map per game,
   below every sprite.
-- **Lit sprites.** A sprite is either drawn whole, as sprites are now, or
-  lit: part of the world under the lanterns, like the map. A game chooses
-  per sprite; lit is for things in the world (the player, torches,
-  pickups), whole for what must always be seen, such as signs and counters.
-- **Every sailor holds the world**: the map and all lit sprites, whatever
+- **Dark sprites.** A sprite is either drawn whole, as sprites are now, or
+  dark: part of the world, seen only where lanterns light it, like the
+  map. A game chooses per sprite; dark is for things in the world (the
+  player, torches, pickups), whole for what must always be seen, such as
+  signs and counters.
+- **Every sailor holds the world**: the map and all dark sprites, whatever
   their weight, as it holds every image. The captain sends the map whole
   to a sailor that logs in, and each change to all.
 - **Lanterns.** A lantern is a point that lights the world: at a place,
@@ -52,13 +53,13 @@ seen always.
   never. Lanterns can change their strength and go away by themselves, as
   sprites do.
 - **What lanterns light is the world, composed by layers**: at a lit pixel,
-  the sailor sends the topmost lit sprite's colour there, else the tile's,
+  the sailor sends the topmost dark sprite's colour there, else the tile's,
   and nothing where neither is. Pixels covered by a sprite drawn whole are
   left out ([ADR 12](0012-layers-by-leaving-out-covered-pixels.md)); whole
   sprites are above the world.
-- **Wakes.** A lit sprite leaves no wake: where it was, the world shows
+- **Wakes.** A dark sprite leaves no wake: where it was, the world shows
   what is beneath it, and that is sent as far as there is light. A sprite
-  drawn whole keeps its wake, drawn in the world's colours beneath it (lit
+  drawn whole keeps its wake, drawn in the world's colours beneath it (dark
   sprites, else tiles), and in the background colour only where the world
   has nothing.
 - What the display shows outside the light is whatever was sent there
@@ -67,17 +68,17 @@ seen always.
 
 ## Consequences
 
-- Irrpixel can be built: a maze of tiles, the player a lit sprite with a
-  lantern following it, torches lit sprites with lanterns the player sets
+- Irrpixel can be built: a maze of tiles, the player a dark sprite with a
+  lantern following it, torches dark sprites with lanterns the player sets
   down, which dim and go out, the time taken a sprite drawn whole.
 - The protocol gains orders for the map and for lanterns, and a sprite
-  says whether it is lit; the captain keeps all of it in its chart, so late
+  says whether it is dark; the captain keeps all of it in its chart, so late
   sailors get it; the game interface gains `pg.map`, `pg.lantern` and
-  `lit` for sprites. The protocol stays at version 1 while nothing has
+  `dark` for sprites. The protocol stays at version 1 while nothing has
   been released.
-- Lit sprites go to every sailor, so their weight does not spread them
+- Dark sprites go to every sailor, so their weight does not spread them
   over the crew; a game with many of them pays for it on every sailor.
-- A sailor renders the lit pixels anew as lanterns and lit sprites move or
+- A sailor renders the lit pixels anew as lanterns and dark sprites move or
   the map changes; how often, and how far out a dim pixel is still worth
   computing, are tuning, not part of this decision.
 - Every sailor sends the light of every lantern, so more sailors make the
@@ -87,4 +88,4 @@ seen always.
   points of interest, go.
 - The open question of the pioneer games, whether everything becomes a
   world with views, is answered for now: a game has sprites drawn whole
-  and may have a world of a map and lit sprites, seen by lanterns.
+  and may have a world of a map and dark sprites, seen by lanterns.

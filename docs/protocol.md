@@ -2,8 +2,9 @@
 
 Version 1. Format and reasoning:
 [ADR 9](adr/0009-binary-protocol-with-postcard.md). The requirements come
-from the [pioneer games](games/pioneers.md); this version serves the sprite
-model, without points of interest or background.
+from the [pioneer games](games/pioneers.md); this version serves sprites and
+a world of a map and dark sprites, seen by lanterns
+([ADR 26](adr/0026-a-map-of-tiles-lit-by-lanterns.md)).
 
 Messages are the Rust enums `Order` (captain to sailor) and `Report` (sailor
 to captain) in `pixelgischt`, each sent as a frame: a 4-byte little-endian
@@ -87,22 +88,41 @@ gets it after the images.
 
 | Variant | Fields | Meaning |
 | --- | --- | --- |
-| `Place` | `sprite: u32`, `image: u32`, `frame: u32`, `layer: u16`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | Creates the sprite, or replaces it whole if it exists. |
+| `Place` | `sprite: u32`, `image: u32`, `frame: u32`, `layer: u16`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64`, `dark: bool` | Creates the sprite, or replaces it whole if it exists. `dark` makes it part of the world, seen only where lanterns light it; otherwise it is drawn whole. |
 | `Move` | `sprite: u32`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | A new trajectory. |
 | `Frame` | `sprite: u32`, `frame: u32` | Shows another frame; ends an animation. |
 | `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
 | `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
 | `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
-| `Clear` | | Every sprite goes, every image is forgotten and the map taken away, as when a game ends. Comes after `Tick` in the enum. |
+| `Clear` | | Every sprite goes, every image is forgotten, the map taken away and every lantern doused, as when a game ends. Comes after `Tick` in the enum. |
 
 A position may lie partly or wholly off the display. Velocities and frame
-rates that are not finite numbers are errors. Wakes are drawn in black.
+rates that are not finite numbers are errors. Wakes of sprites drawn whole
+are drawn in black; a dark sprite leaves no wake, as the light shows the world
+beneath it.
 Changing or removing an unknown sprite is an error, as the captain knows what
 it sent. A sprite that has expired or ended its animation with `Remove` is
 gone, and the captain counts it gone as well; as the sailor's clock and the
 captain's differ a little, and orders take time on the way, orders for such
 a sprite are ignored for 3 seconds after it went, and are errors only after
 that. `Place` brings it back at any time.
+
+### Lanterns
+
+A lantern lights the world, the map and the dark sprites
+([ADR 26](adr/0026-a-map-of-tiles-lit-by-lanterns.md)). Its light at a pixel
+at distance `d` is `strength · exp(−d² / (2 · spread²))`, the copies of that
+pixel a sailor sends per round, rounded at random; lanterns add up. There is
+no radius: a sailor leaves out pixels where the light is below 1/1000. At a
+lit pixel a sailor sends the topmost dark sprite's colour, else the tile's,
+and nothing where neither is or where a sprite drawn whole covers it.
+
+| Variant | Fields | Meaning |
+| --- | --- | --- |
+| `Lantern` | `lantern: u32`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64`, `spread: f32`, `strength: f32`, `follow: Option<u32>` | Creates the lantern, or replaces it whole. It moves on its trajectory as a sprite does; with `follow`, the trajectory is an offset to that sprite's position, and while the sprite is gone the lantern gives no light. `spread` in pixels, above 0; `strength` 0 or above; numbers that are not finite are errors. |
+| `Douse` | `lantern: u32` | The lantern goes. An unknown lantern is an error. |
+
+Dark sprites, the map and lanterns go to every sailor, whatever their weight.
 
 ### Batches
 
@@ -114,8 +134,10 @@ The captain sends a `Tick` only for ticks that changed something; a tick
 without orders sends nothing, so `n` may skip. Whether the captain is still
 there, the sailor learns from `Ping` and `Pong`.
 
-A sailor gets only the orders for the sprites it draws, and images all of
-them ([ADR 17](adr/0017-spreading-sprites-over-the-crew.md)); a batch with
+A sailor gets only the orders for the sprites it draws, and images, the map,
+dark sprites and lanterns all of them
+([ADR 17](adr/0017-spreading-sprites-over-the-crew.md),
+[ADR 26](adr/0026-a-map-of-tiles-lit-by-lanterns.md)); a batch with
 nothing for it does not come at all. When a sailor logs in or goes, the
 captain hands sprites to sailors that did not draw them: it sends them a
 batch with the sprites' state, ended by a `Tick` with the number of the last

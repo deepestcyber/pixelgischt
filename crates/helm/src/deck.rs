@@ -178,6 +178,7 @@ impl Deck {
             vx: trajectory.vx,
             vy: trajectory.vy,
             t: trajectory.t,
+            dark: false,
         })?;
         if weight < 1.0 {
             self.weights.push((id, weight));
@@ -379,7 +380,8 @@ mod tests {
                 y: 0,
                 vx: 10.0,
                 vy: 0.0,
-                t: START + 500_000
+                t: START + 500_000,
+                dark: false,
             }]
         );
         deck.advance(START + 1_500_000);
