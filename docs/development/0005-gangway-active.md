@@ -221,17 +221,32 @@ comes with part 10.
   first player queued; rematch only on the same display. The captain knows
   each player's display from `Aboard`.
 
-## 5. State from the game to the controller
+## 5. Layouts, output and the phone's capabilities
 
 Status: open
 
-Goal: a game shows values on its players' controllers.
+Goal: a game switches its players' layouts, shows values and pictures on
+their phones, and gives players without a motion sensor another way to
+steer, as [ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
+says.
 
-- Luau API, for instance `pg.player(n):set{ hull = 0.7, port = { reload =
-  2.5 } }`: values for controls, controls shown or hidden, enabled or
-  disabled. Cooldowns are sent as a duration once; the phone animates them.
-- Carried from helm to captain in the answers, from captain to gangway, and
-  to the phone on the reliable channel, only on change.
+- Manifest: named layouts (`[controller.layouts.NAME]`), the first where
+  players start; the present form stays as the layout `main`. A layout may
+  name a `fallback` for phones without a motion sensor. Output kinds
+  `text`, `bar`, `direction`, `list`, `image`; input kind `rocker` and
+  sliders with `spring = true`. Images marked `phone = true`, at most
+  256 KiB together.
+- Luau: `pg.player(n):layout(name)`, `pg.layout(name)`,
+  `pg.player(n):set{ ... }`, `pg.set{ ... }` (values, shown or hidden,
+  enabled or disabled, cooldowns sent as a duration once),
+  `pg.player(n).motion`, and the input control `motion` on changes.
+- Carried from helm to captain in the answers, from captain to gangway,
+  and to the phone on the reliable channel, only on change. gangway keeps
+  each player's layout, capabilities and values, for a phone that comes
+  back.
+- Page: all layouts and phone images with the game; switches, values,
+  lists with pictures; reports its capabilities in hello and when they
+  change (iOS after the first tap).
 
 ## 6. Pixel Pirates controller
 
@@ -242,13 +257,15 @@ Goal: a ship steered like a wheel.
 - The phone held across in both hands. Turning it like a steering wheel
   steers: the angle of gravity in the screen's plane (`devicemotion`), so
   tilting the phone towards the player does not matter. ±45° gives the
-  rudder −1 to 1, with a small dead zone. A slider where there is no sensor.
+  rudder −1 to 1, with a small dead zone. Without a sensor a fallback
+  layout steers with a rocker under the thumbs (part 5).
 - Two buttons under the thumbs: port on the left, starboard on the right.
   While a broadside reloads its button fills up and cannot be pressed.
 - A bar for the hull's damage.
 - The wind as an arrow relative to the ship's heading; the display keeps
   showing it absolute.
 - The game sends hull, reloads and the relative wind (part 5).
+- A list of all players, each with their ship as the display shows it.
 
 ## 7. Sailor statistics
 
@@ -360,6 +377,9 @@ Notes:
   captain (ADR 21). The protocol stays at version 1.
 - The captain keeps its development input port next to gangway, for
   playing and testing without phones.
+- Controllers have named layouts the game switches, output controls with
+  the game's images, and fallbacks for phones without a motion sensor
+  (ADR 22). Protocol versions stay at 1 until the first release.
 
 ## Open questions
 
