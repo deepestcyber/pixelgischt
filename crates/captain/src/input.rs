@@ -4,8 +4,10 @@
 //!
 //! Each line is `PLAYER CONTROL VALUE`, such as `1 turn 1`; `display NAME`,
 //! which moves the crew to another display; or what a player asks for:
-//! `open PLAYER GAME`, `join PLAYER`, `start PLAYER`, `leave PLAYER`. A
-//! player here is called `Player N`. The port answers `ok` or `error: ...`
+//! `open PLAYER GAME`, `join PLAYER`, `start PLAYER`, `leave PLAYER`,
+//! `queue PLAYER OPENER` (a seat in the waiting lobby of OPENER), `end
+//! PLAYER TOKEN` (the operator's). A player here is called `Player N` and
+//! is at the display the crew is at. The port answers `ok` or `error: ...`
 //! for each line it reads; whether a request is granted, the captain's log
 //! and the state of play tell. `nc 127.0.0.1 1341` is enough to play.
 
@@ -31,13 +33,17 @@ pub fn parse(line: &str) -> Result<Call, String> {
             .map_err(|_| format!("player {word:?} is not a number"))
     };
     let first = line.split_whitespace().next();
-    if let Some(verb @ ("open" | "join" | "start" | "leave")) = first {
+    if let Some(verb @ ("open" | "join" | "start" | "leave" | "queue" | "end")) = first {
         words.next();
         let number = player(words.next())?;
         let request = match verb {
             "open" => Request::Open(words.next().ok_or("expected open PLAYER GAME")?.to_string()),
             "join" => Request::Join,
             "start" => Request::Start,
+            "queue" => Request::Queue(
+                player(words.next()).map_err(|_| "expected queue PLAYER OPENER".to_string())?,
+            ),
+            "end" => Request::End(words.next().ok_or("expected end PLAYER TOKEN")?.to_string()),
             _ => Request::Leave,
         };
         if words.next().is_some() {
@@ -173,6 +179,11 @@ mod tests {
         assert!(parse("join x").is_err());
         assert!(parse("join 1 2").is_err());
         assert!(parse("open 1 race now").is_err());
+        assert_eq!(parse("queue 5 2"), request(5, Request::Queue(2)));
+        assert!(parse("queue 5").is_err());
+        assert!(parse("queue 5 x").is_err());
+        assert_eq!(parse("end 1 abc"), request(1, Request::End("abc".into())));
+        assert!(parse("end 1").is_err());
     }
 
     #[test]

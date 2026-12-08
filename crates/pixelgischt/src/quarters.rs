@@ -11,18 +11,47 @@ use crate::game::{Outcome, Player};
 pub const MAX_PLAYER_NAME: usize = 16;
 
 /// What a player asks for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Request {
-    /// Opens a lobby for the game of this id, when nothing is played.
+    /// Opens a lobby for the game of this id at the player's display; while
+    /// another game is open, a waiting lobby in the queue.
     Open(String),
     /// Takes a seat in the lobby, or in a running game that lets players
-    /// join late.
+    /// join late; only at the player's display.
     Join,
     /// Starts the lobby's game; only its opener, once enough are seated.
     Start,
-    /// Gives up the player's seat.
+    /// Gives up the player's seat, in the lobby, the game or the queue.
     Leave,
+    /// Takes a seat in the waiting lobby of the player with this number.
+    Queue(u32),
+    /// Ends the lobby or the game running: only with the operator's token.
+    End(String),
+}
+
+/// Without the operator's token, which goes into no log.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Request::Open(id) => f.debug_tuple("Open").field(id).finish(),
+            Request::Join => f.write_str("Join"),
+            Request::Start => f.write_str("Start"),
+            Request::Leave => f.write_str("Leave"),
+            Request::Queue(opener) => f.debug_tuple("Queue").field(opener).finish(),
+            Request::End(_) => f.write_str("End(…)"),
+        }
+    }
+}
+
+/// A lobby that waits in the queue for the game open to end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub game: String,
+    /// The display it gathers at, and the next game is played on.
+    pub display: String,
+    pub opener: u32,
+    pub seats: Vec<Player>,
 }
 
 /// A game on offer.
@@ -37,23 +66,33 @@ pub struct Offering {
     pub late: bool,
 }
 
-/// Where the installation stands.
+/// Where the installation stands. Each game is at a display: its lobby
+/// gathers there, and it is played there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
     /// Nothing is played; any player can open a game.
     Free,
-    /// The players of game `game` gather; `opener` may start it.
+    /// The players of game `game` gather; `opener` may start it. `invited`
+    /// are the last game's players, for whom the seats left are kept a
+    /// while: a rematch.
     Lobby {
         game: String,
+        display: String,
         opener: u32,
         seats: Vec<Player>,
+        invited: Vec<u32>,
     },
     /// Game `game` is played by `seats`.
-    Running { game: String, seats: Vec<Player> },
+    Running {
+        game: String,
+        display: String,
+        seats: Vec<Player>,
+    },
     /// Game `game` is over, with its outcome if it gave one.
     Over {
         game: String,
+        display: String,
         seats: Vec<Player>,
         outcome: Option<Outcome>,
     },
@@ -66,6 +105,8 @@ pub struct Status {
     pub display: String,
     pub games: Vec<Offering>,
     pub phase: Phase,
+    /// The lobbies waiting for the next game, first first.
+    pub queue: Vec<Waiting>,
 }
 
 impl Default for Status {
@@ -74,6 +115,7 @@ impl Default for Status {
             display: String::new(),
             games: Vec::new(),
             phase: Phase::Free,
+            queue: Vec::new(),
         }
     }
 }
@@ -130,9 +172,17 @@ mod tests {
             }],
             phase: Phase::Lobby {
                 game: "tracer".into(),
+                display: "hall".into(),
                 opener: 1,
                 seats: vec![anna.clone()],
+                invited: vec![2],
             },
+            queue: vec![Waiting {
+                game: "tracer".into(),
+                display: "foyer".into(),
+                opener: 3,
+                seats: vec![],
+            }],
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &status).unwrap();
@@ -148,7 +198,9 @@ mod tests {
         );
         let json = serde_json::to_string(&status).unwrap();
         assert!(
-            json.contains(r#""phase":{"lobby":{"game":"tracer","opener":1,"seats":[{"number":1,"name":"Anna"}]}}"#),
+            json.contains(
+                r#""phase":{"lobby":{"game":"tracer","display":"hall","opener":1,"seats":[{"number":1,"name":"Anna"}],"invited":[2]}}"#
+            ),
             "{json}"
         );
         assert_eq!(serde_json::to_string(&Phase::Free).unwrap(), r#""free""#);
@@ -159,6 +211,25 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Request>(r#""join""#).unwrap(),
             Request::Join
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"queue":3}"#).unwrap(),
+            Request::Queue(3)
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"end":"secret"}"#).unwrap(),
+            Request::End("secret".into())
+        );
+    }
+
+    #[test]
+    fn the_operators_token_goes_into_no_log() {
+        let logged = format!("{:?}", Request::End("secret".into()));
+        assert!(!logged.contains("secret"), "{logged}");
+        assert_eq!(format!("{:?}", Request::Queue(3)), "Queue(3)");
+        assert_eq!(
+            format!("{:?}", Request::Open("race".into())),
+            "Open(\"race\")"
         );
     }
 }

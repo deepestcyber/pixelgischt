@@ -31,7 +31,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | harbour: displays, tokens, versions, limits, NixOS module | done |
 | 3 | Controller from the manifest, input at a fixed rate | done |
 | 4a | Game lifecycle: free, lobby, running, over, names | done |
-| 4b | Queue, rematch, display change by QR, operator's token | open |
+| 4b | Queue, rematch, display change by QR, operator's token | done |
 | 5 | Layouts, output and the phone's capabilities | done |
 | 6 | Pixel Pirates controller | open |
 | 7 | Sailor statistics, live and summed | open |
@@ -292,26 +292,76 @@ outcome.
 
 Notes:
 
-- A player joins a running game from any display for now; ADR 20 allows
-  it only from the game's display (4b).
+- A player joined a running game from any display; 4b allows it only at
+  the game's display, as ADR 20 says.
 - A phone that goes keeps its seat; the game ends when its players give no
   input for 60 seconds.
 - The figurehead is the tracer until part 8.
 
 ### 4b. Queue, rematch, display, operator
 
-Status: open
+Status: done
 
 - Queue with priority for the next game; rematch for the last players on
   the same display.
 - With several displays (part 10): opening a game from another display
-  makes it active (a `Call::Shift` to the bridge, as the development port
-  sends now); the queue is shared, the next lobby is on the display of the
-  first player queued; rematch only on the same display. The captain knows
-  each player's display from `Aboard`. Late joining only from the game's
+  makes it active; the queue is shared, the next lobby is on the display
+  of the first lobby queued; rematch only on the same display. The captain
+  knows each player's display from `Aboard`. Joining only at the game's
   display.
 - The operator's token (ADR 24): `#operator=TOKEN` on the page, passed to
-  the captain, which lets that phone end or change a running game.
+  the captain, which lets that phone end the lobby or the game running.
+
+Decided with the user:
+
+- The queue is a line of waiting lobbies: while a game is open, a player
+  opens the next one at their display, and others at that display take
+  its seats. After the game, the first becomes the lobby, at its display;
+  when that is the last game's display, the seats left are kept for the
+  last players for 30 seconds.
+- Without a waiting lobby, the last players are offered the same game
+  again at the same display for 30 seconds, the opener still the opener;
+  nobody taking it, the installation is free; ADR 20 says so now too.
+- The operator ends the lobby or the game running, nothing more.
+
+Built:
+
+- `pixelgischt::quarters`: `Request::Queue(opener)` and `End(token)`, a
+  `Debug` that leaves the token out of logs; phases with their display,
+  the lobby with the players `invited` to a rematch; `Status::queue` of
+  `Waiting` lobbies.
+- captain: the quartermaster knows each player's display from `Aboard`
+  (the active one for players of the development port) and the active
+  display; opening a game at another display while free makes it active,
+  and the bridge moves the crew there; a display that does not answer
+  leaves the crew where it is. Joining a lobby, a game or a waiting lobby
+  only at its display; a player has one seat at most, in the lobby, the
+  game or the queue; at most 8 waiting lobbies. A lapsed or ended lobby
+  lets the queue come too. The operator's token from
+  `CAPTAIN_OPERATOR_TOKEN`, compared in constant time. The development
+  port takes `queue P OPENER` and `end P TOKEN`.
+- Page: games for the next round and the waiting lobbies (join, leave),
+  "Play again" for a rematch, where each game is, and an operator's
+  button to end, with the token from the address's fragment.
+
+Tests: the quartermaster's queue, rematch with and without a queue, at the
+same and another display, its lapse, leaving the queue, the queue's limit,
+displays for opening and joining, the operator's token right, wrong and
+missing; the request's log without the token; the bridge moving the crew
+to the display a game was opened at, and a rematch after an outcome; the
+development port's new lines; the operator's token from the environment.
+
+By hand: two drydocks, hall and foyer, captain with both and an
+operator's token, sailor, harbour and gangway; two pages in separate
+browser contexts of headless Chromium, Anna at the hall and Bo at the
+foyer. Anna opened the race at the hall; Bo saw it gathering at the hall,
+without a seat to take, and queued a race at the foyer. Anna started and
+ended her race; after its outcome Bo's waiting lobby became the lobby, the
+crew moved to the foyer, and Anna, at the hall, saw it gathering there
+without a rematch. Bo started it. A page at the hall opened with
+`#operator=TOKEN` showed a button to end; it ended a lobby and a running
+game; a wrong token from the development port was refused, and the
+captain's log shows `End(…)` without the token.
 
 ## 5. Layouts, output and the phone's capabilities
 

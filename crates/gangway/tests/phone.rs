@@ -236,9 +236,12 @@ fn the_player_names_themself_asks_and_sees_the_state_of_play() {
         games: vec![],
         phase: Phase::Lobby {
             game: "race".into(),
+            display: "hall".into(),
             opener: 1,
             seats: vec![],
+            invited: vec![],
         },
+        queue: vec![],
     };
     gangway.board.status(lobby.clone());
     assert_eq!(phone.status(), lobby);

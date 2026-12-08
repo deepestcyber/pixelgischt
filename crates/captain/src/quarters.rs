@@ -1,18 +1,25 @@
-//! The quartermaster: who plays what. Keeps the installation's state of
-//! play (plan 0005 part 4): nothing played and the figurehead on the
-//! display, a lobby where players gather for a game, the game running with
-//! its seated players, and the game over with its outcome.
+//! The quartermaster: who plays what, and where. Keeps the installation's
+//! state of play (plan 0005 part 4, ADR 20): nothing played and the
+//! figurehead on the display, a lobby where players gather for a game, the
+//! game running with its seated players, the game over with its outcome,
+//! and the lobbies waiting in the queue for the next game.
 //!
-//! The bridge asks it which game to run and tells it what the players ask
+//! Each game is at a display: the one its opener's phone was opened at.
+//! The quartermaster says which display is active; the bridge moves the
+//! crew there. It asks which game to run and tells it what the players ask
 //! for, what they do and how the game ends; times come from outside, so
 //! that tests choose them.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pixelgischt::controller::MOTION;
 use pixelgischt::game::{Event, Input, Outcome, Player};
-use pixelgischt::quarters::{self, Offering, Phase, Request, Status};
+use pixelgischt::quarters::{self, Offering, Phase, Request, Status, Waiting};
+
+/// Lobbies waiting in the queue, at most.
+pub const MAX_QUEUE: usize = 8;
 
 /// How long each phase may last.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +30,8 @@ pub struct Rules {
     pub idle: Duration,
     /// How long a game's outcome is shown.
     pub over: Duration,
+    /// How long seats are kept for the last game's players.
+    pub rematch: Duration,
 }
 
 impl Default for Rules {
@@ -31,6 +40,7 @@ impl Default for Rules {
             lobby: Duration::from_secs(120),
             idle: Duration::from_secs(60),
             over: Duration::from_secs(10),
+            rematch: Duration::from_secs(30),
         }
     }
 }
@@ -74,22 +84,61 @@ impl Wanted {
     }
 }
 
+/// Players gathering for a game.
+#[derive(Clone, Debug, PartialEq)]
+struct Lobby {
+    game: usize,
+    display: String,
+    /// Who opened it; while not seated, the first seated starts it.
+    opener: u32,
+    seats: Vec<u32>,
+    /// Since the last one joined or left.
+    since: Instant,
+    /// The last game's players, for whom seats are kept until `until`.
+    invited: Vec<u32>,
+    until: Option<Instant>,
+}
+
+impl Lobby {
+    /// Who may start it.
+    fn opener(&self) -> u32 {
+        if self.seats.contains(&self.opener) {
+            self.opener
+        } else {
+            self.seats.first().copied().unwrap_or(self.opener)
+        }
+    }
+
+    /// Whether seats are kept for the last game's players at `now`.
+    fn kept(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now < until)
+    }
+}
+
+/// A lobby waiting in the queue.
+#[derive(Clone, Debug, PartialEq)]
+struct Queued {
+    game: usize,
+    display: String,
+    opener: u32,
+    seats: Vec<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum State {
     Free,
-    Lobby {
-        game: usize,
-        opener: u32,
-        seats: Vec<u32>,
-        since: Instant,
-    },
+    Lobby(Lobby),
     Running {
         game: usize,
+        display: String,
+        opener: u32,
         seats: Vec<u32>,
         last: Instant,
     },
     Over {
         game: usize,
+        display: String,
+        opener: u32,
         seats: Vec<u32>,
         outcome: Option<Outcome>,
         since: Instant,
@@ -104,9 +153,16 @@ pub struct Quarters {
     rules: Rules,
     figurehead: PathBuf,
     games: Vec<Berth>,
+    /// The operator's token, if there is one.
+    operator: Option<String>,
     /// The names players gave, by number.
-    names: std::collections::BTreeMap<u32, String>,
+    names: BTreeMap<u32, String>,
+    /// The display each player's phone was opened at.
+    displays: BTreeMap<u32, String>,
+    /// The display the crew is to play on.
+    active: String,
     state: State,
+    queue: Vec<Queued>,
     run: u64,
     /// Comings and goings for the running game, not yet told.
     events: Vec<Event>,
@@ -118,16 +174,47 @@ impl Quarters {
             rules,
             figurehead,
             games,
-            names: Default::default(),
+            operator: None,
+            names: BTreeMap::new(),
+            displays: BTreeMap::new(),
+            active: String::new(),
             state: State::Free,
+            queue: Vec::new(),
             run: 0,
             events: Vec::new(),
         }
     }
 
-    /// A player's phone is aboard, with the name the player gave.
-    pub fn aboard(&mut self, player: u32, name: &str) {
+    /// With the operator's `token`, which lets a phone end a game.
+    pub fn with_operator(mut self, token: Option<String>) -> Quarters {
+        self.operator = token;
+        self
+    }
+
+    /// The display the crew is to play on.
+    pub fn display(&self) -> &str {
+        &self.active
+    }
+
+    /// The crew is at `display` now.
+    pub fn moved(&mut self, display: &str) {
+        self.active = display.to_string();
+    }
+
+    /// A player's phone is aboard at `display`, with the name the player
+    /// gave.
+    pub fn aboard(&mut self, player: u32, display: &str, name: &str) {
         self.names.insert(player, quarters::name(name, player));
+        self.displays.insert(player, display.to_string());
+    }
+
+    /// The display of `player`'s phone; the active one for a player not
+    /// aboard, as on the development port.
+    fn display_of(&self, player: u32) -> String {
+        self.displays
+            .get(&player)
+            .cloned()
+            .unwrap_or_else(|| self.active.clone())
     }
 
     /// The name of `player`: as given, or `Player N`.
@@ -145,43 +232,112 @@ impl Quarters {
         }
     }
 
+    fn players(&self, numbers: &[u32]) -> Vec<Player> {
+        numbers.iter().map(|&n| self.player(n)).collect()
+    }
+
+    fn most(&self, game: usize) -> usize {
+        self.games[game].offering.players[1] as usize
+    }
+
+    /// Whether `player` has a seat: in the lobby, the game running or the
+    /// queue.
+    fn placed(&self, player: u32) -> bool {
+        let seated = match &self.state {
+            State::Lobby(l) => l.seats.contains(&player),
+            State::Running { seats, .. } => seats.contains(&player),
+            State::Free | State::Over { .. } => false,
+        };
+        seated || self.queue.iter().any(|q| q.seats.contains(&player))
+    }
+
     /// What `player` asks for, at `now`; why not, if it cannot be.
     pub fn request(&mut self, player: u32, request: Request, now: Instant) -> Result<(), String> {
-        match (request, &mut self.state) {
-            (Request::Open(id), State::Free) => {
-                let game = self
-                    .games
-                    .iter()
-                    .position(|b| b.offering.id == id)
-                    .ok_or_else(|| format!("there is no game {id:?}"))?;
-                self.state = State::Lobby {
-                    game,
-                    opener: player,
-                    seats: vec![player],
-                    since: now,
-                };
-                self.full(now);
-                Ok(())
+        match request {
+            Request::Open(id) => self.open(player, &id, now),
+            Request::Join => self.join(player, now),
+            Request::Queue(opener) => self.queue(player, opener),
+            Request::Start => self.start_by(player, now),
+            Request::Leave => self.leave(player, now),
+            Request::End(token) => self.end_by(&token, now),
+        }
+    }
+
+    fn open(&mut self, player: u32, id: &str, now: Instant) -> Result<(), String> {
+        let game = self
+            .games
+            .iter()
+            .position(|b| b.offering.id == id)
+            .ok_or_else(|| format!("there is no game {id:?}"))?;
+        if self.placed(player) {
+            return Err("seated already".into());
+        }
+        let display = self.display_of(player);
+        if self.state == State::Free {
+            // Opening a game makes its display the active one.
+            self.active = display.clone();
+            self.state = State::Lobby(Lobby {
+                game,
+                display,
+                opener: player,
+                seats: vec![player],
+                since: now,
+                invited: Vec::new(),
+                until: None,
+            });
+            self.full(now);
+            return Ok(());
+        }
+        if self.queue.len() >= MAX_QUEUE {
+            return Err("the queue is full".into());
+        }
+        self.queue.push(Queued {
+            game,
+            display,
+            opener: player,
+            seats: vec![player],
+        });
+        Ok(())
+    }
+
+    fn join(&mut self, player: u32, now: Instant) -> Result<(), String> {
+        if self.placed(player) {
+            return Err("seated already".into());
+        }
+        let display = self.display_of(player);
+        let (most, late) = match &self.state {
+            State::Lobby(Lobby { game, .. }) | State::Running { game, .. } => {
+                let offering = &self.games[*game].offering;
+                (offering.players[1] as usize, offering.late)
             }
-            (Request::Open(_), _) => Err("a game is open already".into()),
-            (Request::Join, State::Lobby { seats, since, .. }) => {
-                if seats.contains(&player) {
-                    return Err("seated already".into());
+            State::Free | State::Over { .. } => return Err("no game to join".into()),
+        };
+        match &mut self.state {
+            State::Lobby(l) => {
+                if l.display != display {
+                    return Err(format!("the game gathers at display {}", l.display));
                 }
-                seats.push(player);
-                *since = now;
+                if l.kept(now) && !l.invited.contains(&player) {
+                    return Err("the seats are kept for the last players".into());
+                }
+                if l.seats.len() >= most {
+                    return Err("the game is full".into());
+                }
+                l.seats.push(player);
+                l.since = now;
                 self.full(now);
                 Ok(())
             }
-            (Request::Join, State::Running { game, seats, .. }) => {
-                let berth = &self.games[*game].offering;
-                if !berth.late {
+            State::Running {
+                display: at, seats, ..
+            } => {
+                if !late {
                     return Err("the game takes no one late".into());
                 }
-                if seats.contains(&player) {
-                    return Err("seated already".into());
+                if *at != display {
+                    return Err(format!("the game is played at display {at}"));
                 }
-                if seats.len() >= berth.players[1] as usize {
+                if seats.len() >= most {
                     return Err("the game is full".into());
                 }
                 seats.push(player);
@@ -189,52 +345,70 @@ impl Quarters {
                 self.events.push(Event::Join(player));
                 Ok(())
             }
-            (Request::Join, _) => Err("no game to join".into()),
-            (
-                Request::Start,
-                State::Lobby {
-                    game,
-                    opener,
-                    seats,
-                    ..
-                },
-            ) => {
-                if *opener != player {
-                    return Err("only the opener starts".into());
+            State::Free | State::Over { .. } => Err("no game to join".into()),
+        }
+    }
+
+    fn queue(&mut self, player: u32, opener: u32) -> Result<(), String> {
+        if self.placed(player) {
+            return Err("seated already".into());
+        }
+        let display = self.display_of(player);
+        let index = self
+            .queue
+            .iter()
+            .position(|q| q.opener == opener)
+            .ok_or_else(|| format!("player {opener} has no game waiting"))?;
+        let most = self.most(self.queue[index].game);
+        let waiting = &mut self.queue[index];
+        if waiting.display != display {
+            return Err(format!("the game gathers at display {}", waiting.display));
+        }
+        if waiting.seats.len() >= most {
+            return Err("the game is full".into());
+        }
+        waiting.seats.push(player);
+        Ok(())
+    }
+
+    fn start_by(&mut self, player: u32, now: Instant) -> Result<(), String> {
+        let State::Lobby(l) = &self.state else {
+            return Err("no lobby to start".into());
+        };
+        if !l.seats.contains(&player) || l.opener() != player {
+            return Err("only the opener starts".into());
+        }
+        let fewest = self.games[l.game].offering.players[0] as usize;
+        if l.seats.len() < fewest {
+            return Err(format!("the game needs {fewest} players"));
+        }
+        self.start(now);
+        Ok(())
+    }
+
+    fn leave(&mut self, player: u32, now: Instant) -> Result<(), String> {
+        if let Some(index) = self.queue.iter().position(|q| q.seats.contains(&player)) {
+            let waiting = &mut self.queue[index];
+            waiting.seats.retain(|&s| s != player);
+            match waiting.seats.first() {
+                None => {
+                    self.queue.remove(index);
                 }
-                let fewest = self.games[*game].offering.players[0] as usize;
-                if seats.len() < fewest {
-                    return Err(format!("the game needs {fewest} players"));
+                Some(&first) if waiting.opener == player => waiting.opener = first,
+                Some(_) => {}
+            }
+            return Ok(());
+        }
+        match &mut self.state {
+            State::Lobby(l) if l.seats.contains(&player) => {
+                l.seats.retain(|&s| s != player);
+                l.since = now;
+                if l.seats.is_empty() && !l.kept(now) {
+                    self.free(now);
                 }
-                self.start(now);
                 Ok(())
             }
-            (Request::Start, _) => Err("no lobby to start".into()),
-            (
-                Request::Leave,
-                State::Lobby {
-                    opener,
-                    seats,
-                    since,
-                    ..
-                },
-            ) => {
-                if !seats.contains(&player) {
-                    return Err("not seated".into());
-                }
-                seats.retain(|&s| s != player);
-                *since = now;
-                match seats.first() {
-                    None => self.state = State::Free,
-                    Some(&first) if *opener == player => *opener = first,
-                    Some(_) => {}
-                }
-                Ok(())
-            }
-            (Request::Leave, State::Running { seats, .. }) => {
-                if !seats.contains(&player) {
-                    return Err("not seated".into());
-                }
+            State::Running { seats, .. } if seats.contains(&player) => {
                 seats.retain(|&s| s != player);
                 let empty = seats.is_empty();
                 self.events.push(Event::Leave(player));
@@ -243,24 +417,46 @@ impl Quarters {
                 }
                 Ok(())
             }
-            (Request::Leave, _) => Err("not seated".into()),
+            _ => Err("not seated".into()),
+        }
+    }
+
+    fn end_by(&mut self, token: &str, now: Instant) -> Result<(), String> {
+        let Some(operator) = &self.operator else {
+            return Err("there is no operator".into());
+        };
+        if !same(operator.as_bytes(), token.as_bytes()) {
+            return Err("not the operator's token".into());
+        }
+        match &self.state {
+            State::Lobby(_) => {
+                self.free(now);
+                Ok(())
+            }
+            State::Running { .. } => {
+                self.end(None, now, true);
+                Ok(())
+            }
+            State::Free | State::Over { .. } => Err("no game to end".into()),
         }
     }
 
     /// Starts the lobby's game once it is full.
     fn full(&mut self, now: Instant) {
-        if let State::Lobby { game, seats, .. } = &self.state
-            && seats.len() >= self.games[*game].offering.players[1] as usize
+        if let State::Lobby(l) = &self.state
+            && l.seats.len() >= self.most(l.game)
         {
             self.start(now);
         }
     }
 
     fn start(&mut self, now: Instant) {
-        if let State::Lobby { game, seats, .. } = &self.state {
+        if let State::Lobby(l) = &self.state {
             self.state = State::Running {
-                game: *game,
-                seats: seats.clone(),
+                game: l.game,
+                display: l.display.clone(),
+                opener: l.opener(),
+                seats: l.seats.clone(),
                 last: now,
             };
             self.run += 1;
@@ -269,9 +465,18 @@ impl Quarters {
     }
 
     fn end(&mut self, outcome: Option<Outcome>, now: Instant, held: bool) {
-        if let State::Running { game, seats, .. } = &self.state {
+        if let State::Running {
+            game,
+            display,
+            opener,
+            seats,
+            ..
+        } = &self.state
+        {
             self.state = State::Over {
                 game: *game,
+                display: display.clone(),
+                opener: *opener,
                 seats: seats.clone(),
                 outcome,
                 since: now,
@@ -280,12 +485,81 @@ impl Quarters {
         }
     }
 
+    /// Nothing is played: the first lobby of the queue comes, or the
+    /// installation is free.
+    fn free(&mut self, now: Instant) {
+        if self.queue.is_empty() {
+            self.state = State::Free;
+        } else {
+            self.next(now, None);
+        }
+    }
+
+    /// The first lobby of the queue becomes the lobby, at its display.
+    /// When that is the display of the last game, the seats left are kept
+    /// for its players, `last`.
+    fn next(&mut self, now: Instant, last: Option<(String, Vec<u32>)>) {
+        let queued = self.queue.remove(0);
+        self.active = queued.display.clone();
+        let mut lobby = Lobby {
+            game: queued.game,
+            display: queued.display,
+            opener: queued.opener,
+            seats: queued.seats,
+            since: now,
+            invited: Vec::new(),
+            until: None,
+        };
+        if let Some((display, players)) = last
+            && display == lobby.display
+        {
+            lobby.invited = players
+                .into_iter()
+                .filter(|p| {
+                    !lobby.seats.contains(p) && !self.queue.iter().any(|q| q.seats.contains(p))
+                })
+                .collect();
+            lobby.until = Some(now + self.rules.rematch);
+        }
+        self.state = State::Lobby(lobby);
+        self.full(now);
+    }
+
+    /// After a game's outcome: the queue first, else a rematch of the same
+    /// game for its players, else free.
+    fn after(&mut self, now: Instant) {
+        let State::Over {
+            game,
+            display,
+            opener,
+            seats,
+            ..
+        } = std::mem::replace(&mut self.state, State::Free)
+        else {
+            return;
+        };
+        self.run += 1;
+        if !self.queue.is_empty() {
+            self.next(now, Some((display, seats)));
+        } else if !seats.is_empty() {
+            self.state = State::Lobby(Lobby {
+                game,
+                display,
+                opener,
+                seats: Vec::new(),
+                since: now,
+                invited: seats,
+                until: Some(now + self.rules.rematch),
+            });
+        }
+    }
+
     /// Whether `input` is for the game running: a seated player's, or
     /// anyone's for the figurehead. A seated player's input other than
     /// the motion sensor's keeps the game going.
     pub fn input(&mut self, input: &Input, now: Instant) -> bool {
         match &mut self.state {
-            State::Free | State::Lobby { .. } => true,
+            State::Free | State::Lobby(_) => true,
             State::Running { seats, last, .. } => {
                 let seated = seats.contains(&input.player);
                 if seated && input.control != MOTION {
@@ -300,16 +574,25 @@ impl Quarters {
     /// Ends what has lasted long enough at `now`.
     pub fn tick(&mut self, now: Instant) {
         let rules = self.rules;
-        match &self.state {
-            State::Lobby { since, .. } if now.duration_since(*since) >= rules.lobby => {
-                self.state = State::Free;
+        match &mut self.state {
+            State::Lobby(l) => {
+                if l.until.is_some_and(|until| now >= until) {
+                    // The seats kept for the last players are free for all.
+                    l.until = None;
+                    l.invited.clear();
+                    l.since = now;
+                    if l.seats.is_empty() {
+                        self.free(now);
+                    }
+                } else if !l.kept(now) && now.duration_since(l.since) >= rules.lobby {
+                    self.free(now);
+                }
             }
             State::Running { last, .. } if now.duration_since(*last) >= rules.idle => {
                 self.end(None, now, true);
             }
             State::Over { since, .. } if now.duration_since(*since) >= rules.over => {
-                self.state = State::Free;
-                self.run += 1;
+                self.after(now);
             }
             _ => {}
         }
@@ -343,67 +626,79 @@ impl Quarters {
     /// What the bridge should run.
     pub fn wanted(&self) -> Wanted {
         let run = self.run;
+        let game = |game: usize, seats: &[u32]| Wanted::Game {
+            run,
+            dir: self.games[game].dir.clone(),
+            players: self.players(seats),
+        };
         match &self.state {
-            State::Free | State::Lobby { .. } => Wanted::Figurehead {
+            State::Free | State::Lobby(_) => Wanted::Figurehead {
                 run,
                 dir: self.figurehead.clone(),
             },
-            State::Running { game, seats, .. } => Wanted::Game {
-                run,
-                dir: self.games[*game].dir.clone(),
-                players: seats.iter().map(|&s| self.player(s)).collect(),
-            },
+            State::Running { game: g, seats, .. } => game(*g, seats),
             State::Over { held: false, .. } => Wanted::Hold { run },
-            State::Over {
-                game,
-                seats,
-                held: true,
-                ..
-            } => Wanted::Game {
-                run,
-                dir: self.games[*game].dir.clone(),
-                players: seats.iter().map(|&s| self.player(s)).collect(),
-            },
+            State::Over { game: g, seats, .. } => game(*g, seats),
         }
     }
 
-    /// The state of play as the phones are told it, on display `display`.
-    pub fn status(&self, display: &str) -> Status {
-        let seated = |seats: &[u32]| seats.iter().map(|&s| self.player(s)).collect();
+    /// The state of play as the phones are told it.
+    pub fn status(&self) -> Status {
         let id = |game: usize| self.games[game].offering.id.clone();
         let phase = match &self.state {
             State::Free => Phase::Free,
-            State::Lobby {
+            State::Lobby(l) => Phase::Lobby {
+                game: id(l.game),
+                display: l.display.clone(),
+                opener: l.opener(),
+                seats: self.players(&l.seats),
+                invited: l.invited.clone(),
+            },
+            State::Running {
                 game,
-                opener,
+                display,
                 seats,
                 ..
-            } => Phase::Lobby {
+            } => Phase::Running {
                 game: id(*game),
-                opener: *opener,
-                seats: seated(seats),
-            },
-            State::Running { game, seats, .. } => Phase::Running {
-                game: id(*game),
-                seats: seated(seats),
+                display: display.clone(),
+                seats: self.players(seats),
             },
             State::Over {
                 game,
+                display,
                 seats,
                 outcome,
                 ..
             } => Phase::Over {
                 game: id(*game),
-                seats: seated(seats),
+                display: display.clone(),
+                seats: self.players(seats),
                 outcome: outcome.clone(),
             },
         };
         Status {
-            display: display.to_string(),
+            display: self.active.clone(),
             games: self.games.iter().map(|b| b.offering.clone()).collect(),
             phase,
+            queue: self
+                .queue
+                .iter()
+                .map(|q| Waiting {
+                    game: id(q.game),
+                    display: q.display.clone(),
+                    opener: q.opener,
+                    seats: self.players(&q.seats),
+                })
+                .collect(),
         }
     }
+}
+
+/// Whether `a` and `b` are the same, in a time that depends only on their
+/// lengths.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 #[cfg(test)]
@@ -422,13 +717,15 @@ mod tests {
         }
     }
 
-    /// Duel for exactly two, race for one to three and late joiners.
+    /// Duel for exactly two, race for one to three and late joiners; the
+    /// crew at the hall.
     fn quarters() -> (Quarters, Instant) {
-        let q = Quarters::new(
+        let mut q = Quarters::new(
             "games/figurehead".into(),
             vec![berth("duel", [2, 2], false), berth("race", [1, 3], true)],
             Rules::default(),
         );
+        q.moved("hall");
         (q, Instant::now())
     }
 
@@ -441,7 +738,7 @@ mod tests {
     }
 
     fn phase(q: &Quarters) -> Phase {
-        q.status("hall").phase
+        q.status().phase
     }
 
     fn seats(numbers: &[u32]) -> Vec<Player> {
@@ -462,6 +759,14 @@ mod tests {
         }
     }
 
+    /// Race opened by 1 and started: running at the hall.
+    fn racing() -> (Quarters, Instant) {
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        (q, t)
+    }
+
     #[test]
     fn free_runs_the_figurehead_and_offers_the_games() {
         let (q, _) = quarters();
@@ -472,27 +777,30 @@ mod tests {
                 dir: "games/figurehead".into()
             }
         );
-        let status = q.status("hall");
+        let status = q.status();
         assert_eq!(status.display, "hall");
         assert_eq!(status.phase, Phase::Free);
         assert_eq!(status.games.len(), 2);
         assert_eq!(status.games[0].id, "duel");
+        assert!(status.queue.is_empty());
     }
 
     #[test]
     fn a_full_lobby_starts_by_itself() {
         let (mut q, t) = quarters();
-        q.aboard(7, " Anna ");
+        q.aboard(7, "hall", " Anna ");
         q.request(7, open("duel"), t).unwrap();
         assert_eq!(
             phase(&q),
             Phase::Lobby {
                 game: "duel".into(),
+                display: "hall".into(),
                 opener: 7,
                 seats: vec![Player {
                     number: 7,
                     name: "Anna".into()
                 }],
+                invited: vec![],
             }
         );
         // The figurehead still runs.
@@ -527,18 +835,19 @@ mod tests {
     fn the_opener_starts_once_enough_are_seated() {
         let (mut q, t) = quarters();
         q.request(1, open("race"), t).unwrap();
-        assert!(q.request(2, open("duel"), t).is_err());
         q.request(2, Request::Join, t).unwrap();
         assert!(q.request(2, Request::Join, t).is_err());
         assert_eq!(
             q.request(2, Request::Start, t),
             Err("only the opener starts".into())
         );
+        assert!(q.request(5, Request::Start, t).is_err());
         q.request(1, Request::Start, t).unwrap();
         assert_eq!(
             phase(&q),
             Phase::Running {
                 game: "race".into(),
+                display: "hall".into(),
                 seats: seats(&[1, 2])
             }
         );
@@ -556,7 +865,11 @@ mod tests {
         assert!(q.request(3, Request::Leave, t).is_err());
         q.request(1, Request::Leave, t).unwrap();
         assert!(matches!(phase(&q), Phase::Lobby { opener: 2, .. }));
-        q.request(2, Request::Leave, t).unwrap();
+        q.request(2, Request::Start, t).unwrap();
+        assert!(matches!(phase(&q), Phase::Running { .. }));
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(1, Request::Leave, t).unwrap();
         assert_eq!(phase(&q), Phase::Free);
         assert_eq!(q.wanted().run(), 0);
     }
@@ -575,17 +888,40 @@ mod tests {
     }
 
     #[test]
-    fn only_seated_players_play_and_late_ones_join() {
+    fn opening_at_another_display_makes_it_active() {
         let (mut q, t) = quarters();
+        q.aboard(1, "foyer", "Anna");
+        q.aboard(2, "hall", "Bo");
         q.request(1, open("race"), t).unwrap();
-        q.request(1, Request::Start, t).unwrap();
+        assert_eq!(q.display(), "foyer");
+        assert_eq!(q.status().display, "foyer");
+        // Only from the lobby's display.
+        assert_eq!(
+            q.request(2, Request::Join, t),
+            Err("the game gathers at display foyer".into())
+        );
+        q.aboard(2, "foyer", "Bo");
+        q.request(2, Request::Join, t).unwrap();
+        // The bridge moved the crew back by hand: so be it.
+        q.moved("hall");
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn only_seated_players_play_and_late_ones_join_at_the_display() {
+        let (mut q, t) = racing();
         assert!(q.input(&turn(1), t));
         assert!(!q.input(&turn(2), t));
-        q.aboard(2, "Bo");
+        q.aboard(2, "hall", "Bo");
         q.request(2, Request::Join, t).unwrap();
-        q.request(3, Request::Join, t).unwrap();
+        q.aboard(4, "foyer", "Cy");
         assert_eq!(
             q.request(4, Request::Join, t),
+            Err("the game is played at display hall".into())
+        );
+        q.request(3, Request::Join, t).unwrap();
+        assert_eq!(
+            q.request(5, Request::Join, t),
             Err("the game is full".into())
         );
         assert!(q.input(&turn(2), t));
@@ -622,14 +958,13 @@ mod tests {
 
     #[test]
     fn a_game_ends_when_all_leave_then_shows_its_end() {
-        let (mut q, t) = quarters();
-        q.request(1, open("race"), t).unwrap();
-        q.request(1, Request::Start, t).unwrap();
+        let (mut q, t) = racing();
         q.request(1, Request::Leave, t).unwrap();
         assert_eq!(
             phase(&q),
             Phase::Over {
                 game: "race".into(),
+                display: "hall".into(),
                 seats: vec![],
                 outcome: None
             }
@@ -640,6 +975,7 @@ mod tests {
         assert!(!q.input(&turn(1), t));
         q.tick(t + secs(9));
         assert!(matches!(phase(&q), Phase::Over { .. }));
+        // Nobody to play again: free.
         q.tick(t + secs(10));
         assert_eq!(phase(&q), Phase::Free);
         assert!(matches!(q.wanted(), Wanted::Figurehead { run: 2, .. }));
@@ -647,9 +983,7 @@ mod tests {
 
     #[test]
     fn a_game_without_input_ends() {
-        let (mut q, t) = quarters();
-        q.request(1, open("race"), t).unwrap();
-        q.request(1, Request::Start, t).unwrap();
+        let (mut q, t) = racing();
         q.input(&turn(1), t + secs(50));
         // The motion sensor is no sign of life.
         let motion = Input {
@@ -666,9 +1000,7 @@ mod tests {
 
     #[test]
     fn the_game_tells_its_outcome() {
-        let (mut q, t) = quarters();
-        q.request(1, open("race"), t).unwrap();
-        q.request(1, Request::Start, t).unwrap();
+        let (mut q, t) = racing();
         let outcome = Outcome {
             text: "Player 1 wins".into(),
             items: vec![],
@@ -707,13 +1039,196 @@ mod tests {
 
     #[test]
     fn a_game_that_fails_while_its_end_shows_holds() {
-        let (mut q, t) = quarters();
-        q.request(1, open("race"), t).unwrap();
-        q.request(1, Request::Start, t).unwrap();
+        let (mut q, t) = racing();
         q.over(1, Outcome::default(), t);
         assert!(matches!(q.wanted(), Wanted::Game { .. }));
         q.failed(1, t);
         assert_eq!(q.wanted(), Wanted::Hold { run: 1 });
+    }
+
+    #[test]
+    fn the_last_players_get_a_rematch() {
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(2, Request::Join, t).unwrap();
+        q.request(2, Request::Start, t).unwrap_err();
+        q.request(1, Request::Start, t).unwrap();
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        let t = t + secs(10);
+        // The same game, the same display, seats kept for the last
+        // players, the opener still the opener.
+        assert_eq!(
+            phase(&q),
+            Phase::Lobby {
+                game: "race".into(),
+                display: "hall".into(),
+                opener: 1,
+                seats: vec![],
+                invited: vec![1, 2],
+            }
+        );
+        assert_eq!(
+            q.request(3, Request::Join, t),
+            Err("the seats are kept for the last players".into())
+        );
+        q.request(2, Request::Join, t).unwrap();
+        // The opener has not come back: the first seated starts.
+        assert!(matches!(phase(&q), Phase::Lobby { opener: 2, .. }));
+        q.request(1, Request::Join, t).unwrap();
+        assert!(matches!(phase(&q), Phase::Lobby { opener: 1, .. }));
+        // After the rematch's time, anyone at the display.
+        q.tick(t + secs(30));
+        assert!(matches!(&phase(&q), Phase::Lobby { invited, .. } if invited.is_empty()));
+        q.request(3, Request::Join, t + secs(30)).unwrap();
+        assert!(matches!(phase(&q), Phase::Running { .. }));
+    }
+
+    #[test]
+    fn a_rematch_nobody_takes_ends_free() {
+        let (mut q, t) = racing();
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        assert!(matches!(phase(&q), Phase::Lobby { .. }));
+        q.tick(t + secs(39));
+        assert!(matches!(phase(&q), Phase::Lobby { .. }));
+        q.tick(t + secs(40));
+        assert_eq!(phase(&q), Phase::Free);
+        // A rematch left by everyone in its time stays until its time.
+        let (mut q, t) = racing();
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        q.request(1, Request::Join, t + secs(11)).unwrap();
+        q.request(1, Request::Leave, t + secs(12)).unwrap();
+        assert!(matches!(phase(&q), Phase::Lobby { .. }));
+        q.tick(t + secs(40));
+        assert_eq!(phase(&q), Phase::Free);
+    }
+
+    #[test]
+    fn lobbies_wait_in_the_queue_and_come_first() {
+        let (mut q, t) = racing();
+        q.aboard(4, "foyer", "Di");
+        q.aboard(5, "foyer", "Ed");
+        q.aboard(6, "hall", "Fi");
+        // Seated players do not queue.
+        assert_eq!(q.request(1, open("duel"), t), Err("seated already".into()));
+        q.request(4, open("duel"), t).unwrap();
+        assert_eq!(q.request(4, open("race"), t), Err("seated already".into()));
+        assert_eq!(
+            q.request(6, Request::Queue(4), t),
+            Err("the game gathers at display foyer".into())
+        );
+        assert_eq!(
+            q.request(5, Request::Queue(9), t),
+            Err("player 9 has no game waiting".into())
+        );
+        q.request(5, Request::Queue(4), t).unwrap();
+        q.request(6, open("race"), t).unwrap();
+        let queue = q.status().queue;
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0].game, "duel");
+        assert_eq!(queue[0].display, "foyer");
+        assert_eq!(queue[0].seats.len(), 2);
+        // The game running is not disturbed.
+        assert_eq!(q.display(), "hall");
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        // The duel is full: it starts at once, at the foyer; the race
+        // waits on.
+        assert_eq!(q.display(), "foyer");
+        assert!(matches!(&phase(&q), Phase::Running { game, .. } if game == "duel"));
+        assert_eq!(q.status().queue.len(), 1);
+        assert!(matches!(q.wanted(), Wanted::Game { run: 3, .. }));
+    }
+
+    #[test]
+    fn the_last_players_get_the_seats_left_at_their_display() {
+        let (mut q, t) = racing();
+        q.request(2, Request::Join, t).unwrap();
+        // Player 3 waits for the next race at the same display.
+        q.request(3, open("race"), t).unwrap();
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        assert_eq!(
+            phase(&q),
+            Phase::Lobby {
+                game: "race".into(),
+                display: "hall".into(),
+                opener: 3,
+                seats: seats(&[3]),
+                invited: vec![1, 2],
+            }
+        );
+        // At another display, no rematch.
+        let (mut q, t) = racing();
+        q.aboard(3, "foyer", "");
+        q.request(3, open("race"), t).unwrap();
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(10));
+        assert!(matches!(&phase(&q), Phase::Lobby { display, invited, .. }
+            if display == "foyer" && invited.is_empty()));
+    }
+
+    #[test]
+    fn leaving_the_queue() {
+        let (mut q, t) = racing();
+        q.request(3, open("duel"), t).unwrap();
+        q.request(4, Request::Queue(3), t).unwrap();
+        q.request(3, Request::Leave, t).unwrap();
+        assert_eq!(q.status().queue[0].opener, 4);
+        q.request(4, Request::Leave, t).unwrap();
+        assert!(q.status().queue.is_empty());
+        for n in 10..10 + MAX_QUEUE as u32 {
+            q.request(n, open("race"), t).unwrap();
+        }
+        assert_eq!(
+            q.request(99, open("race"), t),
+            Err("the queue is full".into())
+        );
+    }
+
+    #[test]
+    fn a_lapsed_lobby_lets_the_queue_come() {
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(2, open("duel"), t).unwrap();
+        q.tick(t + secs(120));
+        assert!(matches!(&phase(&q), Phase::Lobby { game, opener: 2, .. } if game == "duel"));
+    }
+
+    #[test]
+    fn the_operator_ends_a_game() {
+        let (mut q, t) = racing();
+        let end = |token: &str| Request::End(token.into());
+        assert_eq!(
+            q.request(9, end("secret0123456789"), t),
+            Err("there is no operator".into())
+        );
+        let mut q =
+            std::mem::replace(&mut q, quarters().0).with_operator(Some("secret0123456789".into()));
+        assert_eq!(
+            q.request(9, end("secret0123456780"), t),
+            Err("not the operator's token".into())
+        );
+        assert!(q.request(9, end("secret"), t).is_err());
+        q.request(9, end("secret0123456789"), t).unwrap();
+        assert!(matches!(phase(&q), Phase::Over { outcome: None, .. }));
+        assert!(q.request(9, end("secret0123456789"), t).is_err());
+        // A lobby too.
+        let (q, t) = quarters();
+        let mut q = q.with_operator(Some("secret0123456789".into()));
+        q.request(1, open("race"), t).unwrap();
+        q.request(9, end("secret0123456789"), t).unwrap();
+        assert_eq!(phase(&q), Phase::Free);
+    }
+
+    #[test]
+    fn tokens_compare_whole() {
+        assert!(same(b"abc", b"abc"));
+        assert!(!same(b"abc", b"abd"));
+        assert!(!same(b"abc", b"ab"));
+        assert!(same(b"", b""));
     }
 
     #[test]

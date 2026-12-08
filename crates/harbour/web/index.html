@@ -580,6 +580,14 @@ function playing() {
   return !!(status && status.phase.running && seated(status.phase.running));
 }
 const ask = (request) => tell({ request });
+// The operator opens the page with #operator=TOKEN; the fragment never
+// reaches harbour.
+const fragment = () => new URLSearchParams(location.hash.slice(1)).get("operator") || "";
+let operator = fragment();
+addEventListener("hashchange", () => {
+  operator = fragment();
+  if (status) screen();
+});
 $("leave").onclick = () => ask("leave");
 
 function el(tag, text, cls) {
@@ -618,27 +626,43 @@ function screen() {
   if (!show) return;
   const phase = status.phase;
   const games = Object.fromEntries(status.games.map((g) => [g.id, g]));
-  const title = (id) => (games[id] ? games[id].name : id);
+  const game = (id) => games[id] || { name: id, players: [1, 1], late: false };
   const range = (g) => g.players[0] === g.players[1] ? g.players[0] + " players"
     : g.players[0] + "–" + g.players[1] + " players";
+  const here = (d) => d === display;
+  const at = (d) => (here(d) ? "here" : "at display " + d);
+  const queued = status.queue.some((w) => seated(w));
+  const placed = queued || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
   const parts = [];
-  if (phase === "free") {
-    parts.push(el("h1", "Pick a game"));
+  const offer = (label, request) => {
     for (const g of status.games) {
       const row = el("div", undefined, "row");
       const what = el("span", g.name);
       what.append(el("div", range(g), "note"));
-      row.append(what, action("Open", { open: g.id }));
+      row.append(what, action(label, request(g)));
       parts.push(row);
     }
     if (!status.games.length) parts.push(el("div", "No games on offer.", "note"));
+  };
+  if (phase === "free") {
+    parts.push(el("h1", "Pick a game"));
+    offer("Open", (g) => ({ open: g.id }));
   } else if (phase.lobby) {
-    const l = phase.lobby, g = games[l.game] || { players: [1, 1] };
-    parts.push(el("h1", title(l.game)), el("div", range(g), "note"), el("h2", "Aboard"),
-      people(l, l.opener));
+    const l = phase.lobby, g = game(l.game);
+    parts.push(el("h1", game(l.game).name), el("div", range(g) + ", gathering " + at(l.display), "note"));
+    if (l.invited.length) {
+      parts.push(el("div", l.invited.includes(player)
+        ? "Play again? Your seat is kept for a while."
+        : "Seats are kept for the last players for a while.", "note"));
+    }
+    parts.push(el("h2", "Aboard"), people(l, l.opener));
     const row = el("div", undefined, "row");
     if (!seated(l)) {
-      row.append(action("Join", "join", l.seats.length < g.players[1]));
+      if (here(l.display) && !queued) {
+        const kept = l.invited.length && !l.invited.includes(player);
+        row.append(action(l.invited.includes(player) ? "Play again" : "Join", "join",
+          !kept && l.seats.length < g.players[1]));
+      }
     } else {
       if (l.opener === player) {
         row.append(action("Start", "start", l.seats.length >= g.players[0]));
@@ -647,35 +671,61 @@ function screen() {
       }
       row.append(action("Leave", "leave", true, true));
     }
-    parts.push(row);
+    if (row.children.length) parts.push(row);
   } else if (phase.running) {
-    const r = phase.running, g = games[r.game] || { players: [1, 1], late: false };
-    parts.push(el("h1", title(r.game)), el("div", "is being played.", "note"), el("h2", "Playing"),
-      people(r));
-    if (g.late && r.seats.length < g.players[1]) parts.push(action("Join", "join"));
+    const r = phase.running, g = game(r.game);
+    parts.push(el("h1", g.name), el("div", "is being played " + at(r.display) + ".", "note"),
+      el("h2", "Playing"), people(r));
+    if (g.late && here(r.display) && !placed && r.seats.length < g.players[1]) {
+      parts.push(action("Join", "join"));
+    }
   } else if (phase.over) {
     const o = phase.over;
-    parts.push(el("h1", title(o.game) + ": over"));
+    parts.push(el("h1", game(o.game).name + ": over"));
     if (o.outcome) {
       if (o.outcome.text) parts.push(el("div", o.outcome.text));
       for (const it of o.outcome.items) parts.push(item(it));
     }
     parts.push(el("h2", "Played"), people(o));
   }
-  if (phase === "free" || phase.lobby) {
-    parts.push(el("h2", "Your name"));
-    const field = el("input");
-    field.maxLength = NAME;
-    field.value = name();
-    field.onchange = () => {
-      const given = field.value.trim().slice(0, NAME);
-      if (!given) return;
-      localStorage.setItem("name", given);
-      tell({ name: given });
-    };
-    parts.push(field);
+  if (operator && (phase.lobby || phase.running)) {
+    parts.push(action("End (operator)", { end: operator }, true, true));
   }
-  parts.push(el("h2", "Display " + status.display));
+  // The lobbies waiting for the next game, and a new one.
+  if (phase !== "free") {
+    parts.push(el("h2", "Next"));
+    for (const w of status.queue) {
+      const g = game(w.game);
+      const row = el("div", undefined, "row");
+      const what = el("span", g.name + " " + at(w.display));
+      what.append(el("div", w.seats.map((s) => s.name).join(", "), "note"));
+      row.append(what);
+      if (seated(w)) {
+        row.append(action("Leave", "leave", true, true));
+      } else if (here(w.display) && !placed) {
+        row.append(action("Join", { queue: w.opener }, w.seats.length < g.players[1]));
+      }
+      parts.push(row);
+    }
+    if (!placed && status.queue.length < 8) {
+      parts.push(el("div", "Open one for after this game, here:", "note"));
+      offer("Queue", (g) => ({ open: g.id }));
+    } else if (!status.queue.length) {
+      parts.push(el("div", "Nobody waits.", "note"));
+    }
+  }
+  parts.push(el("h2", "Your name"));
+  const field = el("input");
+  field.maxLength = NAME;
+  field.value = name();
+  field.onchange = () => {
+    const given = field.value.trim().slice(0, NAME);
+    if (!given) return;
+    localStorage.setItem("name", given);
+    tell({ name: given });
+  };
+  parts.push(field);
+  parts.push(el("h2", "Display " + display + (here(status.display) ? ", where the game is" : "")));
   // Typing goes on undisturbed: the field stays while the name is edited.
   if (document.activeElement && document.activeElement.tagName === "INPUT" && box.contains(document.activeElement)) {
     return;

@@ -45,8 +45,10 @@ QR code opened it.
   the first player in the queue, and the players queued for that display
   get its seats before the last game's players; the others stay queued.
   If the next lobby is on the last game's display, seats left over are
-  offered to the last players as a rematch for 30 seconds. Then the
-  installation is free again.
+  offered to the last players as a rematch for 30 seconds. With nobody
+  queued, the last players are offered the same game again, on the same
+  display, for 30 seconds; when none of them takes it, the installation
+  is free again.
 - The active display changes only between games, never during one. The
   captain tells the sailors the new display's address and size; they leave
   the old display and draw on the new one. A game learns the display's

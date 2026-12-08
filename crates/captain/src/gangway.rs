@@ -436,11 +436,13 @@ mod tests {
             display: "hall".into(),
             games: vec![],
             phase,
+            queue: vec![],
         };
         // The same again is no news.
         notice.status(Status::default());
         let running = status(Phase::Running {
             game: "race".into(),
+            display: "hall".into(),
             seats: vec![],
         });
         notice.status(running.clone());

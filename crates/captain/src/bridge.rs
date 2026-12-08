@@ -157,11 +157,12 @@ pub struct Bridge<'a> {
 
 /// Runs the games the quartermaster wants, one after the other, until
 /// `stop` is set: helms from `launch`, on the crew's display, with the
-/// players' and the operator's `calls`. A [`Call::Shift`] to one of
-/// `displays` ends the game, moves the crew and starts the game anew. The
-/// state of play, the controller of each game that starts and what it sets
-/// go on `notice`.
+/// players' and the operator's `calls`. When the quartermaster wants
+/// another of `displays`, or a [`Call::Shift`] asks for one, the game ends,
+/// the crew moves and the game starts anew there. The state of play, the
+/// controller of each game that starts and what it sets go on `notice`.
 pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
+    quarters.moved(&bridge.crew.station().name);
     let mut n = 0;
     while !bridge.stop.load(Ordering::Relaxed) {
         let wanted = quarters.wanted();
@@ -182,20 +183,26 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
         n += 1;
         bridge.crew.order(n, vec![Order::Clear], &[]);
         if let Some(station) = shift {
-            println!(
-                "captain: the crew moves to display {} at {}, {}x{}",
-                station.name, station.display, station.size.0, station.size.1
-            );
-            bridge.crew.moved(station);
+            move_crew(bridge, station);
         }
         if failed {
             let until = Instant::now() + bridge.pace.restart;
             while Instant::now() < until && !bridge.stop.load(Ordering::Relaxed) {
-                hear(bridge, quarters, None);
+                if let Some(station) = hear(bridge, quarters, None) {
+                    move_crew(bridge, station);
+                }
                 thread::sleep(Duration::from_millis(20));
             }
         }
     }
+}
+
+fn move_crew(bridge: &Bridge, station: Station) {
+    println!(
+        "captain: the crew moves to display {} at {}, {}x{}",
+        station.name, station.display, station.size.0, station.size.1
+    );
+    bridge.crew.moved(station);
 }
 
 /// Waits while nothing is to run, until the quartermaster wants something,
@@ -212,8 +219,8 @@ fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted) -> Option<Sta
 
 /// Takes the calls waiting and the time that passed: input for the game
 /// goes into `input` if given and is dropped otherwise. Posts the state of
-/// play. Returns the display to move to, if a call asks for one other than
-/// the crew's.
+/// play. Returns the display to move to, if the quartermaster or a call
+/// wants one other than the crew's.
 fn hear(
     bridge: &Bridge,
     quarters: &mut Quarters,
@@ -236,7 +243,7 @@ fn hear(
                 name,
             } => {
                 println!("captain: player {player} ({name}) is at display {display}");
-                quarters.aboard(player, &name);
+                quarters.aboard(player, &display, &name);
             }
             Call::Request { player, request } => {
                 let asked = format!("{request:?}");
@@ -250,6 +257,7 @@ fn hear(
             }
             Call::Shift(name) => match bridge.displays.station(&name) {
                 Ok(station) => {
+                    quarters.moved(&station.name);
                     shift = Some(station);
                     break;
                 }
@@ -258,11 +266,18 @@ fn hear(
         }
     }
     quarters.tick(Instant::now());
-    let display = match &shift {
-        Some(station) => station.name.clone(),
-        None => bridge.crew.station().name,
-    };
-    bridge.notice.status(quarters.status(&display));
+    let here = bridge.crew.station().name;
+    if shift.is_none() && quarters.display() != here {
+        match bridge.displays.station(quarters.display()) {
+            Ok(station) => shift = Some(station),
+            Err(e) => {
+                // The game stays where the crew is.
+                eprintln!("captain: not moving: {e}");
+                quarters.moved(&here);
+            }
+        }
+    }
+    bridge.notice.status(quarters.status());
     shift
 }
 
@@ -409,6 +424,16 @@ mod tests {
     use crate::quarters::{Berth, Rules};
     use pixelgischt::quarters::{Offering, Phase};
     use std::sync::Arc;
+
+    /// Stops the bridge when dropped: also when a test fails, so that its
+    /// scope ends.
+    struct Halt<'a>(&'a AtomicBool);
+
+    impl Drop for Halt<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
 
     /// Only the figurehead `dir`.
     fn alone(dir: PathBuf) -> Quarters {
@@ -668,6 +693,7 @@ mod tests {
         };
         let started = Instant::now();
         thread::scope(|scope| {
+            let _halt = Halt(&stop);
             let (crew, halt) = (&crew, &stop);
             scope.spawn(move || {
                 let mut quarters = alone("mute".into());
@@ -798,6 +824,7 @@ mod tests {
         let (_send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         thread::scope(|scope| {
+            let _halt = Halt(&stop);
             let (crew, notice, halt) = (&crew, &notice, &stop);
             scope.spawn(move || {
                 let mut quarters = alone(rigged());
@@ -889,6 +916,7 @@ mod tests {
         };
         let mut quarters = Quarters::new(played("figurehead", 10), vec![race], rules);
         thread::scope(|scope| {
+            let _halt = Halt(&stop);
             let (crew, notice, halt) = (&crew, &notice, &stop);
             scope.spawn(move || {
                 bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
@@ -929,11 +957,60 @@ mod tests {
             };
             // Player 3's "end" was dropped; player 1's ended it.
             assert_eq!(over.unwrap().text, "Anna +Player 2 -2");
-            // After the outcome shows, the figurehead again.
+            // After the outcome shows, the figurehead again, and a rematch
+            // for the last player.
             assert_eq!(next(&batches)[0], Order::Clear);
             assert_eq!(placed(&batches), 10);
-            assert_eq!(notice.read().status.phase, Phase::Free);
+            assert!(matches!(
+                &notice.read().status.phase,
+                Phase::Lobby { invited, .. } if *invited == [1]
+            ));
             stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
+    fn opening_a_game_at_another_display_moves_the_crew_there() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let race = Berth {
+            offering: Offering {
+                id: "race".into(),
+                name: "Race".into(),
+                players: [2, 3],
+                late: false,
+            },
+            dir: played("race-moved", 20),
+        };
+        let mut quarters =
+            Quarters::new(played("figurehead-moved", 10), vec![race], Rules::default());
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt) = (&crew, &notice, &stop);
+            scope.spawn(move || {
+                bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
+            });
+            assert_eq!(placed(&batches), 10);
+            send.send(Call::Aboard {
+                player: 1,
+                display: "foyer".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            // The figurehead goes from the hall and comes at the foyer.
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert!(matches!(
+                &next(&batches)[..],
+                [Order::Moved { width: 30, .. }]
+            ));
+            let again = crew.join(1);
+            assert_eq!(again.station.name, "foyer");
+            let status = notice.read().status;
+            assert_eq!(status.display, "foyer");
+            assert!(matches!(&status.phase, Phase::Lobby { display, .. } if display == "foyer"));
         });
     }
 }

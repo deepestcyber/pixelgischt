@@ -781,7 +781,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&ToPhone::Status(Status::default())).unwrap(),
-            r#"{"status":{"display":"","games":[],"phase":"free"}}"#
+            r#"{"status":{"display":"","games":[],"phase":"free","queue":[]}}"#
         );
         assert_eq!(
             serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),

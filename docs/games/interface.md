@@ -144,7 +144,8 @@ return {
 
 Players open a game on their phones, join it in its lobby, and its opener
 starts it; the seated players are the game's players, `pg.players()` at
-`start`. Only their input reaches the game. While the game runs, a player
+`start`. The game is played at the display where it was opened. Only their
+input reaches the game. While the game runs, a player
 may leave, and when the manifest says `late = true` others may join:
 before the next `tick`, the game's `join` gets `{ number, name }` of each
 newcomer and its `leave` the number of each player gone. The game ends
@@ -273,8 +274,14 @@ is played. The figurehead takes anyone's input.
 Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
 What phones ask for works there too: `open PLAYER GAME`, `join PLAYER`,
-`start PLAYER`, `leave PLAYER`, such as `open 1 tracer` and `start 1`; a
-player there is called `Player N`.
+`queue PLAYER OPENER`, `start PLAYER`, `leave PLAYER`, `end PLAYER TOKEN`,
+such as `open 1 tracer` and `start 1`; a player there is called `Player N`
+and is at the display the crew is at.
+
+The operator's token comes from the environment, `CAPTAIN_OPERATOR_TOKEN`
+(16 to 128 letters and digits); without it nobody can end a game. The
+operator opens the display's page with `#operator=TOKEN` at the end of its
+address and gets a button to end the lobby or the game running.
 
 The captain may have several displays, `--display NAME=HOST:PORT` each, the
 first `drydock=127.0.0.1:1337` by default; the crew draws on one at a time,

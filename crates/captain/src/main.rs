@@ -48,7 +48,13 @@ fn main() -> anyhow::Result<()> {
             dir,
         });
     }
-    let mut quarters = Quarters::new(games.figurehead, berths, Rules::default());
+    let operator =
+        captain::config::operator(std::env::var(captain::config::OPERATOR_VARIABLE).ok())?;
+    if operator.is_none() {
+        println!("captain: no operator's token; nobody can end a game");
+    }
+    let mut quarters =
+        Quarters::new(games.figurehead, berths, Rules::default()).with_operator(operator);
     let (name, address) = list[0].clone();
     let displays = Displays {
         addresses: list.into_iter().collect(),
