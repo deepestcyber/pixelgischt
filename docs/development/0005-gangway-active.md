@@ -15,7 +15,8 @@ Decisions: [ADR 18](../adr/0018-controllers-over-webrtc-through-harbour-and-gang
 [ADR 19](../adr/0019-controller-input-as-state-at-a-fixed-rate.md) (input at
 a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (game lifecycle), [ADR 21](../adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)
-(sailor statistics). Background: [concept](../concept.md#players-and-controllers),
+(sailor statistics), [ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
+(layouts, output, phone capabilities). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
 and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
 The captain is [plan 0003](0003-captain-active.md).
@@ -26,9 +27,9 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Tracer: a tap on a phone reaches a game on drydock | done |
 | 2 | harbour: displays, tokens, versions, limits, NixOS module | done |
-| 3 | Controller from the manifest, input at a fixed rate | open |
+| 3 | Controller from the manifest, input at a fixed rate | done |
 | 4 | Game lifecycle: free, lobby, running, over, queue | open |
-| 5 | State from the game to the controller | open |
+| 5 | Layouts, output and the phone's capabilities | open |
 | 6 | Pixel Pirates controller | open |
 | 7 | Sailor statistics, live and summed | open |
 | 8 | Figurehead: the display shows itself and how to join | open |
@@ -63,8 +64,8 @@ Built:
   UDP socket of its own; `phone` greets a page, checks its version and turns
   its button counters into presses; `dock` fetches offers from harbour and
   serves each phone in a thread; `captain` keeps the link to the captain
-  and reconnects. Players are numbered as they come, until seats arrive
-  (part 4).
+  and reconnects. Players are numbered as they come; seats came with
+  part 3.
 - The page: connects on load, one button "Turn" for the tracer game, sends
   the state on `requestAnimationFrame`.
 
@@ -83,8 +84,8 @@ Notes:
 - A long poll of a gangway that was stopped stays waiting in harbour, and
   took the next offer into a closed connection. Now each new request for
   offers ends the older ones waiting; only the newest takes an offer.
-- gangway still hands presses on as they come, not once per tick as ADR 19
-  says; that comes with axes in part 3.
+- gangway still handed presses on as they came, not once per tick as ADR 19
+  says; part 3 changed that.
 - Two str0m peers on 127.0.0.1 connect without trouble. Chromium on the
   same host needs gangway on the LAN address (`--ip`), as in the prototype.
 
@@ -151,8 +152,9 @@ Built:
 
 - `pixelgischt::controller`: `Controller` (orientation, up to 16 controls)
   and `Control` (name, kind, label, colour, area in percent, range), with
-  `check`. Kinds for now: button, slider, wheel; the displays (bar, text,
-  direction) come with part 5.
+  `check`. Kinds for now: button, slider, wheel; layouts, the output
+  kinds (text, bar, direction, list, image), `rocker` and springing
+  sliders come with part 5.
 - helm: `[controller]` in the manifest, checked when it is read; sent to
   the captain with `Answer::Ready`.
 - captain: posts each game's controller on a `Notice`; the gangway link
@@ -208,8 +210,9 @@ The state belongs to the installation; which display a game is played on
 comes with part 10.
 
 - The captain's configuration lists the games on offer and the figurehead.
-- States free, lobby, running, over; seats; queue with priority for the
-  next game; rematch.
+- States free, lobby, running, over; places in the lobby for the players
+  (whom a player is comes from the seat token of part 3); queue with
+  priority for the next game; rematch.
 - Manifest: number of players (minimum, maximum), late joining.
 - Game interface: join and leave events, `pg.over{...}` with a result that
   the phones show.
@@ -258,7 +261,8 @@ Goal: a ship steered like a wheel.
   steers: the angle of gravity in the screen's plane (`devicemotion`), so
   tilting the phone towards the player does not matter. ±45° gives the
   rudder −1 to 1, with a small dead zone. Without a sensor a fallback
-  layout steers with a rocker under the thumbs (part 5).
+  layout steers with a rocker at the bottom in the middle, between the
+  broadside buttons (part 5).
 - Two buttons under the thumbs: port on the left, starboard on the right.
   While a broadside reloads its button fills up and cannot be pressed.
 - A bar for the hull's damage.
@@ -296,7 +300,8 @@ Status: open
 
 Goal: what the prototype did not cover.
 
-- Android Chrome: connection, tilt, vibration.
+- Android Chrome and iPhone Safari: connection, the wheel (its direction,
+  the iOS sign, the sensor permission and the fallback without a sensor).
 - Several phones on one display at once.
 - A checklist for event networks: WLAN clients reach the wired LAN over
   UDP, no client isolation in the way.
