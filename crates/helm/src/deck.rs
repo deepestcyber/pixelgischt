@@ -1,13 +1,20 @@
-//! The deck: the game's sprites as the helm keeps them, behind the script's
-//! interface (`docs/games/interface.md`). What the script does here becomes
-//! orders for the crew; the deck keeps enough of it to answer where a sprite
-//! is, and to know which sprites have gone by themselves.
+//! The deck: the game's sprites, map and lanterns as the helm keeps them,
+//! behind the script's interface (`docs/games/interface.md`). What the
+//! script does here becomes orders for the crew; the deck keeps enough of it
+//! to answer where a sprite is, what a cell of the map holds, and to know
+//! which sprites have gone by themselves. Lanterns that go out by
+//! themselves are doused by the deck when their time comes.
 
 use std::collections::HashMap;
 
 use pixelgischt::Trajectory;
 use pixelgischt::game::Weights;
-use pixelgischt::protocol::{End, Order};
+use pixelgischt::protocol::{End, MAX_CELLS, NO_TILE, Order};
+
+/// The widest spread of a lantern, in pixels.
+pub const MAX_SPREAD: f64 = 1000.0;
+/// The strongest lantern: copies a round at its centre.
+pub const MAX_STRENGTH: f64 = 16.0;
 
 /// What a game may do at most.
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +23,8 @@ pub struct Limits {
     pub sprites: usize,
     /// Orders per tick, or for the start.
     pub orders: usize,
+    /// Lanterns at a time.
+    pub lanterns: usize,
 }
 
 impl Default for Limits {
@@ -23,6 +32,7 @@ impl Default for Limits {
         Limits {
             sprites: 10_000,
             orders: 20_000,
+            lanterns: 256,
         }
     }
 }
@@ -39,6 +49,14 @@ pub enum DeckError {
     TooManySprites(usize),
     #[error("more than {0} orders in one tick")]
     TooManyOrders(usize),
+    #[error("more than {0} lanterns at a time")]
+    TooManyLanterns(usize),
+    #[error("{0}")]
+    BadMap(String),
+    #[error("there is no map")]
+    NoMap,
+    #[error("a lantern follows only a sprite every sailor draws, dark or of weight 1")]
+    Unfollowable,
 }
 
 /// An image the game may show.
@@ -62,6 +80,43 @@ pub struct Spec {
     pub vy: f64,
     /// The share of the crew that draws it; all of it when `None`.
     pub weight: Option<f64>,
+    /// Part of the world, seen only where lanterns light it (ADR 26).
+    pub dark: bool,
+}
+
+/// A new lantern, as the script gives it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Light {
+    /// Where it is, or with `follow` where it is from the sprite's top
+    /// left.
+    pub x: f64,
+    pub y: f64,
+    pub vx: f64,
+    pub vy: f64,
+    pub spread: f64,
+    pub strength: f64,
+    /// The sprite it follows.
+    pub follow: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+struct Lantern {
+    trajectory: Trajectory,
+    spread: f32,
+    strength: f32,
+    follow: Option<u32>,
+    /// When it goes out by itself.
+    expires: Option<u64>,
+}
+
+/// The map as laid.
+#[derive(Clone, Debug)]
+struct Map {
+    image: String,
+    frames: u32,
+    columns: u32,
+    rows: u32,
+    cells: Vec<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +128,8 @@ struct Ship {
     expires: Option<u64>,
     /// When it goes by itself, at the end of an animation.
     animation_ends: Option<u64>,
+    /// Whether every sailor draws it: dark, or of weight 1.
+    everywhere: bool,
 }
 
 impl Ship {
@@ -96,6 +153,9 @@ pub struct Deck {
     next: u32,
     orders: Vec<Order>,
     weights: Weights,
+    lanterns: HashMap<u32, Lantern>,
+    next_lantern: u32,
+    map: Option<Map>,
 }
 
 impl Deck {
@@ -111,6 +171,9 @@ impl Deck {
             next: 1,
             orders: Vec::new(),
             weights: Vec::new(),
+            lanterns: HashMap::new(),
+            next_lantern: 1,
+            map: None,
         }
     }
 
@@ -124,12 +187,24 @@ impl Deck {
     }
 
     /// Moves on to `now` on the captain's clock: sprites whose time is up
-    /// are gone.
+    /// are gone, and lanterns whose time is up are doused. The douses do not
+    /// count against the orders of a tick.
     pub fn advance(&mut self, now: u64) {
         self.now = self.now.max(now);
         let now = self.now;
         self.ships
             .retain(|_, ship| ship.ends().is_none_or(|t| t > now));
+        let mut out: Vec<u32> = self
+            .lanterns
+            .iter()
+            .filter(|(_, l)| l.expires.is_some_and(|t| t <= now))
+            .map(|(&id, _)| id)
+            .collect();
+        out.sort_unstable();
+        for lantern in out {
+            self.lanterns.remove(&lantern);
+            self.orders.push(Order::Douse { lantern });
+        }
     }
 
     /// The orders given since the last call.
@@ -178,7 +253,7 @@ impl Deck {
             vx: trajectory.vx,
             vy: trajectory.vy,
             t: trajectory.t,
-            dark: false,
+            dark: spec.dark,
         })?;
         if weight < 1.0 {
             self.weights.push((id, weight));
@@ -191,9 +266,184 @@ impl Deck {
                 trajectory,
                 expires: None,
                 animation_ends: None,
+                everywhere: spec.dark || weight >= 1.0,
             },
         );
         Ok(id)
+    }
+
+    /// Lays the map: `columns` × `rows` cells of frames of `image`, given
+    /// row by row, each a frame or -1 for no tile. Replaces a map laid
+    /// before.
+    pub fn lay_map(
+        &mut self,
+        image: &str,
+        columns: i64,
+        rows: i64,
+        cells: &[i64],
+    ) -> Result<(), DeckError> {
+        let picture = self.picture(image)?.clone();
+        let size = |name: &str, n: i64| {
+            u32::try_from(n)
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| DeckError::BadMap(format!("{name} {n}")))
+        };
+        let (columns, rows) = (size("columns", columns)?, size("rows", rows)?);
+        let count = u64::from(columns) * u64::from(rows);
+        if count > MAX_CELLS as u64 {
+            return Err(DeckError::BadMap(format!(
+                "{count} cells, more than {MAX_CELLS}"
+            )));
+        }
+        if cells.len() as u64 != count {
+            return Err(DeckError::BadMap(format!(
+                "{} cells for {columns} × {rows}",
+                cells.len()
+            )));
+        }
+        let cells = cells
+            .iter()
+            .map(|&cell| tile(image, picture.frames, cell))
+            .collect::<Result<Vec<u16>, _>>()?;
+        self.order(Order::Map {
+            image: picture.id,
+            columns,
+            rows,
+            cells: cells.clone(),
+        })?;
+        self.map = Some(Map {
+            image: image.to_string(),
+            frames: picture.frames,
+            columns,
+            rows,
+            cells,
+        });
+        Ok(())
+    }
+
+    /// Sets the cell at `column`, `row` of the map to frame `frame`, or -1
+    /// for no tile.
+    pub fn set_tile(&mut self, column: i64, row: i64, frame: i64) -> Result<(), DeckError> {
+        let map = self.map.as_ref().ok_or(DeckError::NoMap)?;
+        let cell = cell(map, column, row)
+            .ok_or_else(|| DeckError::BadMap(format!("no cell {column}, {row} on the map")))?;
+        let tile = tile(&map.image, map.frames, frame)?;
+        if map.cells[cell] == tile {
+            return Ok(());
+        }
+        self.order(Order::Tile {
+            column: column as u32,
+            row: row as u32,
+            tile,
+        })?;
+        self.map.as_mut().expect("laid").cells[cell] = tile;
+        Ok(())
+    }
+
+    /// The frame in the cell at `column`, `row` of the map; `None` for no
+    /// tile, no map, or a cell outside it.
+    pub fn tile(&self, column: i64, row: i64) -> Option<u32> {
+        let map = self.map.as_ref()?;
+        let tile = map.cells[cell(map, column, row)?];
+        (tile != NO_TILE).then_some(u32::from(tile))
+    }
+
+    /// Lights a lantern; returns its id.
+    pub fn lantern(&mut self, light: &Light) -> Result<u32, DeckError> {
+        if self.lanterns.len() >= self.limits.lanterns {
+            return Err(DeckError::TooManyLanterns(self.limits.lanterns));
+        }
+        if let Some(sprite) = light.follow
+            && self.ships.get(&sprite).is_some_and(|s| !s.everywhere)
+        {
+            return Err(DeckError::Unfollowable);
+        }
+        let lantern = Lantern {
+            trajectory: self.trajectory(light.x, light.y, light.vx, light.vy)?,
+            spread: spread(light.spread)?,
+            strength: strength(light.strength)?,
+            follow: light.follow,
+            expires: None,
+        };
+        let id = self.next_lantern;
+        self.next_lantern += 1;
+        self.light(id, &lantern)?;
+        self.lanterns.insert(id, lantern);
+        Ok(id)
+    }
+
+    /// Whether lantern `id` still burns. Everything else does nothing for a
+    /// lantern that went out.
+    pub fn burns(&self, id: u32) -> bool {
+        self.lanterns.contains_key(&id)
+    }
+
+    /// Sends lantern `id` on from `x`, `y` now, at `vx`, `vy`; for a lantern
+    /// following a sprite, `x`, `y` are from the sprite's top left.
+    pub fn steer_lantern(
+        &mut self,
+        id: u32,
+        x: f64,
+        y: f64,
+        vx: f64,
+        vy: f64,
+    ) -> Result<(), DeckError> {
+        let trajectory = self.trajectory(x, y, vx, vy)?;
+        self.relight(id, |l| l.trajectory = trajectory)
+    }
+
+    /// Sets lantern `id`'s strength.
+    pub fn strength(&mut self, id: u32, strength: f64) -> Result<(), DeckError> {
+        let strength = self::strength(strength)?;
+        self.relight(id, |l| l.strength = strength)
+    }
+
+    /// Lets lantern `id` go out by itself `seconds` from now.
+    pub fn expire_lantern(&mut self, id: u32, seconds: f64) -> Result<(), DeckError> {
+        if !(seconds.is_finite() && seconds >= 0.0) {
+            return Err(DeckError::NotANumber(format!("{seconds} seconds")));
+        }
+        if let Some(lantern) = self.lanterns.get_mut(&id) {
+            lantern.expires = Some(self.now.saturating_add((seconds * 1e6) as u64));
+        }
+        Ok(())
+    }
+
+    /// Puts lantern `id` out.
+    pub fn douse(&mut self, id: u32) -> Result<(), DeckError> {
+        if !self.burns(id) {
+            return Ok(());
+        }
+        self.order(Order::Douse { lantern: id })?;
+        self.lanterns.remove(&id);
+        Ok(())
+    }
+
+    /// Changes lantern `id` and sends it whole again.
+    fn relight(&mut self, id: u32, change: impl FnOnce(&mut Lantern)) -> Result<(), DeckError> {
+        let Some(mut lantern) = self.lanterns.get(&id).cloned() else {
+            return Ok(());
+        };
+        change(&mut lantern);
+        self.light(id, &lantern)?;
+        self.lanterns.insert(id, lantern);
+        Ok(())
+    }
+
+    fn light(&mut self, id: u32, lantern: &Lantern) -> Result<(), DeckError> {
+        let t = lantern.trajectory;
+        self.order(Order::Lantern {
+            lantern: id,
+            x: t.x,
+            y: t.y,
+            vx: t.vx,
+            vy: t.vy,
+            t: t.t,
+            spread: lantern.spread,
+            strength: lantern.strength,
+            follow: lantern.follow,
+        })
     }
 
     /// Whether sprite `id` is there; gone once removed, expired or at the
@@ -321,6 +571,44 @@ impl Deck {
         }
         self.orders.push(order);
         Ok(())
+    }
+}
+
+/// The index of the cell at `column`, `row`, if the map has it.
+fn cell(map: &Map, column: i64, row: i64) -> Option<usize> {
+    let column = u32::try_from(column).ok().filter(|&c| c < map.columns)?;
+    let row = u32::try_from(row).ok().filter(|&r| r < map.rows)?;
+    Some(row as usize * map.columns as usize + column as usize)
+}
+
+/// A cell: frame `frame` of an image of `frames` frames, or no tile for
+/// -1. A frame of 65535 or more cannot be a tile.
+fn tile(image: &str, frames: u32, frame: i64) -> Result<u16, DeckError> {
+    if frame == -1 {
+        return Ok(NO_TILE);
+    }
+    u16::try_from(frame)
+        .ok()
+        .filter(|&f| f != NO_TILE && u32::from(f) < frames)
+        .ok_or_else(|| DeckError::UnknownFrame {
+            image: image.to_string(),
+            frame,
+        })
+}
+
+fn spread(spread: f64) -> Result<f32, DeckError> {
+    if spread > 0.0 && spread <= MAX_SPREAD {
+        Ok(spread as f32)
+    } else {
+        Err(DeckError::NotANumber(format!("spread {spread}")))
+    }
+}
+
+fn strength(strength: f64) -> Result<f32, DeckError> {
+    if (0.0..=MAX_STRENGTH).contains(&strength) {
+        Ok(strength as f32)
+    } else {
+        Err(DeckError::NotANumber(format!("strength {strength}")))
     }
 }
 
@@ -555,6 +843,7 @@ mod tests {
         let mut deck = deck(Limits {
             sprites: 2,
             orders: 3,
+            ..Limits::default()
         });
         let a = deck.sprite(&ship(0.0, 0.0)).unwrap();
         deck.sprite(&ship(0.0, 0.0)).unwrap();
@@ -567,5 +856,241 @@ mod tests {
         // A new tick, new orders.
         deck.take_orders();
         deck.frame(a, 2).unwrap();
+    }
+
+    #[test]
+    fn the_map_becomes_orders_and_answers_what_its_cells_hold() {
+        let mut deck = deck(Limits::default());
+        assert_eq!(deck.set_tile(0, 0, 1), Err(DeckError::NoMap));
+        assert_eq!(deck.tile(0, 0), None);
+        deck.lay_map("ship", 3, 2, &[0, 1, -1, 3, 3, 3]).unwrap();
+        assert_eq!(
+            deck.take_orders(),
+            [Order::Map {
+                image: 7,
+                columns: 3,
+                rows: 2,
+                cells: vec![0, 1, NO_TILE, 3, 3, 3],
+            }]
+        );
+        assert_eq!(deck.tile(1, 0), Some(1));
+        assert_eq!(deck.tile(2, 0), None);
+        assert_eq!(deck.tile(3, 0), None);
+        assert_eq!(deck.tile(-1, 0), None);
+        deck.set_tile(2, 0, 2).unwrap();
+        deck.set_tile(0, 1, -1).unwrap();
+        // The same again sends nothing.
+        deck.set_tile(0, 1, -1).unwrap();
+        assert_eq!(
+            deck.take_orders(),
+            [
+                Order::Tile {
+                    column: 2,
+                    row: 0,
+                    tile: 2
+                },
+                Order::Tile {
+                    column: 0,
+                    row: 1,
+                    tile: NO_TILE
+                },
+            ]
+        );
+        assert_eq!(deck.tile(2, 0), Some(2));
+        assert_eq!(deck.tile(0, 1), None);
+        assert!(matches!(deck.set_tile(3, 0, 0), Err(DeckError::BadMap(_))));
+        assert!(matches!(
+            deck.set_tile(0, 0, 4),
+            Err(DeckError::UnknownFrame { .. })
+        ));
+        assert!(matches!(
+            deck.set_tile(0, 0, -2),
+            Err(DeckError::UnknownFrame { .. })
+        ));
+        // A new map replaces the old.
+        deck.lay_map("ship", 1, 1, &[2]).unwrap();
+        assert_eq!(deck.tile(0, 0), Some(2));
+        assert_eq!(deck.tile(1, 0), None);
+    }
+
+    #[test]
+    fn maps_that_do_not_fit_are_errors() {
+        let mut deck = deck(Limits::default());
+        assert_eq!(
+            deck.lay_map("kraken", 1, 1, &[0]),
+            Err(DeckError::UnknownImage("kraken".into()))
+        );
+        for (columns, rows, cells) in [(0, 1, vec![]), (2, -1, vec![]), (2, 2, vec![0; 3])] {
+            assert!(matches!(
+                deck.lay_map("ship", columns, rows, &cells),
+                Err(DeckError::BadMap(_))
+            ));
+        }
+        let too_many = (MAX_CELLS + 1) as i64;
+        assert!(matches!(
+            deck.lay_map("ship", too_many, 1, &[]),
+            Err(DeckError::BadMap(_))
+        ));
+        assert!(matches!(
+            deck.lay_map("ship", 1, 1, &[4]),
+            Err(DeckError::UnknownFrame { .. })
+        ));
+        assert_eq!(deck.take_orders(), []);
+        assert_eq!(deck.set_tile(0, 0, 0), Err(DeckError::NoMap));
+    }
+
+    fn lamp(x: f64) -> Light {
+        Light {
+            x,
+            spread: 4.0,
+            strength: 2.0,
+            ..Light::default()
+        }
+    }
+
+    #[test]
+    fn lanterns_become_orders_and_go_out_by_themselves() {
+        let mut deck = deck(Limits::default());
+        deck.advance(START + 500_000);
+        let a = deck.lantern(&lamp(3.0)).unwrap();
+        let lantern = |x, vx, strength, t| Order::Lantern {
+            lantern: a,
+            x,
+            y: 0,
+            vx,
+            vy: 0.0,
+            t,
+            spread: 4.0,
+            strength,
+            follow: None,
+        };
+        assert_eq!(deck.take_orders(), [lantern(3, 0.0, 2.0, START + 500_000)]);
+        deck.steer_lantern(a, 5.0, 0.0, 2.0, 0.0).unwrap();
+        deck.strength(a, 0.5).unwrap();
+        // Sent whole each time, the trajectory where it was set.
+        assert_eq!(
+            deck.take_orders(),
+            [
+                lantern(5, 2.0, 2.0, START + 500_000),
+                lantern(5, 2.0, 0.5, START + 500_000)
+            ]
+        );
+        deck.expire_lantern(a, 1.0).unwrap();
+        assert_eq!(deck.take_orders(), []);
+        deck.advance(START + 1_499_999);
+        assert!(deck.burns(a));
+        assert_eq!(deck.take_orders(), []);
+        deck.advance(START + 1_500_000);
+        assert!(!deck.burns(a));
+        assert_eq!(deck.take_orders(), [Order::Douse { lantern: a }]);
+        // Gone, it is left alone.
+        deck.strength(a, 1.0).unwrap();
+        deck.steer_lantern(a, 0.0, 0.0, 0.0, 0.0).unwrap();
+        deck.expire_lantern(a, 1.0).unwrap();
+        deck.douse(a).unwrap();
+        assert_eq!(deck.take_orders(), []);
+        let b = deck.lantern(&lamp(0.0)).unwrap();
+        assert_ne!(a, b);
+        deck.douse(b).unwrap();
+        assert!(!deck.burns(b));
+        assert_eq!(deck.take_orders()[1..], [Order::Douse { lantern: b }]);
+    }
+
+    #[test]
+    fn lanterns_follow_sprites_every_sailor_draws() {
+        let mut deck = deck(Limits::default());
+        let whole = deck.sprite(&ship(0.0, 0.0)).unwrap();
+        let spread = deck
+            .sprite(&Spec {
+                weight: Some(0.5),
+                ..ship(0.0, 0.0)
+            })
+            .unwrap();
+        let dark = deck
+            .sprite(&Spec {
+                weight: Some(0.5),
+                dark: true,
+                ..ship(0.0, 0.0)
+            })
+            .unwrap();
+        deck.take_orders();
+        let follow = |sprite| Light {
+            follow: Some(sprite),
+            ..lamp(1.0)
+        };
+        assert_eq!(deck.lantern(&follow(spread)), Err(DeckError::Unfollowable));
+        deck.lantern(&follow(whole)).unwrap();
+        let id = deck.lantern(&follow(dark)).unwrap();
+        assert!(matches!(
+            deck.take_orders()[1],
+            Order::Lantern {
+                lantern,
+                x: 1,
+                follow: Some(f),
+                ..
+            } if lantern == id && f == dark
+        ));
+    }
+
+    #[test]
+    fn dark_sprites_say_so() {
+        let mut deck = deck(Limits::default());
+        deck.sprite(&Spec {
+            dark: true,
+            ..ship(0.0, 0.0)
+        })
+        .unwrap();
+        assert!(matches!(
+            deck.take_orders()[..],
+            [Order::Place { dark: true, .. }]
+        ));
+    }
+
+    #[test]
+    fn lanterns_that_do_not_fit_are_errors() {
+        let mut deck = deck(Limits {
+            lanterns: 1,
+            ..Limits::default()
+        });
+        for (spread, strength) in [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (f64::NAN, 1.0),
+            (MAX_SPREAD + 1.0, 1.0),
+            (4.0, -0.5),
+            (4.0, f64::NAN),
+            (4.0, MAX_STRENGTH + 1.0),
+        ] {
+            let light = Light {
+                spread,
+                strength,
+                ..Light::default()
+            };
+            assert!(
+                matches!(deck.lantern(&light), Err(DeckError::NotANumber(_))),
+                "{spread} {strength}"
+            );
+        }
+        assert!(matches!(
+            deck.lantern(&Light {
+                vx: f64::INFINITY,
+                ..lamp(0.0)
+            }),
+            Err(DeckError::NotANumber(_))
+        ));
+        let a = deck.lantern(&lamp(0.0)).unwrap();
+        assert_eq!(deck.lantern(&lamp(0.0)), Err(DeckError::TooManyLanterns(1)));
+        assert!(matches!(
+            deck.strength(a, -1.0),
+            Err(DeckError::NotANumber(_))
+        ));
+        assert!(matches!(
+            deck.expire_lantern(a, f64::NAN),
+            Err(DeckError::NotANumber(_))
+        ));
+        // Strength 0 is a lantern that gives no light, yet.
+        deck.strength(a, 0.0).unwrap();
+        deck.douse(a).unwrap();
+        deck.lantern(&lamp(0.0)).unwrap();
     }
 }

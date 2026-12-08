@@ -166,8 +166,8 @@ is a list of the players' inputs since the last tick, each a table
 ([protocol](../protocol.md#gangway-and-captain)), or from the captain's
 development port (see below).
 
-A game changes sprites; the sailors draw them. Changes made in one call reach
-the display together.
+A game changes sprites, and may lay a map lit by lanterns; the sailors draw
+them. Changes made in one call reach the display together.
 
 ### `pg`
 
@@ -177,6 +177,8 @@ the display together.
 | `pg.images.NAME` | `{ width, height, frames }` of each image of the manifest; `width` is one frame's. |
 | `pg.time()` | Seconds since the game started. Stays the same within one call. |
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
+| `pg.map{ ... }` | Lays the map and returns it (see [The world](#the-world)). |
+| `pg.lantern{ ... }` | Lights a lantern and returns it (see [The world](#the-world)). |
 | `pg.layout(name)` | Shows layout `name` to every player, also those who come later. |
 | `pg.set{ ... }` | Sets controls for every player, also those who come later. |
 | `pg.player(n)` | Player `n`: `p:layout(name)` and `p:set{ ... }` for them alone; `p:leave()` lets them go, their seat frees, and `leave` follows before the next tick; `p.motion`, whether their phone has a motion sensor; `p.number`; `p.name`, the name they gave, `nil` when they are not seated. |
@@ -187,13 +189,20 @@ the display together.
 `pg.sprite` takes `image` (a name from the manifest; required), `frame`
 (from 0), `layer` (0 to 65535, higher is drawn over lower), `x`, `y` (top
 left corner, in pixels, may lie beyond the display), `vx`, `vy` (pixels a
-second) and `weight`. All but `image` and `weight` are 0 when left out.
+second), `weight` and `dark`. All but `image`, `weight` and `dark` are 0
+when left out.
+
+`dark = true` makes the sprite part of the world: it is seen only where
+lanterns light it (see [The world](#the-world)). Without it, the sprite is
+drawn whole, always seen, above the world: for what the players must see,
+such as signs and counters.
 
 `weight` is the share of the sailors that draw the sprite, greater than 0
 and at most 1, which is the default: every sailor draws it. A sprite drawn by
 more sailors is renewed more often against the fog. Many short-lived
 sprites, such as cannonballs, can take a smaller share, so that each sailor
-has fewer sprites to draw; at least one sailor draws every sprite.
+has fewer sprites to draw; at least one sailor draws every sprite. Every
+sailor holds the dark sprites, whatever their weight.
 
 What is set for everyone overrides what was set for single players
 before; what is set for one player then overrides it for them. `set` takes
@@ -237,6 +246,48 @@ velocity once, not a position every tick.
 
 Calls on a sprite that is gone do nothing.
 
+### The world
+
+A game may have a world: a map of tiles and the dark sprites, seen where
+lanterns light it, and fading into the fog with distance from them
+([ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md)). Sprites drawn
+whole lie above it; where they move away, they leave the world behind.
+
+`pg.map` takes `image` (a name from the manifest, its frames the tiles;
+required), `columns` and `rows` (as many as cover the display when left
+out) and `cells`: a list of `columns × rows` frame numbers, row by row from
+the top left, -1 for no tile; all -1 when left out. Cells are the size of
+a frame, from the display's top left. A new map replaces the one before.
+The map it returns:
+
+| Method | What |
+| --- | --- |
+| `m:set(column, row, frame)` | Sets a cell, counted from 0; `frame` -1 or left out for no tile. |
+| `m:get(column, row)` | The frame in a cell; `nil` for no tile or outside the map. |
+
+Both act on the map laid last.
+
+`pg.lantern` takes `spread` (pixels, greater than 0 and at most 1000;
+required), `strength` (0 to 16, 1 when left out), `x`, `y`, `vx`, `vy` as
+for sprites, and `follow`, a sprite it follows. Its light falls off with
+distance as a normal distribution of `spread`; lanterns add up. The light at
+a pixel is how often a sailor sends it each round, so the world is clear
+close to a lantern and fades into the fog where the light is low. A lantern that follows a sprite sits at `x`, `y` from the
+sprite's top left and moves with it; it can follow only a sprite every
+sailor draws, dark or of weight 1, and gives no light once the sprite is
+gone.
+
+| Method | What |
+| --- | --- |
+| `l:move(x, y, vx, vy)` | From `x`, `y` now (from the sprite's top left when it follows one), at `vx`, `vy`. |
+| `l:strength(s)` | A new strength, such as for a torch that dims. |
+| `l:expire(seconds)` | The lantern goes out by itself `seconds` from now. |
+| `l:remove()` | The lantern goes out now. |
+| `l:alive()` | Whether it still burns. |
+
+Calls on a lantern that went out do nothing. Every sailor lights every
+lantern, so a lantern costs each sailor in proportion to its area.
+
 ### Lua
 
 The script has Luau's `math`, `string`, `table`, `utf8` and `bit32`, and
@@ -256,6 +307,8 @@ figurehead starts anew.
 | One `tick` | 100 ms; the captain also waits no longer than 1 second for the answer |
 | Memory of the script | 64 MiB |
 | Sprites at a time | 10,000 |
+| Lanterns at a time | 256 |
+| Cells of the map | 1,048,576 |
 | Changes in one call | 20,000 |
 | Manifest, each script | 256 KiB |
 | Each image file | 4 MiB |

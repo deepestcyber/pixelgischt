@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Map: orders, chart, sailors hold it | done |
 | 2 | Lanterns and dark sprites: the sailor sends what is lit | done |
 | 3 | Wakes of whole sprites in the world's colours | done |
-| 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | open |
+| 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | done |
 | 5 | Irrpixel, the game | open |
 | 6 | On drydock with fog: what reads well | open |
 
@@ -124,7 +124,7 @@ Built:
 
 ## 4. Game interface
 
-Status: open
+Status: done
 
 Goal: games lay maps, light them and choose which sprites are dark.
 
@@ -134,6 +134,25 @@ Goal: games lay maps, light them and choose which sprites are dark.
   `strength`, `expire`, `remove`, like sprites.
 - Limits: cells, lanterns at a time. The helm checks them.
 - `docs/games/interface.md` and the protocol updated.
+
+Built:
+
+- `pg.map{ image, columns, rows, cells }` returns the map with `m:set` and
+  `m:get`; columns and rows cover the display when left out, cells are
+  frame numbers or -1. The deck keeps the cells, so `get` needs no
+  sailor.
+- `dark = true` for `pg.sprite`.
+- `pg.lantern{ x, y, vx, vy, spread, strength, follow }` with `move`,
+  `strength`, `expire`, `remove` and `alive`. Each change sends the
+  lantern whole again. A lantern going out by itself is the deck's work:
+  it sends `Douse` with the first tick at or after the time, so the
+  protocol stays as it is.
+- A lantern follows only a sprite every sailor draws (dark or of weight
+  1); otherwise sailors without the sprite would give no light.
+- Limits: 256 lanterns at a time, spread up to 1000 pixels, strength up
+  to 16 copies a round, 2²⁰ cells. First guesses, to be checked in part
+  6.
+- The protocol needed no change.
 
 ## 5. Irrpixel
 

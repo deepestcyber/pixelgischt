@@ -12,16 +12,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{
-    Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataFields, UserDataMethods, Value,
-    VmState,
+    AnyUserData, Function, Lua, LuaOptions, StdLib, Table, UserData, UserDataFields,
+    UserDataMethods, Value, VmState,
 };
 use pixelgischt::controller::{
     self, Change, Controller, Cooldown, Item, Kind, MOTION, Picture as Phone, Setting,
 };
 use pixelgischt::game::{Event, Input, Outcome, Player as Seat, Weights};
-use pixelgischt::protocol::{End, Order};
+use pixelgischt::protocol::{End, MAX_CELLS, Order};
 
-use crate::deck::{Deck, Limits, Picture, Spec};
+use crate::deck::{Deck, Light, Limits, Picture, Spec};
 use crate::manifest::{self, Manifest, ManifestError};
 
 /// How long one call into the script may take.
@@ -118,6 +118,71 @@ impl UserData for Sprite {
         });
         methods.add_method("alive", |_, s, ()| Ok(s.deck.borrow().alive(s.id)));
         methods.add_method("id", |_, s, ()| Ok(s.id));
+    }
+}
+
+/// A lantern as the script holds it.
+struct Lantern {
+    id: u32,
+    deck: Rc<RefCell<Deck>>,
+}
+
+impl UserData for Lantern {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method(
+            "move",
+            |_, l, (x, y, vx, vy): (f64, f64, Option<f64>, Option<f64>)| {
+                let steered = l.deck.borrow_mut().steer_lantern(
+                    l.id,
+                    x,
+                    y,
+                    vx.unwrap_or(0.0),
+                    vy.unwrap_or(0.0),
+                );
+                steered.map_err(mlua::Error::external)
+            },
+        );
+        methods.add_method("strength", |_, l, strength: f64| {
+            l.deck
+                .borrow_mut()
+                .strength(l.id, strength)
+                .map_err(mlua::Error::external)
+        });
+        methods.add_method("expire", |_, l, seconds: f64| {
+            l.deck
+                .borrow_mut()
+                .expire_lantern(l.id, seconds)
+                .map_err(mlua::Error::external)
+        });
+        methods.add_method("remove", |_, l, ()| {
+            l.deck
+                .borrow_mut()
+                .douse(l.id)
+                .map_err(mlua::Error::external)
+        });
+        methods.add_method("alive", |_, l, ()| Ok(l.deck.borrow().burns(l.id)));
+    }
+}
+
+/// The map as the script holds it: whichever map is laid now.
+struct Chart {
+    deck: Rc<RefCell<Deck>>,
+}
+
+impl UserData for Chart {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method(
+            "set",
+            |_, m, (column, row, frame): (i64, i64, Option<i64>)| {
+                m.deck
+                    .borrow_mut()
+                    .set_tile(column, row, frame.unwrap_or(-1))
+                    .map_err(mlua::Error::external)
+            },
+        );
+        methods.add_method("get", |_, m, (column, row): (i64, i64)| {
+            Ok(m.deck.borrow().tile(column, row))
+        });
     }
 }
 
@@ -723,12 +788,77 @@ fn interface(
                 vx: number("vx")?,
                 vy: number("vy")?,
                 weight: spec.get("weight")?,
+                dark: spec.get::<Option<bool>>("dark")?.unwrap_or(false),
             };
             let id = d
                 .borrow_mut()
                 .sprite(&spec)
                 .map_err(mlua::Error::external)?;
             Ok(Sprite {
+                id,
+                deck: Rc::clone(&d),
+            })
+        })?,
+    )?;
+    let d = Rc::clone(deck);
+    pg.set(
+        "map",
+        lua.create_function(move |_, spec: Table| {
+            let image: String = spec.get("image")?;
+            let picture = d
+                .borrow()
+                .pictures()
+                .get(&image)
+                .cloned()
+                .ok_or_else(|| mlua::Error::runtime(format!("there is no image {image:?}")))?;
+            // By default the map covers the display.
+            let cover = |display: u32, tile: u32| i64::from(display.div_ceil(tile));
+            let columns = spec
+                .get::<Option<i64>>("columns")?
+                .unwrap_or(cover(size.0, picture.width));
+            let rows = spec
+                .get::<Option<i64>>("rows")?
+                .unwrap_or(cover(size.1, picture.height));
+            let cells = match spec.get::<Option<Vec<i64>>>("cells")? {
+                Some(cells) => cells,
+                None => {
+                    let count = columns.max(0).saturating_mul(rows.max(0));
+                    vec![-1; usize::try_from(count).unwrap_or(0).min(MAX_CELLS + 1)]
+                }
+            };
+            d.borrow_mut()
+                .lay_map(&image, columns, rows, &cells)
+                .map_err(mlua::Error::external)?;
+            Ok(Chart {
+                deck: Rc::clone(&d),
+            })
+        })?,
+    )?;
+    let d = Rc::clone(deck);
+    pg.set(
+        "lantern",
+        lua.create_function(move |_, spec: Table| {
+            let number = |key: &str| spec.get::<Option<f64>>(key).map(Option::unwrap_or_default);
+            let follow = match spec.get::<Option<AnyUserData>>("follow")? {
+                Some(sprite) => Some(sprite.borrow::<Sprite>()?.id),
+                None => None,
+            };
+            let light = Light {
+                x: number("x")?,
+                y: number("y")?,
+                vx: number("vx")?,
+                vy: number("vy")?,
+                spread: spec
+                    .get::<Option<f64>>("spread")?
+                    .ok_or_else(|| mlua::Error::runtime("a lantern needs a spread"))?,
+                strength: spec.get::<Option<f64>>("strength")?.unwrap_or(1.0),
+                follow,
+            };
+            let id = d
+                .borrow_mut()
+                .lantern(&light)
+                .map_err(mlua::Error::external)?;
+            Ok(Lantern {
                 id,
                 deck: Rc::clone(&d),
             })
@@ -808,6 +938,7 @@ mod tests {
     use super::*;
     use crate::manifest::FILE;
     use crate::manifest::tests::{game_dir, png};
+    use pixelgischt::protocol::NO_TILE;
 
     const START: u64 = 5_000_000;
 
@@ -987,6 +1118,105 @@ mod tests {
         )
         .unwrap();
         assert!(game.tick(START, &[], &[]).is_err());
+    }
+
+    #[test]
+    fn the_game_lays_a_map_and_lights_it() {
+        let (mut game, _, orders) = load(
+            r#"
+            local game = {}
+            local map, torch
+            function game.start()
+                -- The 4×2 tiles of the ship image cover the 64×48 display.
+                map = pg.map{image = "ship"}
+                map:set(1, 0, 1)
+                assert(map:get(1, 0) == 1 and map:get(0, 0) == nil)
+                assert(map:get(16, 0) == nil)
+                local player = pg.sprite{image = "ship", dark = true, weight = 0.5}
+                local glow = pg.lantern{follow = player, x = 2, y = 1, spread = 8}
+                assert(glow:alive())
+                torch = pg.lantern{x = 10, y = 10, spread = 4, strength = 3}
+                torch:expire(1)
+            end
+            function game.tick()
+                if torch:alive() then
+                    torch:strength(2)
+                end
+                map:set(0, 0)
+            end
+            return game
+            "#,
+        )
+        .unwrap();
+        let Order::Map {
+            columns,
+            rows,
+            cells,
+            ..
+        } = &orders[1]
+        else {
+            panic!("a map, not {:?}", orders[1]);
+        };
+        assert_eq!((*columns, *rows), (16, 24));
+        assert!(cells.iter().all(|&c| c == NO_TILE));
+        assert!(matches!(
+            orders[2],
+            Order::Tile {
+                column: 1,
+                row: 0,
+                tile: 1
+            }
+        ));
+        assert!(matches!(orders[3], Order::Place { dark: true, .. }));
+        assert!(matches!(
+            orders[4],
+            Order::Lantern {
+                x: 2,
+                y: 1,
+                spread: 8.0,
+                strength: 1.0,
+                follow: Some(1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            orders[5],
+            Order::Lantern {
+                strength: 3.0,
+                follow: None,
+                ..
+            }
+        ));
+        // The game's weight does not matter for a dark sprite, but is kept.
+        assert_eq!(game.weights(), [(1, 0.5)]);
+        let orders = game.tick(START + 500_000, &[], &[]).unwrap();
+        assert!(matches!(orders[..], [Order::Lantern { strength: 2.0, .. }]));
+        // After a second the torch goes out by itself.
+        let orders = game.tick(START + 1_000_000, &[], &[]).unwrap();
+        assert!(matches!(orders[..], [Order::Douse { lantern: 2 }]));
+    }
+
+    #[test]
+    fn maps_and_lanterns_that_do_not_fit_fail_the_game() {
+        for (script, says) in [
+            (
+                r#"pg.map{image = "ship", columns = 2, rows = 2, cells = {0, 1, 0}}"#,
+                "cells",
+            ),
+            (r#"pg.map{image = "kraken"}"#, "kraken"),
+            (r#"pg.map{image = "ship"}:set(0, 0, 7)"#, "frame"),
+            (r#"pg.lantern{x = 1}"#, "spread"),
+            (r#"pg.lantern{spread = 4, strength = 100}"#, "strength"),
+            (
+                r#"pg.lantern{spread = 4, follow = pg.sprite{image = "ship", weight = 0.5}}"#,
+                "follows",
+            ),
+        ] {
+            let (mut game, _, _) =
+                load(&format!("return {{ tick = function() {script} end }}")).unwrap();
+            let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
+            assert!(failed.contains(says), "{script}: {failed}");
+        }
     }
 
     #[test]
