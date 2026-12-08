@@ -34,6 +34,7 @@ def frame(width, height, paint):
 
 
 TILE = 8
+SCALES = [1, 2, 3, 4]
 
 
 def floor(x, y):
@@ -113,7 +114,16 @@ def picture(rows):
     return [[COLOURS[c] for c in row] for row in rows]
 
 
-write("tiles.png", [frame(TILE, TILE, floor), frame(TILE, TILE, wall), frame(TILE, TILE, exit_)])
-write("player.png", [picture(PLAYER)])
-write("torch.png", [picture(f) for f in FLAMES])
-write("digits.png", [glyph(FONT[c]) for c in "0123456789:"])
+def scaled(frame, k):
+    """`frame` k times as large, each pixel a block."""
+    return [[pixel for pixel in row for _ in range(k)] for row in frame for _ in range(k)]
+
+
+# The maze's pictures at each scale the game may choose, so that the maze
+# keeps about the same number of rooms on a large display as on a small one.
+for k in SCALES:
+    tiles = [frame(TILE, TILE, floor), frame(TILE, TILE, wall), frame(TILE, TILE, exit_)]
+    write(f"tiles_{k}.png", [scaled(f, k) for f in tiles])
+    write(f"player_{k}.png", [scaled(picture(PLAYER), k)])
+    write(f"torch_{k}.png", [scaled(picture(f), k) for f in FLAMES])
+    write(f"digits_{k}.png", [scaled(glyph(FONT[c]), k) for c in "0123456789:"])

@@ -1,5 +1,6 @@
-//! Measurement (plan 0003, part 9): what a frame costs a sailor drawing many
-//! moving sprites. Ignored in normal runs; run it in a release build:
+//! Measurements (plan 0003, part 9; plan 0006, part 6): what a frame costs a
+//! sailor drawing many moving sprites, and lighting a map with lanterns.
+//! Ignored in normal runs; run them in a release build:
 //!
 //! `cargo test --release -p sailor --test load -- --ignored --nocapture`
 
@@ -109,6 +110,131 @@ fn frame_cost_by_number_of_moving_sprites() {
         let c = frames(count, size);
         println!(
             "| {count} | {size}x{size} | {:.3} | {:.3} | {:.3} | {:.3} |",
+            c.mean, c.max, c.step, c.publish
+        );
+    }
+}
+
+/// What frames of light cost: the light rendered anew every frame for a
+/// moving lantern of `spread` and `strength` on a map of 8-pixel tiles over
+/// the display, with `torches` more lanterns standing about and `whole`
+/// sprites drawn whole. Also the lines the light sends a round.
+fn lit_frames(spread: f32, strength: f32, torches: u32, whole: u32) -> (Cost, usize) {
+    let mut rng = Xoshiro256PlusPlus::seed_from_u64(7);
+    let painter = Painter {
+        display: DISPLAY,
+        rng: Xoshiro256PlusPlus::seed_from_u64(1),
+    };
+    let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
+    let fleet = Fleet::new(Vec::new());
+    let mut orders = Orders::default();
+    let mut run = |order: Order, battery: &mut Battery| orders.carry_out(order, battery).unwrap();
+    let floor = Image::new(8, 8, vec![Some(Color::from_rgb(70, 55, 40)); 64]).unwrap();
+    let wall = Image::new(8, 8, vec![Some(Color::from_rgb(150, 150, 165)); 64]).unwrap();
+    run(Order::image(1, &[floor, wall]).unwrap(), &mut battery);
+    run(Order::image(2, &[ball(5)]).unwrap(), &mut battery);
+    run(Order::image(3, &[ball(12)]).unwrap(), &mut battery);
+    let (columns, rows) = (DISPLAY.0 / 8, DISPLAY.1 / 8);
+    let cells = (0..columns * rows).map(|i| (i % 2) as u16).collect();
+    run(
+        Order::Map {
+            image: 1,
+            columns,
+            rows,
+            cells,
+        },
+        &mut battery,
+    );
+    let place = |sprite, image, x, y, vx, dark| Order::Place {
+        sprite,
+        image,
+        frame: 0,
+        layer: 0,
+        x,
+        y,
+        vx,
+        vy: 0.0,
+        t: 0,
+        dark,
+    };
+    // The player walks right across the middle, its light following.
+    run(place(1, 2, 200, 540, 30.0, true), &mut battery);
+    let lantern = |lantern, x, y, strength, follow| Order::Lantern {
+        lantern,
+        x,
+        y,
+        vx: 0.0,
+        vy: 0.0,
+        t: 0,
+        spread,
+        strength,
+        follow,
+    };
+    run(lantern(1, 2, 2, strength, Some(1)), &mut battery);
+    for torch in 0..torches {
+        let (x, y) = (
+            rng.random_range(0..DISPLAY.0 as i32),
+            rng.random_range(0..DISPLAY.1 as i32),
+        );
+        run(lantern(2 + torch, x, y, strength, None), &mut battery);
+    }
+    for sprite in 0..whole {
+        let (x, y) = (
+            rng.random_range(0..DISPLAY.0 as i32),
+            rng.random_range(0..DISPLAY.1 as i32),
+        );
+        run(place(100 + sprite, 3, x, y, 0.0, false), &mut battery);
+    }
+    orders.step(0, &mut battery);
+    battery.publish(&fleet);
+    let (mut step, mut publish, mut worst) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let n = 120;
+    for frame in 1..=n {
+        let started = Instant::now();
+        orders.step(frame * FRAME, &mut battery);
+        let stepped = Instant::now();
+        battery.publish(&fleet);
+        step += stepped - started;
+        publish += stepped.elapsed();
+        worst = worst.max(started.elapsed());
+    }
+    let lines = battery
+        .lit()
+        .bytes()
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    let ms = |d: Duration| d.as_secs_f64() * 1e3 / n as f64;
+    let cost = Cost {
+        mean: ms(step + publish),
+        max: worst.as_secs_f64() * 1e3,
+        step: ms(step),
+        publish: ms(publish),
+    };
+    (cost, lines)
+}
+
+#[test]
+#[ignore = "a measurement; run in release with --ignored --nocapture"]
+fn frame_cost_of_the_light() {
+    println!(
+        "| Spread | Strength | Torches | Whole sprites | Mean ms/frame | Max | Step | Publish | Lines a round |"
+    );
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (spread, strength, torches, whole) in [
+        (20.0, 3.0, 0, 0),
+        (40.0, 3.0, 0, 0),
+        (80.0, 3.0, 0, 0),
+        (20.0, 8.0, 0, 0),
+        (20.0, 3.0, 5, 0),
+        (20.0, 3.0, 20, 0),
+        (20.0, 3.0, 5, 5),
+        (20.0, 3.0, 5, 100),
+        (40.0, 3.0, 20, 100),
+    ] {
+        let (c, lines) = lit_frames(spread, strength, torches, whole);
+        println!(
+            "| {spread} | {strength} | {torches} | {whole} | {:.3} | {:.3} | {:.3} | {:.3} | {lines} |",
             c.mean, c.max, c.step, c.publish
         );
     }

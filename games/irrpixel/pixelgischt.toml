@@ -5,22 +5,68 @@ name = "Irrpixel"
 entry = "main.luau"
 players = [1, 1]
 
-# Drawn by draw.py. The tiles of the maze: floor, wall, exit.
-[images.tiles]
-file = "tiles.png"
+# Drawn by draw.py, each at the scales 1 to 4: the tiles of the maze
+# (floor, wall, exit), 8 pixels at scale 1; the player; a torch's flame,
+# flickering. The game takes the scale that fits the display.
+[images.tiles_1]
+file = "tiles_1.png"
 frames = 3
 
-[images.player]
-file = "player.png"
+[images.player_1]
+file = "player_1.png"
 
-# A torch's flame, flickering.
-[images.torch]
-file = "torch.png"
+[images.torch_1]
+file = "torch_1.png"
 frames = 3
 
-# 0 to 9, then a colon, for the time.
-[images.digits]
-file = "digits.png"
+[images.tiles_2]
+file = "tiles_2.png"
+frames = 3
+
+[images.player_2]
+file = "player_2.png"
+
+[images.torch_2]
+file = "torch_2.png"
+frames = 3
+
+[images.tiles_3]
+file = "tiles_3.png"
+frames = 3
+
+[images.player_3]
+file = "player_3.png"
+
+[images.torch_3]
+file = "torch_3.png"
+frames = 3
+
+[images.tiles_4]
+file = "tiles_4.png"
+frames = 3
+
+[images.player_4]
+file = "player_4.png"
+
+[images.torch_4]
+file = "torch_4.png"
+frames = 3
+
+# 0 to 9, then a colon, for the time, at the scales 1 to 4.
+[images.digits_1]
+file = "digits_1.png"
+frames = 11
+
+[images.digits_2]
+file = "digits_2.png"
+frames = 11
+
+[images.digits_3]
+file = "digits_3.png"
+frames = 11
+
+[images.digits_4]
+file = "digits_4.png"
 frames = 11
 
 # Walking with eight arrows, held; a torch set down where the player stands.

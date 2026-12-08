@@ -426,13 +426,13 @@ pub struct Cover<'a> {
     at: &'a [Option<(i32, i32)>],
 }
 
-impl Cover<'_> {
-    /// Whether a sprite draws the display pixel `x`, `y`.
-    pub fn covered(&self, x: u32, y: u32) -> bool {
+impl<'a> Cover<'a> {
+    /// The sprites on the display, each with where it is.
+    pub fn sprites(&self) -> impl Iterator<Item = (&'a Image, i32, i32)> + use<'a> {
         self.images
             .iter()
             .zip(self.at)
-            .any(|(image, &at)| covers(image, at, x, y))
+            .filter_map(|(image, at)| at.map(|(x, y)| (image, x, y)))
     }
 }
 

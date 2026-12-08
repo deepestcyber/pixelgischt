@@ -377,7 +377,7 @@ sprites, starting from the Labyrinth.
   crew.
 - May well become a plan of its own once the sprite model runs.
 
-Became [plan 0006](0006-irrpixel-active.md), on
+Became [plan 0006](0006-irrpixel-completed.md), on
 [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a map of tiles
 and dark sprites, seen by lanterns, with sprites drawn whole above.
 

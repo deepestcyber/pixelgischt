@@ -15,17 +15,19 @@ use pixelgischt::controller::{Rig, Value};
 use pixelgischt::game::{Input, Player};
 use pixelgischt::protocol::{NO_TILE, Order};
 
-// Image ids: the manifest's images by name, sorted.
+// Image ids: the manifest's images by name, sorted: digits, players, tiles
+// and torches, each at the scales 1 to 4; the first of each here.
 const DIGITS: u32 = 1;
-const PLAYER: u32 = 2;
-const TORCH: u32 = 4;
+const PLAYER: u32 = 5;
+const TILES: u32 = 9;
+const TORCH: u32 = 13;
 
 const FLOOR: u16 = 0;
 const WALL: u16 = 1;
 const EXIT: u16 = 2;
 
-/// 15 × 12 tiles of 8 pixels: three rows above the maze for the clock, and
-/// a maze of 15 × 9.
+/// 15 × 12 tiles of 8 pixels, at the smallest scale: three rows above the
+/// maze for the clock, and a maze of 15 × 9.
 const SIZE: (u32, u32) = (120, 96);
 const TILE: i32 = 8;
 const HUD: u32 = 3;
@@ -67,17 +69,23 @@ struct Maze {
     held: HashSet<&'static str>,
     /// How the game ended, once it did.
     over: Option<pixelgischt::game::Outcome>,
+    /// The scale of the pictures, 1 to 4.
+    scale: i32,
 }
 
 impl Maze {
     fn new(name: &str, seed: u32) -> Maze {
+        Maze::sized(name, seed, SIZE)
+    }
+
+    fn sized(name: &str, seed: u32, size: (u32, u32)) -> Maze {
         let player = Player {
             number: 1,
             name: "Anna".into(),
         };
         let (mut game, name, orders) = Game::load(
             &irrpixel(name, seed),
-            SIZE,
+            size,
             START,
             &[player],
             Budget::default(),
@@ -88,21 +96,27 @@ impl Maze {
         for change in game.changes() {
             rig.apply(&change);
         }
-        let (columns, cells) = orders
+        let (columns, cells, scale) = orders
             .iter()
             .find_map(|o| match o {
-                Order::Map { columns, cells, .. } => Some((*columns, cells.clone())),
+                Order::Map {
+                    columns,
+                    cells,
+                    image,
+                    ..
+                } => Some((*columns, cells.clone(), (image - TILES + 1) as i32)),
                 _ => None,
             })
             .expect("a map");
         let (player, at) = orders
             .iter()
+            // The first dark sprite, at any scale.
             .find_map(|o| match *o {
                 Order::Place {
                     sprite,
-                    image: PLAYER,
                     x,
                     y,
+                    dark: true,
                     ..
                 } => Some((sprite, (x, y))),
                 _ => None,
@@ -119,6 +133,7 @@ impl Maze {
             at,
             held: HashSet::new(),
             over: None,
+            scale,
         }
     }
 
@@ -133,7 +148,8 @@ impl Maze {
     }
 
     fn tile_of(&self, (x, y): (i32, i32)) -> (i32, i32) {
-        (x.div_euclid(TILE), y.div_euclid(TILE))
+        let tile = TILE * self.scale;
+        (x.div_euclid(tile), y.div_euclid(tile))
     }
 
     /// The next tick; returns its orders.
@@ -197,8 +213,9 @@ impl Maze {
     /// Every pixel of the player on floor or exit.
     fn assert_on_floor(&self) {
         let (x, y) = self.at;
-        for py in [y, y + BODY - 1] {
-            for px in [x, x + BODY - 1] {
+        let body = BODY * self.scale;
+        for py in [y, y + body - 1] {
+            for px in [x, x + body - 1] {
                 let (c, r) = self.tile_of((px, py));
                 let tile = self.tile(c, r);
                 assert!(
@@ -352,9 +369,36 @@ fn the_maze_has_one_way_out_and_the_player_starts_in_it() {
 }
 
 #[test]
+fn the_pictures_grow_with_the_display_to_keep_the_maze_about_30_rooms_across() {
+    for (size, scale, columns) in [
+        (SIZE, 1, 15),
+        ((640, 360), 1, 80),
+        ((1280, 720), 3, 53),
+        ((1920, 1080), 4, 60),
+    ] {
+        let maze = Maze::sized("scale", 1, size);
+        assert_eq!(maze.columns, columns, "{size:?}");
+        let image = |o: &Order| match *o {
+            Order::Map { image, .. } | Order::Place { image, .. } => Some(image),
+            _ => None,
+        };
+        let images: Vec<u32> = maze.log.iter().filter_map(image).collect();
+        assert_eq!(images[0], TILES + scale - 1, "{size:?}");
+        assert!(images.contains(&(PLAYER + scale - 1)), "{size:?}");
+        assert!(images.contains(&(DIGITS + scale - 1)), "{size:?}");
+        // The light grows with it.
+        let spread = maze.log.iter().find_map(|o| match *o {
+            Order::Lantern { spread, .. } => Some(spread),
+            _ => None,
+        });
+        assert_eq!(spread, Some(20.0 * scale as f32), "{size:?}");
+    }
+}
+
+#[test]
 fn walls_hold_the_player() {
-    for seed in SEEDS {
-        let mut maze = Maze::new("walls", seed);
+    for (seed, size) in SEEDS.iter().map(|&s| (s, SIZE)).chain([(1, (1920, 1080))]) {
+        let mut maze = Maze::sized("walls", seed, size);
         // Every move is checked to stay on floor.
         for buttons in [
             &["right"][..],

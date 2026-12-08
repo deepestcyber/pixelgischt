@@ -1,6 +1,6 @@
 # Irrpixel
 
-Status: active
+Status: completed
 
 Irrpixel is the Labyrinth of the [pioneer games](../games/pioneers.md#labyrinth):
 a maze over the whole display, generated for every game, and one player
@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Wakes of whole sprites in the world's colours | done |
 | 4 | Game interface: `pg.map`, `pg.lantern`, `dark` sprites | done |
 | 5 | Irrpixel, the game | done |
-| 6 | On drydock with fog: what reads well | open |
+| 6 | On drydock with fog: what reads well | done |
 
 ## 1. Map
 
@@ -195,9 +195,78 @@ Built, in `games/irrpixel`:
 
 ## 6. On drydock with fog
 
-Status: open
+Status: done
 
 Goal: numbers and pictures for the tuning of parts 2 and 5.
 
 - Tile size, lantern spread and strength that read well in fog.
 - Throughput per sailor with one and with several lanterns.
+
+Measured:
+
+- What the light costs a sailor, in a release build
+  (`cargo test --release -p sailor --test load -- --ignored --nocapture`,
+  `frame_cost_of_the_light`): a map of 8-pixel tiles over 1920 × 1080, a
+  moving lantern with the light rendered anew every frame. At first, the
+  light at each pixel summed every lantern and each pixel was checked
+  against every earlier lantern's area and every whole sprite, which grew
+  with the square of the lanterns. Now each lantern's area takes only the
+  lanterns, earlier areas and sprites that meet it, and the tile set is
+  looked up once a rendering:
+
+  | Spread | Strength | Torches | Whole sprites | ms a rendering, before | after | Lines a round |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 20 | 3 | 0 | 0 | 0.27 | 0.24 | 7,498 |
+  | 40 | 3 | 0 | 0 | 1.09 | 0.96 | 30,024 |
+  | 80 | 3 | 0 | 0 | 4.11 | 3.76 | 120,502 |
+  | 20 | 8 | 0 | 0 | 0.50 | 0.51 | 20,190 |
+  | 20 | 3 | 5 | 0 | 2.09 | 1.64 | 44,857 |
+  | 20 | 3 | 20 | 0 | 13.8 | 5.4 | 153,013 |
+  | 20 | 3 | 5 | 100 | 3.72 | 1.39 | 44,802 |
+  | 40 | 3 | 20 | 100 | 64.4 | 22.3 | 597,314 |
+
+  The cost follows the lit area, about 9 ns a pixel of it. A lantern's
+  area reaches to a light of 1/1000, about four spreads out.
+- What one sailor sends on localhost: about 18 Mpx/s. Against the 7,500
+  lines of the player's light that is some 2,400 rounds a second, so a lit
+  pixel is sent thousands of times a second.
+- drydock's fog draws at most about 13 to 15 Mpx/s: on 1920 × 1080 that is
+  at most about 7 overwrites a pixel a second, whatever `--fog` says. For
+  denser fog the measurements ran on 640 × 360, where it reaches about 60.
+- How much of the maze shows around a player standing still (share of
+  pixels in rings around the player that show the maze's colours, 640 ×
+  360, one sailor, spread 20 and strength 3; a script in the session, not
+  kept):
+
+  | Fog | Renderings | 0–32 px | 32–48 | 48–64 | 64–96 |
+  | --- | --- | --- | --- | --- | --- |
+  | 3 | 1 a second | 0.98–1.00 | 0.49 | 0.09 | 0.00 |
+  | 50 | 1 a second | 0.97–1.00 | 0.40 | 0.05 | 0.00 |
+  | 3 | 10 a second | 0.99–1.00 | 0.73 | 0.22 | 0.01 |
+  | 10 | 10 a second | 0.98–1.00 | 0.59 | 0.12 | 0.01 |
+  | 30 | 10 a second | 0.98–1.00 | 0.52 | 0.10 | 0.00 |
+  | 50 | 10 a second | 0.97–1.00 | 0.45 | 0.08 | 0.00 |
+
+  With spread 30 the maze shows out to about 64 pixels in any fog. With
+  the light rendered anew once a second, the fog hardly mattered: a dim
+  pixel was in a rendering or not for a whole second, and where it was, it
+  came far more often than the fog took it. Rendered ten times a second,
+  the fog decides how far the dim light shows, as it should. Three sailors
+  show more of the dim light than one, each rounding at random on its own.
+- Chosen: the light rendered anew at least ten times a second (`REDRAW`
+  100 ms); spread 20 and strength 3 for the player, which shows two or
+  three corridors around, enough to see where to go and not the way out.
+
+- The size of the maze: with 8-pixel tiles, a 1920 × 1080 display held a
+  maze of 119 × 65 rooms, far too large to find the way out. `draw.py`
+  now draws tiles, player, torch and digits at the scales 1 to 4 (tiles of
+  8 to 32 pixels), and the game takes the scale at which the maze is
+  closest to 30 rooms across (`rules.rooms`), with speed, corner slip and
+  light growing with it: scale 1 on 640 × 360 (39 × 21 rooms), 3 on
+  1280 × 720 (26 × 14), 4 on 1920 × 1080 (29 × 16).
+- At scale 4 on 1920 × 1080 with the strongest fog drydock draws there
+  (about 4 a second over the whole display): the maze shows fully to about
+  128 pixels around the player, two thirds of it at 128 to 192, with one
+  sailor; with three, nine tenths. The player's light then sends some
+  120,000 lines a round, which a sailor on localhost sends about 150 times
+  a second, and costs about 4 ms a rendering.

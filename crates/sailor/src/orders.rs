@@ -22,10 +22,13 @@ use pixelgischt::{Color, Image, Trajectory};
 
 use crate::battery::Battery;
 use crate::captain::CaptainError;
-use crate::world::{Dark, Scene};
+use crate::world::{Placed, Scene};
 
-/// The light is rendered anew at least this often, in microseconds.
-pub const REDRAW: u64 = 1_000_000;
+/// The light is rendered anew at least this often, in microseconds. A dim
+/// pixel is in a rendering by chance, so it comes about as often as there
+/// are renderings; ten a second let the fog, not this interval, decide how
+/// far the dim light shows (plan 0006, part 6).
+pub const REDRAW: u64 = 100_000;
 
 /// How long a sprite that went by itself is remembered: orders the captain
 /// sent before it knew are ignored rather than counted as errors.
@@ -364,7 +367,7 @@ impl Orders {
             .filter_map(|(&id, s)| {
                 let (sx, sy) = s.trajectory.at(now);
                 let image = &self.images[&s.image][s.frame as usize];
-                let color = Dark {
+                let color = Placed {
                     image,
                     x: sx,
                     y: sy,
@@ -466,7 +469,7 @@ impl Orders {
             return false;
         }
         self.dirty = false;
-        let mut dark: Vec<(u64, Dark<'_>)> = self
+        let mut dark: Vec<(u64, Placed<'_>)> = self
             .sprites
             .iter()
             .filter(|(_, s)| s.dark)
@@ -474,22 +477,32 @@ impl Orders {
                 let (x, y) = s.trajectory.at(now);
                 let image = &self.images[&s.image][s.frame as usize];
                 let rank = u64::from(s.layer) << 32 | u64::from(id);
-                (rank, Dark { image, x, y })
+                (rank, Placed { image, x, y })
             })
             .collect();
         // The topmost first (ADR 12).
         dark.sort_unstable_by_key(|&(rank, _)| std::cmp::Reverse(rank));
-        let dark: Vec<Dark<'_>> = dark.into_iter().map(|(_, l)| l).collect();
+        let dark: Vec<Placed<'_>> = dark.into_iter().map(|(_, l)| l).collect();
         let light = &mut self.light;
+        // The tile set looked up once, not for every pixel.
+        let laid = self
+            .map
+            .as_ref()
+            .and_then(|map| Some((map, self.images.get(&map.image)?)));
         let (lanterns, tiles) = (&seen.lanterns, |x: u32, y: u32| {
-            tile_at(self.map.as_ref(), &self.images, i64::from(x), i64::from(y))
+            let (map, tiles) = laid?;
+            tile_in(map, tiles, i64::from(x), i64::from(y))
         });
         battery.light(|broadside, rng, display, cover| {
+            let whole: Vec<Placed<'_>> = cover
+                .sprites()
+                .map(|(image, x, y)| Placed { image, x, y })
+                .collect();
             Scene {
                 lanterns,
                 dark: &dark,
+                whole: &whole,
                 tiles,
-                covered: |x, y| cover.covered(x, y),
                 display,
             }
             .render(broadside, light, rng);
@@ -589,7 +602,12 @@ impl Orders {
 /// transparent or there is no map.
 fn tile_at(map: Option<&Map>, images: &HashMap<u32, Vec<Image>>, x: i64, y: i64) -> Option<Color> {
     let map = map?;
-    let tiles = images.get(&map.image)?;
+    tile_in(map, images.get(&map.image)?, x, y)
+}
+
+/// The colour of `map` at display pixel `x`, `y`, with its tile set
+/// `tiles`.
+fn tile_in(map: &Map, tiles: &[Image], x: i64, y: i64) -> Option<Color> {
     let (width, height) = (i64::from(tiles[0].width()), i64::from(tiles[0].height()));
     if x < 0 || y < 0 {
         return None;

@@ -64,7 +64,7 @@ exactly its outline and clears behind itself). The Labyrinth waits until this is
 Decided in [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md): a game may have a world of a
 map of tiles and dark sprites, seen by lanterns, with sprites drawn whole above it. The Labyrinth
 is built as Irrpixel, for one player ([games/irrpixel](../../games/irrpixel/),
-[plan 0006](../development/0006-irrpixel-active.md)).
+[plan 0006](../development/0006-irrpixel-completed.md)).
 
 ## Pixel Pirates
 

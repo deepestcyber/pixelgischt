@@ -17,9 +17,13 @@ local COLON = 10
 -- Layers, bottom up.
 local TORCHES, PLAYER, CLOCK = 1, 2, 3
 
-local TILE = pg.images.tiles.width
-local SIZE = pg.images.player.width
-local DIGIT = pg.images.digits
+-- The scale of the maze's pictures: the one at which the maze is closest
+-- to `rules.rooms` rooms across. Sizes, speeds and light grow with it.
+local SCALE = math.clamp(math.round(pg.width / (pg.images.tiles_1.width * (2 * rules.rooms + 1))), 1, 4)
+local TILES, BODY, FLAME, DIGITS = "tiles_" .. SCALE, "player_" .. SCALE, "torch_" .. SCALE, "digits_" .. SCALE
+local TILE = pg.images[TILES].width
+local SIZE = pg.images[BODY].width
+local DIGIT = pg.images[DIGITS]
 -- Rows of tiles above the maze, for the clock.
 local HUD = (DIGIT.height + 2 + TILE - 1) // TILE
 
@@ -110,7 +114,7 @@ local function walk(axis, sign, amount, across)
 		player[key] = if axis == "x" then x else y
 		if not across then
 			-- Blocked: the nearest opening to the side, if close enough.
-			for o = 1, rules.assist do
+			for o = 1, rules.assist * SCALE do
 				for _, side in { -1, 1 } do
 					local sx, sy = if axis == "x" then 0 else side, if axis == "y" then 0 else side
 					local clear = true
@@ -141,7 +145,7 @@ local function move(dt)
 	if h == 0 and v == 0 then
 		return
 	end
-	local amount = rules.speed * dt
+	local amount = rules.speed * SCALE * dt
 	if h ~= 0 and v ~= 0 then
 		amount /= math.sqrt(2)
 	end
@@ -164,9 +168,9 @@ local function set_torch(now)
 	left -= 1
 	pg.set({ torches = left })
 	local cx, cy = player.x + SIZE // 2, player.y + SIZE // 2
-	local image = pg.images.torch
+	local image = pg.images[FLAME]
 	local flame = pg.sprite({
-		image = "torch",
+		image = FLAME,
 		layer = TORCHES,
 		dark = true,
 		x = cx - image.width // 2,
@@ -177,7 +181,7 @@ local function set_torch(now)
 	local lantern = pg.lantern({
 		x = cx,
 		y = cy,
-		spread = rules.torch.spread,
+		spread = rules.torch.spread * SCALE,
 		strength = rules.torch.strength,
 	})
 	lantern:expire(rules.torch.life)
@@ -225,7 +229,7 @@ local function start()
 			table.insert(tiles, tile)
 		end
 	end
-	map = pg.map({ image = "tiles", columns = columns, rows = rows, cells = tiles })
+	map = pg.map({ image = TILES, columns = columns, rows = rows, cells = tiles })
 
 	-- The player starts in a room at least half as far from the exit as the
 	-- farthest.
@@ -245,12 +249,12 @@ local function start()
 	local inset = (TILE - SIZE) // 2
 	player.x, player.y = room[1] * TILE + inset, (room[2] + HUD) * TILE + inset
 	player.fx, player.fy = player.x, player.y
-	player.sprite = pg.sprite({ image = "player", layer = PLAYER, dark = true, x = player.x, y = player.y })
+	player.sprite = pg.sprite({ image = BODY, layer = PLAYER, dark = true, x = player.x, y = player.y })
 	pg.lantern({
 		follow = player.sprite,
 		x = SIZE / 2,
 		y = SIZE / 2,
-		spread = rules.glow.spread,
+		spread = rules.glow.spread * SCALE,
 		strength = rules.glow.strength,
 	})
 
@@ -258,7 +262,7 @@ local function start()
 	for i = 1, 5 do
 		local frame = if i == 3 then COLON else 0
 		local x = TILE + (i - 1) * DIGIT.width
-		clock.sprites[i] = pg.sprite({ image = "digits", frame = frame, layer = CLOCK, x = x, y = top })
+		clock.sprites[i] = pg.sprite({ image = DIGITS, frame = frame, layer = CLOCK, x = x, y = top })
 	end
 	clock.shown = "00:00"
 	pg.set({ time = clocked(0), torches = left })
