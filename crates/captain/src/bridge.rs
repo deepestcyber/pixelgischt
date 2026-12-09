@@ -9,13 +9,20 @@
 //! its sprites are cleared, and after a pause the figurehead starts anew
 //! in a new helm. A move to another display ends the game the same way; it
 //! starts anew there, with that display's size (ADR 20).
+//!
+//! The displays may change while the captain runs, when an admin changes
+//! them in harbour (ADR 32). A game plays to its end on its display; then,
+//! or while only the figurehead runs, the crew moves when its display is
+//! gone, to the first display, or when its address changed.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,28 +52,122 @@ pub enum Call {
     Shift(String),
 }
 
-/// The displays the crew can draw on.
+/// Asks a display at `HOST:PORT` for its size: the address that answered,
+/// and the size. [`pixelgischt::display::survey`], but in tests.
+pub type Survey = fn(&str) -> Result<(SocketAddr, (u32, u32)), String>;
+
+/// The displays the crew can draw on, by name, each at `HOST:PORT`, the
+/// first where the crew starts. The list may change while the captain
+/// runs.
 pub struct Displays {
-    /// Addresses (HOST:PORT) by name.
-    pub addresses: BTreeMap<String, String>,
-    /// Asks a display for its size: [`pixelgischt::display::survey`], but
-    /// in tests.
-    pub survey: fn(&str) -> Result<(u32, u32), String>,
+    inner: Mutex<Charted>,
+    survey: Survey,
+}
+
+#[derive(Default)]
+struct Charted {
+    /// Name and address, in order.
+    list: Vec<(String, String)>,
+    /// Counts the changes to the list.
+    changes: u64,
+    /// The changes the crew's display was checked against.
+    checked: u64,
+    /// The address each display was last surveyed at.
+    surveyed: BTreeMap<String, String>,
 }
 
 impl Displays {
-    /// The display called `name`, asked for its size.
-    fn station(&self, name: &str) -> Result<Station, String> {
-        let display = self
-            .addresses
-            .get(name)
+    pub fn new(list: Vec<(String, String)>, survey: Survey) -> Displays {
+        Displays {
+            inner: Mutex::new(Charted {
+                list,
+                ..Charted::default()
+            }),
+            survey,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Charted> {
+        // A plain list: still usable after a panic elsewhere.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The list is `list` now.
+    pub fn set(&self, list: Vec<(String, String)>) {
+        let mut inner = self.lock();
+        if inner.list != list {
+            inner.list = list;
+            inner.changes += 1;
+        }
+    }
+
+    /// The first display's name, if there is one.
+    pub fn first(&self) -> Option<String> {
+        self.lock().list.first().map(|(name, _)| name.clone())
+    }
+
+    /// The display called `name`, asked for its size at its address,
+    /// resolved now. The sailors get the address that answered.
+    pub fn station(&self, name: &str) -> Result<Station, String> {
+        let address = self
+            .lock()
+            .list
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, a)| a.clone())
             .ok_or_else(|| format!("there is no display {name:?}"))?;
-        let size = (self.survey)(display).map_err(|e| format!("display {name:?}: {e}"))?;
+        let (answered, size) =
+            (self.survey)(&address).map_err(|e| format!("display {name:?} at {address}: {e}"))?;
+        self.lock().surveyed.insert(name.to_string(), address);
         Ok(Station {
             name: name.to_string(),
-            display: display.clone(),
+            display: answered.to_string(),
             size,
         })
+    }
+
+    /// The first display that answers, in the order of the list.
+    pub fn answering(&self) -> Result<Station, String> {
+        let names: Vec<String> = self.lock().list.iter().map(|(n, _)| n.clone()).collect();
+        if names.is_empty() {
+            return Err("there is no display".into());
+        }
+        let mut failed = Vec::new();
+        for name in &names {
+            match self.station(name) {
+                Ok(station) => return Ok(station),
+                Err(e) => failed.push(e),
+            }
+        }
+        Err(format!("no display answers: {}", failed.join("; ")))
+    }
+
+    /// Where the crew at display `here` is to go after the list changed:
+    /// to `here` anew when its address changed, or, when `here` is gone, to
+    /// the first display that answers; nothing when the list did not change
+    /// since the last time, or not for `here`.
+    pub fn recheck(&self, here: &str) -> Option<Result<Station, String>> {
+        let moved = {
+            let mut inner = self.lock();
+            if inner.checked == inner.changes {
+                return None;
+            }
+            inner.checked = inner.changes;
+            match inner.list.iter().find(|(n, _)| n == here) {
+                Some((_, address)) => inner.surveyed.get(here) != Some(address),
+                None => false,
+            }
+        };
+        if moved {
+            return Some(self.station(here));
+        }
+        if self.lock().list.iter().any(|(n, _)| n == here) {
+            return None;
+        }
+        Some(
+            self.answering()
+                .map_err(|e| format!("display {here:?} is gone, and {e}")),
+        )
     }
 }
 
@@ -267,7 +368,21 @@ fn hear(
     }
     quarters.tick(Instant::now());
     let here = bridge.crew.station().name;
-    if shift.is_none() && quarters.display() != here {
+    // A game plays to its end where it is; else the crew follows a change
+    // of its display.
+    if shift.is_none() && !matches!(quarters.wanted(), Wanted::Game { .. }) {
+        match bridge.displays.recheck(&here) {
+            Some(Ok(station)) => {
+                quarters.moved(&station.name);
+                if station != bridge.crew.station() {
+                    shift = Some(station);
+                }
+            }
+            Some(Err(e)) => eprintln!("captain: not moving: {e}"),
+            None => {}
+        }
+    }
+    if shift.is_none() && quarters.display() != bridge.crew.station().name {
         match bridge.displays.station(quarters.display()) {
             Ok(station) => shift = Some(station),
             Err(e) => {
@@ -460,11 +575,34 @@ mod tests {
         stop: &AtomicBool,
         quarters: &mut Quarters,
     ) {
-        let displays = displays();
+        bridge_on(
+            &displays(),
+            launch,
+            crew,
+            calls,
+            notice,
+            pace,
+            stop,
+            quarters,
+        );
+    }
+
+    /// The same, on `displays`.
+    #[allow(clippy::too_many_arguments)] // What a bridge is made of, plainly.
+    fn bridge_on(
+        displays: &Displays,
+        launch: &Launch,
+        crew: &Crew,
+        calls: &Receiver<Call>,
+        notice: &Notice,
+        pace: Pace,
+        stop: &AtomicBool,
+        quarters: &mut Quarters,
+    ) {
         let bridge = Bridge {
             launch,
             crew,
-            displays: &displays,
+            displays,
             calls,
             notice,
             pace,
@@ -528,28 +666,36 @@ mod tests {
         thread::JoinHandle<()>,
     );
 
-    /// Sizes as if asked: the hall is 100x50, the foyer 30x20, the cellar
-    /// does not answer.
-    fn survey(display: &str) -> Result<(u32, u32), String> {
+    /// Addresses and sizes as if resolved and asked: the hall is 100x50 at
+    /// 10.0.0.1, also as `hall.lan`, the foyer 30x20 at 10.0.0.2, the attic
+    /// 40x20 at fd00::3; the cellar does not answer.
+    fn survey(display: &str) -> Result<(SocketAddr, (u32, u32)), String> {
+        let at = |a: &str| a.parse().unwrap();
         match display {
-            "hall:1" => Ok((100, 50)),
-            "foyer:1" => Ok((30, 20)),
+            "hall:1" => Ok((at("10.0.0.1:1"), (100, 50))),
+            "hall.lan:2" => Ok((at("10.0.0.1:2"), (100, 50))),
+            "foyer:1" => Ok((at("10.0.0.2:1"), (30, 20))),
+            "attic:1" => Ok((at("[fd00::3]:1"), (40, 20))),
             _ => Err("no answer".into()),
         }
     }
 
+    fn list(displays: &[(&str, &str)]) -> Vec<(String, String)> {
+        displays
+            .iter()
+            .map(|(name, address)| (name.to_string(), address.to_string()))
+            .collect()
+    }
+
     fn displays() -> Displays {
-        Displays {
-            addresses: BTreeMap::from(
-                [
-                    ("hall", "hall:1"),
-                    ("foyer", "foyer:1"),
-                    ("cellar", "cellar:1"),
-                ]
-                .map(|(name, address)| (name.to_string(), address.to_string())),
-            ),
+        Displays::new(
+            list(&[
+                ("hall", "hall:1"),
+                ("foyer", "foyer:1"),
+                ("cellar", "cellar:1"),
+            ]),
             survey,
-        }
+        )
     }
 
     fn hall() -> Station {
@@ -560,14 +706,21 @@ mod tests {
     /// returns the crew, the sailor's batches, the call sender, the stop
     /// flag and the thread.
     fn run(dir: PathBuf) -> Running {
-        let crew = Arc::new(Crew::new(Instant::now(), hall()));
+        run_on(dir, Arc::new(displays()))
+    }
+
+    /// The same, on `displays`, whose first is surveyed for the start.
+    fn run_on(dir: PathBuf, displays: Arc<Displays>) -> Running {
+        let first = displays.first().unwrap();
+        let crew = Arc::new(Crew::new(Instant::now(), displays.station(&first).unwrap()));
         let batches = crew.join(1, "deck").batches;
         let (send, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let handle = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                bridge(
+                bridge_on(
+                    &displays,
                     &helms,
                     &crew,
                     &calls,
@@ -788,7 +941,7 @@ mod tests {
         assert_eq!(
             next(&batches)[..],
             [Order::Moved {
-                display: "foyer:1".into(),
+                display: "10.0.0.2:1".into(),
                 width: 30,
                 height: 20
             }]
@@ -1078,5 +1231,79 @@ mod tests {
             assert_eq!(status.display, "foyer");
             assert!(matches!(&status.phase, Phase::Lobby { display, .. } if display == "foyer"));
         });
+    }
+
+    #[test]
+    fn the_display_list_changes_and_the_crew_follows_its_display() {
+        let displays = Displays::new(list(&[("hall", "hall:1"), ("foyer", "foyer:1")]), survey);
+        assert_eq!(displays.first().as_deref(), Some("hall"));
+        let hall = displays.station("hall").unwrap();
+        assert_eq!(hall.display, "10.0.0.1:1");
+        // Nothing changed: nothing to do.
+        assert_eq!(displays.recheck("hall"), None);
+        // Another display changed: still nothing for the hall, once.
+        displays.set(list(&[("hall", "hall:1"), ("attic", "attic:1")]));
+        assert_eq!(displays.recheck("hall"), None);
+        // The same list again is no change.
+        displays.set(list(&[("hall", "hall:1"), ("attic", "attic:1")]));
+        assert_eq!(displays.recheck("hall"), None);
+        // The hall's address changed: surveyed anew there.
+        displays.set(list(&[("hall", "hall.lan:2"), ("attic", "attic:1")]));
+        let moved = displays.recheck("hall").unwrap().unwrap();
+        assert_eq!(
+            (moved.name.as_str(), moved.display.as_str()),
+            ("hall", "10.0.0.1:2")
+        );
+        assert_eq!(displays.recheck("hall"), None);
+        // The hall is gone: to the first display.
+        displays.set(list(&[("attic", "attic:1"), ("foyer", "foyer:1")]));
+        let moved = displays.recheck("hall").unwrap().unwrap();
+        assert_eq!(
+            (moved.name.as_str(), moved.display.as_str()),
+            ("attic", "[fd00::3]:1")
+        );
+        // Gone, and the first does not answer: the next that does.
+        displays.set(list(&[("cellar", "cellar:1"), ("foyer", "foyer:1")]));
+        let moved = displays.recheck("attic").unwrap().unwrap();
+        assert_eq!(moved.name, "foyer");
+        // None left, or none that answers: the crew stays.
+        displays.set(vec![]);
+        assert!(displays.recheck("foyer").unwrap().is_err());
+        assert_eq!(displays.first(), None);
+        displays.set(list(&[("cellar", "cellar:1")]));
+        let refused = displays.recheck("foyer").unwrap().unwrap_err();
+        assert!(refused.contains("no display answers"), "{refused}");
+        assert!(displays.answering().is_err());
+        displays.set(list(&[("cellar", "cellar:1"), ("hall", "hall:1")]));
+        assert_eq!(displays.answering().unwrap().name, "hall");
+        assert!(displays.station("nowhere").is_err());
+    }
+
+    #[test]
+    fn the_crew_leaves_a_removed_display_only_when_the_game_is_over() {
+        let displays = Arc::new(displays());
+        let (crew, batches, send, stop, handle) = run_on(tracer(), Arc::clone(&displays));
+        assert_eq!(crew.station().name, "hall");
+        // While only the figurehead runs, the crew moves at once.
+        displays.set(list(&[("foyer", "foyer:1"), ("hall", "hall.lan:2")]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let moved = loop {
+            let batch = next(&batches);
+            if let Some(Order::Moved { display, .. }) = batch.first() {
+                break display.clone();
+            }
+            assert!(Instant::now() < deadline, "the crew never moved");
+        };
+        assert_eq!(moved, "10.0.0.1:2");
+        assert_eq!(crew.station().display, "10.0.0.1:2");
+        displays.set(list(&[("foyer", "foyer:1")]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crew.station().name != "foyer" {
+            assert!(Instant::now() < deadline, "the crew never left the hall");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(send);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 }

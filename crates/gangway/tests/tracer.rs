@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{LOCAL, Phone, TestKey};
 use gangway::board::Board;
@@ -19,6 +19,7 @@ use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::controller::{
     Change, Control, Controller, Kind, Layout, MOTION, Orientation, Setting, Value,
 };
+use pixelgischt::display::Listing;
 use pixelgischt::game::Input;
 use tiny_http::Server;
 use ureq::Agent;
@@ -42,9 +43,9 @@ fn a_press_reaches_the_captain() {
     );
     thread::spawn(move || harbour::serve(server, &harbour));
 
-    // What the captain posts for gangway: two displays, its tick rate.
+    // What the captain posts for gangway: its tick rate.
     let board = Arc::new(Board::new());
-    board.welcome(vec!["hall".to_string(), "foyer".to_string()], 30);
+    board.welcome(30);
     let (to_game, game) = mpsc::channel();
     let deck: Deck = Arc::new(move |hail| to_game.send(hail).is_ok());
     // The game running has one button and a text, which it sets.
@@ -87,43 +88,27 @@ fn a_press_reaches_the_captain() {
     board.post(controller.clone(), vec![]);
     board.rig(rig(std::slice::from_ref(&note)));
 
-    // gangway, in the captain.
+    // gangway, in the captain, which hands it the list of displays.
     let stop = Arc::new(AtomicBool::new(false));
+    let (to_captain, listings) = mpsc::channel();
     {
         let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
             let dock = Dock::new(&base, key).unwrap();
-            dock::run(&dock, LOCAL, &board, &deck, &stop);
+            let listed = move |listing| {
+                let _ = to_captain.send(listing);
+            };
+            dock::run(&dock, LOCAL, &board, &deck, &listed, &stop);
         });
     }
-
-    // harbour learns the displays from gangway, which learnt them from the
-    // captain.
+    let listing: Listing = listings.recv_timeout(Duration::from_secs(10)).unwrap();
+    let names: Vec<_> = listing.displays.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["hall", "foyer"]);
     let agent: Agent = Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))
         .http_status_as_error(false)
         .build()
         .into();
-    let index = || {
-        let mut response = agent.get(&format!("{base}/")).call().unwrap();
-        response.body_mut().read_to_string().unwrap()
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !index().contains("/d/foyer") {
-        assert!(
-            Instant::now() < deadline,
-            "harbour never learnt the displays"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(
-        agent
-            .get(&format!("{base}/d/cellar"))
-            .call()
-            .unwrap()
-            .status(),
-        404
-    );
 
     // The phone posts its offer for the foyer to harbour and gets gangway's
     // answer.

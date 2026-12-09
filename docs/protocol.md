@@ -273,9 +273,9 @@ harbour keeps the installations in its database
 ([ADR 28](adr/0028-harbour-as-the-administration.md)) and passes the offer
 and answer that set the channels up: the page, opened at `/d/DISPLAY` from
 the display's QR code, posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets
-the answer back; the gangway of the installation that named the display
-fetches offers from `/api/dock?display=A&display=B...`, naming the
-captain's displays, and posts answers to `/api/answer/ID`, both with
+the answer back; the gangway of the installation the display belongs to
+fetches offers from `/api/dock` and posts answers to `/api/answer/ID`, both
+with
 `Authorization: Bearer SESSION`, the session its captain got by logging in
 with its key ([ADR 31](adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)).
 The captain signs, with Ed25519, the bytes `pixelgischt captain login 1`
@@ -286,19 +286,37 @@ harbour, lower-case, without a default port (`harbour.example.org`,
 a signature made for one harbour counts for no other. A key is written
 `ed25519:` and its 32 bytes in hex. A captain whose session harbour no
 longer takes logs in again. An installation keeps at most 8 sessions; a
-new one ends its oldest. Display names are
-unique across installations; harbour keeps them in its database. Until a
-gangway has named any display, harbour takes any proper name (lower-case
-letters, digits and `-`, at most 32) for its only installation; then only
-those named.
+new one ends its oldest.
+
+Admins enter the displays in harbour's office, per installation
+([ADR 32](adr/0032-the-installations-settings-kept-in-harbour.md)): a name
+(lower-case letters, digits and `-`, at most 32), unique across
+installations, as in the QR code; an address `HOST:PORT` in the captain's
+network, the host an IPv4 address, an IPv6 address in brackets but not a
+link-local one, or a name, which harbour does not resolve; a title of at
+most 64 characters, such as `Foyer im 1. OG`; and a description of at most
+1000, plain text with line breaks, which may be empty. Title and
+description are public. The captain gets the list of its installation's
+displays, `{"version":...,"displays":[{"name":...,"address":...,"title":...,"description":...}]}`,
+oldest first: the first that answers is where the crew starts. Each answer
+to `/api/dock` carries the list's version in the header
+`Displays-Version`; gangway sends the version it has as
+`/api/dock?displays=VERSION`, and fetches the list when they differ. A
+change ends the waiting requests at once. The captain resolves a display's
+host each time it connects to it and hands the sailors the address that
+answered. A game plays to its end on its display; then, or while only the
+figurehead runs, the crew moves when its display's address changed, or,
+when its display is gone, to the first that answers.
 
 | Request | Answers |
 | --- | --- |
-| `GET /d/DISPLAY` | the page; 404 for a display not named |
+| `GET /d/DISPLAY` | the page; 404 for a display no admin entered |
+| `GET /api/display/DISPLAY` | `{"name":...,"title":...,"description":...}`, for the page; 404 for a display no admin entered |
 | `POST /api/challenge` | 200 with `{"challenge":HEX}`, 64 bytes that count for 60 s and for one login; harbour keeps nothing until they are used |
 | `POST /api/login` | the captain posts `{"key":"ed25519:HEX","challenge":HEX,"signature":HEX}`: 200 with `{"session":TOKEN}`, which counts for 24 h, until the installation's key changes or harbour starts again; 403 for a key no installation has, a wrong signature, or a challenge that is not harbour's, ran out or was used; 400 when it does not parse |
-| `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display not named |
-| `GET /api/dock?display=NAME...` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, or when a newer request of the same installation's gangway took over; 400 without displays, with a bad name or more than 64; 409 when another installation has one of the displays; 403 without a session |
+| `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display no admin entered |
+| `GET /api/dock?displays=VERSION` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, when a newer request of the same installation's gangway took over, when the displays changed while it waited, or at once when `VERSION`, if given, is not the list's; either with the header `Displays-Version`; 403 without a session |
+| `GET /api/displays` | the installation's list of displays with its version, as above; 403 without a session |
 | `POST /api/answer/ID` | 200; 404 when the phone no longer waits, or its offer went to another installation; 403 without a session |
 | `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s: 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without a session |
 | `GET /api/stats` | the `Stats` posted last, with `age` in seconds; `null` before any came |

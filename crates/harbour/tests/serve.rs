@@ -9,20 +9,22 @@ use std::time::Duration;
 
 use common::Captain;
 use harbour::db::Database;
+use harbour::displays::{self, Fields};
 use harbour::installations;
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
 use serde_json::{Value, json};
 use tiny_http::Server;
 use ureq::Agent;
 
-/// Gangway's request for offers, naming the displays hall and foyer.
-const DOCK: &str = "/api/dock?display=hall&display=foyer";
+/// Gangway's request for offers.
+const DOCK: &str = "/api/dock";
 
 fn start(timing: Timing) -> (String, String) {
     start_with(timing, Limits::default(), false)
 }
 
-/// harbour with one installation, and its captain's session.
+/// harbour with one installation and its displays hall and foyer, and its
+/// captain's session.
 fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, String) {
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
@@ -88,23 +90,30 @@ fn quick() -> Timing {
 }
 
 #[test]
-fn serves_the_page_for_the_displays_gangway_names() {
-    let (base, session) = start(quick());
-    // Before gangway has docked, any proper name.
+fn serves_the_page_and_the_titles_of_the_displays_entered() {
+    let (base, _) = start(quick());
     let (status, page) = get(&format!("{base}/d/hall"), None);
     assert_eq!(status, 200);
     assert!(page.contains("RTCPeerConnection"));
-    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
-    assert_eq!(get(&format!("{base}/d/Cellar"), None).0, 404);
-    assert!(!get(&format!("{base}/"), None).1.contains("/d/"));
-    // Then only those gangway named.
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
-    assert_eq!(get(&format!("{base}/d/hall"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/foyer"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/cellar"), None).0, 404);
+    assert_eq!(get(&format!("{base}/d/Hall"), None).0, 404);
     let (status, index) = get(&format!("{base}/"), None);
     assert_eq!(status, 200);
-    assert!(index.contains("/d/hall") && index.contains("/d/foyer"));
+    let hall = index
+        .find("<a href=\"/d/hall\">Hall</a>")
+        .expect("hall listed");
+    let foyer = index
+        .find("<a href=\"/d/foyer\">Foyer</a>")
+        .expect("foyer listed");
+    assert!(hall < foyer, "oldest first: {index}");
+    let (status, info) = get(&format!("{base}/api/display/foyer"), None);
+    assert_eq!(status, 200);
+    assert_eq!(
+        json(&info),
+        json!({ "name": "foyer", "title": "Foyer", "description": "" })
+    );
+    assert_eq!(get(&format!("{base}/api/display/cellar"), None).0, 404);
     assert_eq!(get(&format!("{base}/nothing"), None).0, 404);
 }
 
@@ -160,8 +169,6 @@ fn gangway_needs_its_captains_session() {
         post(&format!("{base}/api/answer/1"), None, r#"{"sdp":"x"}"#).0,
         403
     );
-    // Without a session, the displays named do not count.
-    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
     assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
 }
 
@@ -243,17 +250,97 @@ fn a_new_key_ends_the_old_ones_sessions() {
     std::fs::remove_file(&path).unwrap();
 }
 
+/// gangway's request for offers: its status and the version of the
+/// displays it says.
+fn dock_version(base: &str, session: &str) -> (u16, String) {
+    let response = agent()
+        .get(format!("{base}{DOCK}"))
+        .header("Authorization", &format!("Bearer {session}"))
+        .call()
+        .expect("harbour answers");
+    let version = response
+        .headers()
+        .get(harbour::DISPLAYS_VERSION)
+        .map(|v| v.to_str().expect("ASCII").to_string())
+        .unwrap_or_default();
+    (response.status().as_u16(), version)
+}
+
 #[test]
-fn gangway_names_proper_displays() {
-    let (base, session) = start(quick());
-    for query in ["", "?display=Hall", "?display=hall&x=1", "?display="] {
-        assert_eq!(
-            get(&format!("{base}/api/dock{query}"), Some(&session)).0,
-            400,
-            "{query:?}"
-        );
+fn the_captain_fetches_its_displays_when_their_version_changes() {
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let captain = Captain::new();
+    let harbour = Harbour::single(
+        Settings {
+            forwarded: false,
+            timing: Timing {
+                answer: Duration::from_secs(5),
+                dock: Duration::from_secs(5),
+            },
+            limits: Limits::default(),
+        },
+        &captain.public(),
+    );
+    {
+        let harbour = Arc::clone(&harbour);
+        thread::spawn(move || harbour::serve(server, &harbour));
     }
-    assert_eq!(get(&format!("{base}/api/dock/hall"), Some(&session)).0, 404);
+    let session = captain.log_in(&base);
+    assert_eq!(get(&format!("{base}/api/displays"), None).0, 403);
+    let (status, body) = get(&format!("{base}/api/displays"), Some(&session));
+    assert_eq!(status, 200);
+    let listing = json(&body);
+    assert_eq!(
+        listing["displays"],
+        json!([
+            { "name": "hall", "address": "10.0.0.5:1337", "title": "Hall", "description": "" },
+            { "name": "foyer", "address": "10.0.0.6:1337", "title": "Foyer", "description": "" },
+        ])
+    );
+    // A change ends the dock's wait at once, with the new version.
+    let waiting = {
+        let (base, session) = (base.clone(), session.clone());
+        thread::spawn(move || {
+            let started = std::time::Instant::now();
+            (dock_version(&base, &session), started.elapsed())
+        })
+    };
+    thread::sleep(Duration::from_millis(200));
+    let fields = Fields {
+        name: "cellar".into(),
+        address: "[fd00::7]:1337".into(),
+        title: "Keller".into(),
+        description: "Unten links.\nDie Treppe runter.".into(),
+    };
+    harbour.add_display("main", &fields).unwrap();
+    let ((status, version), waited) = waiting.join().unwrap();
+    assert_eq!(status, 204);
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    let old = listing["version"].as_str().unwrap().to_string();
+    assert_ne!(version, old);
+    // A dock that knows an older list does not wait at all.
+    let started = std::time::Instant::now();
+    let stale = agent()
+        .get(format!("{base}{DOCK}?displays={old}"))
+        .header("Authorization", &format!("Bearer {session}"))
+        .call()
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 204);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        stale.headers()[harbour::DISPLAYS_VERSION].to_str().unwrap(),
+        version
+    );
+    let listing = json(&get(&format!("{base}/api/displays"), Some(&session)).1);
+    assert_eq!(listing["version"], version.as_str());
+    assert_eq!(listing["displays"][2]["name"], "cellar");
+    assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
+    // Only this installation's: another's do not count.
+    assert!(matches!(
+        harbour.add_display("cellar", &fields),
+        Err(displays::DisplayError::NoInstallation(_))
+    ));
 }
 
 #[test]
@@ -549,9 +636,16 @@ fn start_two() -> (String, String, String) {
     let addr = server.server_addr().to_ip().expect("an IP address");
     let db = Database::in_memory().expect("SQLite in memory");
     let (hall, foyer) = (Captain::new(), Captain::new());
-    for (name, captain) in [("hall", &hall), ("foyer", &foyer)] {
+    for (name, captain, display) in [("hall", &hall, "a"), ("foyer", &foyer, "b")] {
         installations::add(&db, name).expect("an installation");
         installations::register(&db, name, &captain.public()).expect("its key");
+        let fields = Fields {
+            name: display.into(),
+            address: "10.0.0.5:1337".into(),
+            title: display.to_uppercase(),
+            description: String::new(),
+        };
+        displays::add(&db, name, &fields).expect("its display");
     }
     let harbour = Harbour::new(
         Settings {
@@ -571,21 +665,18 @@ fn start_two() -> (String, String, String) {
 #[test]
 fn each_installation_gets_the_phones_of_its_own_displays() {
     let (base, hall, foyer) = start_two();
-    // Each names its displays; a name the other has is refused.
-    assert_eq!(
-        get(&format!("{base}/api/dock?display=a"), Some(&hall)).0,
-        204
-    );
-    assert_eq!(
-        get(&format!("{base}/api/dock?display=b"), Some(&foyer)).0,
-        204
-    );
-    let (status, body) = get(
-        &format!("{base}/api/dock?display=b&display=a"),
-        Some(&foyer),
-    );
-    assert_eq!(status, 409, "{body}");
-    assert!(body.contains(r#"display \"a\" belongs"#), "{body}");
+    // Each gets the list of its own.
+    let names = |session: &str| {
+        let listing = json(&get(&format!("{base}/api/displays"), Some(session)).1);
+        listing["displays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&hall), ["a"]);
+    assert_eq!(names(&foyer), ["b"]);
     assert_eq!(get(&format!("{base}/d/a"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/b"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/c"), None).0, 404);
@@ -596,11 +687,8 @@ fn each_installation_gets_the_phones_of_its_own_displays() {
         thread::spawn(move || post(&format!("{base}/api/offer/b"), None, r#"{"sdp":"offer"}"#))
     };
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(
-        get(&format!("{base}/api/dock?display=a"), Some(&hall)).0,
-        204
-    );
-    let (status, body) = get(&format!("{base}/api/dock?display=b"), Some(&foyer));
+    assert_eq!(get(&format!("{base}/api/dock"), Some(&hall)).0, 204);
+    let (status, body) = get(&format!("{base}/api/dock"), Some(&foyer));
     assert_eq!(status, 200);
     let offer = json(&body);
     assert_eq!(offer["display"], "b");
@@ -618,22 +706,28 @@ fn each_installation_gets_the_phones_of_its_own_displays() {
     assert_eq!(phone.join().unwrap().0, 200);
     // A session harbour did not give is turned away.
     assert_eq!(
-        get(&format!("{base}/api/dock?display=c"), Some(&"0".repeat(64))).0,
+        get(&format!("{base}/api/dock"), Some(&"0".repeat(64))).0,
         403
     );
-    assert_eq!(get(&format!("{base}/api/dock?display=c"), None).0, 403);
+    assert_eq!(get(&format!("{base}/api/dock"), None).0, 403);
 }
 
 #[test]
-fn the_displays_named_last_after_a_restart() {
+fn the_displays_last_after_a_restart() {
     let path = std::env::temp_dir().join(format!("harbour-serve-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let captain = Captain::new();
     {
         let db = Database::open(&path).unwrap();
-        let hall = installations::add(&db, "hall").unwrap();
+        installations::add(&db, "hall").unwrap();
         installations::register(&db, "hall", &captain.public()).unwrap();
-        installations::name_displays(&db, hall, &["a".to_string()]).unwrap();
+        let fields = Fields {
+            name: "a".into(),
+            address: "10.0.0.5:1337".into(),
+            title: "A".into(),
+            description: String::new(),
+        };
+        displays::add(&db, "hall", &fields).unwrap();
     }
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
@@ -648,13 +742,10 @@ fn the_displays_named_last_after_a_restart() {
     .unwrap();
     thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
     let base = format!("http://{addr}");
-    // Known before the gangway docks again.
+    // Known before the captain logs in again.
     assert_eq!(get(&format!("{base}/d/a"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/b"), None).0, 404);
     let session = captain.log_in(&base);
-    assert_eq!(
-        get(&format!("{base}/api/dock?display=a"), Some(&session)).0,
-        204
-    );
+    assert_eq!(get(&format!("{base}/api/dock"), Some(&session)).0, 204);
     std::fs::remove_file(&path).unwrap();
 }

@@ -16,10 +16,11 @@ use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use gangway::{Deck, Hail};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
+use pixelgischt::display::Listing;
 use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
 
-use crate::bridge::Call;
+use crate::bridge::{Call, Displays};
 
 /// How often the mirror looks whether it is to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -183,6 +184,27 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     }
 }
 
+/// The list of displays from harbour goes to the bridge's `displays`.
+pub fn chart(displays: &Displays, listing: Listing) {
+    let names: Vec<_> = listing
+        .displays
+        .iter()
+        .map(|d| format!("{} at {}", d.name, d.address))
+        .collect();
+    if names.is_empty() {
+        println!("captain: harbour lists no display; an admin enters them in the office");
+    } else {
+        println!("captain: harbour lists the displays {}", names.join(", "));
+    }
+    displays.set(
+        listing
+            .displays
+            .into_iter()
+            .map(|d| (d.name, d.address))
+            .collect(),
+    );
+}
+
 /// harbour, logged in to with the captain's key, and where the phones
 /// find gangway.
 #[derive(Clone)]
@@ -194,19 +216,21 @@ pub struct Harbour {
 }
 
 /// Starts gangway in the captain: the mirror of `notice`, the statistics
-/// for harbour, and the dock, which serves the phones at the `displays`
-/// and hands what they do to `calls`. The phones turn their state into
-/// input `rate` times a second. Runs until `stop` is set.
+/// for harbour, and the dock, which serves the phones at the
+/// installation's displays and hands what they do to `calls`. The list of
+/// displays from harbour goes to `displays`, first and on each change. The
+/// phones turn their state into input `rate` times a second. Runs until
+/// `stop` is set.
 pub fn start(
     harbour: &Harbour,
-    displays: Vec<String>,
+    displays: &Arc<Displays>,
     rate: u32,
     notice: &Arc<Notice>,
     calls: SyncSender<Call>,
     stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
     let board = Arc::new(Board::new());
-    board.welcome(displays, rate);
+    board.welcome(rate);
     {
         let (notice, board, stop) = (Arc::clone(notice), Arc::clone(&board), Arc::clone(stop));
         thread::Builder::new()
@@ -223,9 +247,11 @@ pub fn start(
     {
         let dock = harbour.dock.clone();
         let (ip, deck, stop) = (harbour.phones, deck(calls), Arc::clone(stop));
+        let displays = Arc::clone(displays);
+        let listed = move |listing: Listing| chart(&displays, listing);
         thread::Builder::new()
             .name("dock".into())
-            .spawn(move || dock::run(&dock, ip, &board, &deck, &stop))?;
+            .spawn(move || dock::run(&dock, ip, &board, &deck, &listed, &stop))?;
     }
     Ok(())
 }

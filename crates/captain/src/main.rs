@@ -47,7 +47,15 @@ fn main() -> anyhow::Result<()> {
             .context("finding the captain's own path, to find the helm")?
             .with_file_name("helm"),
     };
-    let list = config.displays()?;
+    // With harbour, the displays come from there (ADR 32).
+    let list = if config.harbour.is_some() {
+        Vec::new()
+    } else {
+        config.displays()?
+    };
+    let displays = Arc::new(Displays::new(list, |display| {
+        display::survey(display).map_err(|e| e.to_string())
+    }));
     let stats_file = config.stats()?;
     let totals = match &stats_file {
         Some(path) => stats::load(path)?,
@@ -75,38 +83,12 @@ fn main() -> anyhow::Result<()> {
         });
     }
     let mut quarters = Quarters::new(games.figurehead, berths, Rules::default());
-    let (name, address) = list[0].clone();
-    let displays = Displays {
-        addresses: list.into_iter().collect(),
-        survey: |display| display::survey(display).map_err(|e| e.to_string()),
-    };
-    let size = query_size(&address);
     let muster = TcpListener::bind(&config.listen)
         .with_context(|| format!("listening for sailors on {}", config.listen))?;
     let players = TcpListener::bind(&config.input)
         .with_context(|| format!("listening for input on {}", config.input))?;
-    println!(
-        "captain: display {name} at {address} is {}x{}; sailors log in at {}; input at {}",
-        size.0, size.1, config.listen, config.input
-    );
-    let crew = Arc::new(Crew::new(
-        Instant::now(),
-        Station {
-            name,
-            display: address,
-            size,
-        },
-    ));
-    crew.restore(totals);
     // Stopping the process stops the captain: SIGINT or SIGTERM, below.
     let stop = Arc::new(AtomicBool::new(false));
-    {
-        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
-        thread::Builder::new()
-            .name("muster".into())
-            .spawn(move || welcome(muster, &crew, &stop))
-            .context("starting the muster thread")?;
-    }
     let (send, input) = mpsc::sync_channel(CALLS);
     {
         let send = send.clone();
@@ -134,11 +116,24 @@ fn main() -> anyhow::Result<()> {
             Err(e) => eprintln!("captain: logging in to harbour: {e}"),
         }
         let harbour = Harbour { dock, phones };
-        let names = displays.addresses.keys().cloned().collect();
-        gangway::start(&harbour, names, config.tick_rate, &notice, send, &stop)
+        gangway::start(&harbour, &displays, config.tick_rate, &notice, send, &stop)
             .context("starting gangway")?;
     } else {
         println!("captain: no harbour; players play through the input port only");
+    }
+    let station = first_station(&displays);
+    println!(
+        "captain: display {} at {} is {}x{}; sailors log in at {}; input at {}",
+        station.name, station.display, station.size.0, station.size.1, config.listen, config.input
+    );
+    let crew = Arc::new(Crew::new(Instant::now(), station));
+    crew.restore(totals);
+    {
+        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
+        thread::Builder::new()
+            .name("muster".into())
+            .spawn(move || welcome(muster, &crew, &stop))
+            .context("starting the muster thread")?;
     }
     {
         let (crew, stats_file) = (Arc::clone(&crew), stats_file.clone());
@@ -202,15 +197,21 @@ fn welcome(muster: TcpListener, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
     }
 }
 
-/// Asks the display for its size, retrying until it answers.
-fn query_size(addr: &str) -> (u32, u32) {
+/// The first display that answers, asked for its size: waits until there
+/// is one. Says what it waits for, again only when that changes.
+fn first_station(displays: &Displays) -> Station {
+    let mut said = String::new();
     loop {
-        let result = display::connect(addr)
-            .map_err(anyhow::Error::from)
-            .and_then(|mut stream| Ok(display::query_size(&mut stream)?));
-        match result {
-            Ok(size) => return size,
-            Err(e) => eprintln!("captain: asking {addr} for its size: {e:#}"),
+        let waiting = match displays.first() {
+            Some(_) => match displays.answering() {
+                Ok(station) => return station,
+                Err(e) => format!("captain: waiting for a display: {e}"),
+            },
+            None => "captain: no display yet; an admin enters them in harbour's office".into(),
+        };
+        if waiting != said {
+            eprintln!("{waiting}");
+            said = waiting;
         }
         thread::sleep(RETRY);
     }

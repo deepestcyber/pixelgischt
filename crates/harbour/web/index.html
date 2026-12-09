@@ -42,6 +42,7 @@
   #screen .row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #222; }
   #screen .row span { flex: 1; }
   #screen .note { color: #888; font-size: 14px; }
+  #screen .about { white-space: pre-wrap; overflow-wrap: anywhere; }
   #screen button, #leave { font: inherit; font-size: 18px; padding: 10px 16px; border: 0; border-radius: 10px;
     background: #2a6; color: #fff; }
   #screen button:disabled { background: #333; color: #777; }
@@ -115,6 +116,7 @@ let seq = 0;
 let welcomed = false;
 let player = 0;             // this phone's number, from the welcome
 let status = null;          // the state of play
+let place = null;           // this display's title and description (ADR 32)
 
 function game(message) {
   controller = message.controller;
@@ -727,6 +729,7 @@ function screen() {
   const placed = queued || line >= 0
     || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
   const parts = [];
+  if (place) parts.push(el("div", place.title, "note"));
   const offer = (label, request) => {
     for (const g of status.games) {
       const row = el("div", undefined, "row");
@@ -819,6 +822,9 @@ function screen() {
       parts.push(el("div", "Nobody waits.", "note"));
     }
   }
+  if (place && place.description) {
+    parts.push(el("h2", "About " + place.title), el("div", place.description, "about"));
+  }
   parts.push(el("h2", "Your name"));
   const field = el("input");
   field.maxLength = NAME;
@@ -857,12 +863,24 @@ function send(input) {
   requestAnimationFrame(frame);
 }
 
+// This display's title and description, shown as text.
+async function about() {
+  try {
+    const r = await fetch("/api/display/" + encodeURIComponent(display));
+    if (!r.ok) return;
+    place = await r.json();
+    document.title = place.title;
+    if (status) screen();
+  } catch (e) {}
+}
+
 function start() {
   connect().catch((e) => {
     say("error: " + e + "; connecting again…");
     setTimeout(start, RETRY);
   });
 }
+about();
 start();
 </script>
 </body>

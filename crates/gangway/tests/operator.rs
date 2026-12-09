@@ -10,6 +10,7 @@ use common::TestKey;
 use gangway::dock::{Dock, DockError, Signer};
 use harbour::admins;
 use harbour::db::Database;
+use harbour::displays::{self, Fields};
 use harbour::installations;
 use harbour::{Harbour, Limits, Settings, Timing};
 use tiny_http::Server;
@@ -24,6 +25,13 @@ fn gangway_redeems_an_admins_ticket_once() {
     let key = TestKey::new();
     installations::add(&db, "hall").unwrap();
     installations::register(&db, "hall", &key.public_key()).unwrap();
+    let fields = Fields {
+        name: "hall".into(),
+        address: "10.0.0.5:1337".into(),
+        title: "Hall".into(),
+        description: String::new(),
+    };
+    displays::add(&db, "hall", &fields).unwrap();
     let harbour = Harbour::new(
         Settings {
             forwarded: false,

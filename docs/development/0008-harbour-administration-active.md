@@ -289,7 +289,7 @@ logs in with it (the test was not run here: no KVM).
 
 ## 7. Displays in harbour
 
-Status: open
+Status: done
 
 Goal: admins enter the displays in harbour; the captain gets them from
 there and no longer from its options or file.
@@ -298,6 +298,10 @@ there and no longer from its options or file.
   the office adds, changes and removes them, checks `HOST:PORT` (IPv4,
   `[IPv6]` or a name; link-local refused) and the name's uniqueness, and
   warns before a rename that the display's QR code breaks.
+- Each display also has a title, a short line such as `Foyer im 1. OG`
+  (1 to 64 characters), and a description, plain text with line breaks
+  (at most 1000, may be empty). Both are public: the list of displays at
+  `/` and the phones' page show them.
 - The dock no longer sends display names; harbour knows them. The answer
   to the long poll carries the list's version; `GET` of the list with
   the captain's session.
@@ -307,6 +311,30 @@ there and no longer from its options or file.
   that address. A running game plays to its end on its display.
 - `--display` stays for development without harbour; `displays` in the
   TOML file goes.
+
+Built: `harbour::displays` with migration 4, which drops the names
+gangways had named (they had no address); the office's display section
+and page to change one; `/api/displays` for the captain and
+`/api/display/NAME` for the phones' page. The shared checks and the list
+type are in `pixelgischt::display` (`check_address`, `Listed`, `Listing`);
+`survey` returns the address that answered, which the sailors get. The
+captain's `bridge::Displays` holds the list, changeable while it runs.
+Beyond the plan:
+
+- The list's version is the first 16 bytes of the SHA-256 of the list, so
+  it stays the same when harbour starts again. The dock sends the version
+  it has (`/api/dock?displays=VERSION`) and harbour answers at once when it
+  differs: a change between fetching the list and the next request would
+  otherwise wait for the long poll's end. A change in the office also ends
+  the waiting requests at once.
+- The crew starts on the first display that answers, not only the first,
+  and waits, saying why, while there is none. When its display is gone it
+  moves to the first that answers; a renamed display counts as gone. An
+  address that changes but resolves to the same address and size moves
+  nothing. A failed move is tried again only with the next change.
+- The dock fetches the list before its first request for offers.
+- There is no `harbour display` command; displays are entered in the
+  office. The statistics page still shows the display's name (part 8).
 
 ## 8. Statistics in harbour, the tick rate in the game
 

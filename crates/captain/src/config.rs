@@ -8,43 +8,41 @@
 //! games = ["games/tracer", "games/pirates", "games/irrpixel"]
 //! # Where the sailors' totals are kept; by default nowhere.
 //! stats = "/var/lib/pixelgischt/totals"
-//!
-//! # The displays, the first active at start; names as on their QR codes.
-//! [[displays]]
-//! name = "hall"
-//! address = "10.0.0.5:1337"
-//!
-//! [[displays]]
-//! name = "foyer"
-//! address = "10.0.0.6:1337"
 //! ```
+//!
+//! The displays are not in the file: with `--harbour` they come from
+//! harbour, where admins enter them (ADR 32); without, for development,
+//! from `--display`.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use pixelgischt::display::check_name;
+use pixelgischt::display::{check_address, check_name};
 use serde::Deserialize;
 
 /// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
 #[command(version)]
 pub struct Config {
-    /// A Pixelflut display by name, as NAME=HOST:PORT; repeat for several.
-    /// The crew draws on one at a time, the first at start; the name is the
-    /// one on the display's QR code. The captain asks the display for its
-    /// size and hands the address to the sailors.
+    /// A Pixelflut display by name, as NAME=HOST:PORT, HOST an IP address
+    /// (IPv6 in brackets) or a name; repeat for several. Only without
+    /// harbour, which has the displays otherwise. The crew draws on one at
+    /// a time, the first at start; the name is the one on the display's QR
+    /// code. The captain asks the display for its size and hands the
+    /// address that answered to the sailors.
     #[arg(
         long = "display",
         value_name = "NAME=HOST:PORT",
         default_value = "drydock=127.0.0.1:1337",
         value_parser = display,
-        conflicts_with = "config"
+        conflicts_with = "harbour"
     )]
     pub displays: Vec<(String, String)>,
 
-    /// A TOML file with the displays, in place of `--display`.
+    /// A TOML file with the figurehead, the games and the file for the
+    /// totals.
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
@@ -115,9 +113,7 @@ fn display(text: &str) -> Result<(String, String), String> {
         .split_once('=')
         .ok_or_else(|| "expected NAME=HOST:PORT".to_string())?;
     check_name(name)?;
-    if address.is_empty() {
-        return Err("expected NAME=HOST:PORT".into());
-    }
+    check_address(address)?;
     Ok((name.to_string(), address.to_string()))
 }
 
@@ -133,18 +129,9 @@ pub enum ConfigError {
     Games(String),
 }
 
-/// A display as the file gives it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Display {
-    name: String,
-    address: String,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    displays: Vec<Display>,
     #[serde(default)]
     figurehead: Option<PathBuf>,
     #[serde(default)]
@@ -168,22 +155,11 @@ const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
 impl Config {
-    /// The displays as NAME and HOST:PORT, the first active at start: from
-    /// the file if one is given, else from `--display`. Checked: at least
-    /// one, proper names, none twice.
+    /// The displays from `--display` as NAME and HOST:PORT, the first
+    /// active at start. Checked: proper names, none twice.
     pub fn displays(&self) -> Result<Vec<(String, String)>, ConfigError> {
-        let displays = match &self.config {
-            Some(path) => {
-                let file = self.file(path)?;
-                file.displays
-                    .into_iter()
-                    .map(|d| (d.name, d.address))
-                    .collect()
-            }
-            None => self.displays.clone(),
-        };
-        check(&displays).map_err(ConfigError::Displays)?;
-        Ok(displays)
+        check(&self.displays).map_err(ConfigError::Displays)?;
+        Ok(self.displays.clone())
     }
 
     /// The figurehead and the games on offer: from the options where
@@ -245,16 +221,6 @@ fn parse_file(text: &str, path: &Path) -> Result<File, ConfigError> {
     toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))
 }
 
-/// The displays in a file's text; `path` names it in errors.
-#[cfg(test)]
-fn read(text: &str, path: &Path) -> Result<Vec<(String, String)>, ConfigError> {
-    Ok(parse_file(text, path)?
-        .displays
-        .into_iter()
-        .map(|d| (d.name, d.address))
-        .collect())
-}
-
 fn check(displays: &[(String, String)]) -> Result<(), String> {
     if displays.is_empty() {
         return Err("no displays".into());
@@ -262,9 +228,7 @@ fn check(displays: &[(String, String)]) -> Result<(), String> {
     let mut names = BTreeSet::new();
     for (name, address) in displays {
         check_name(name)?;
-        if address.is_empty() {
-            return Err(format!("display {name:?} has no address"));
-        }
+        check_address(address)?;
         if !names.insert(name) {
             return Err(format!("display {name:?} is given twice"));
         }
@@ -335,10 +299,6 @@ mod tests {
             "1",
             "--input",
             "0.0.0.0:3",
-            "--harbour",
-            "https://h.example",
-            "--announce-phones",
-            "fd00::5",
             "--stats",
             "/var/totals",
             "--key",
@@ -359,8 +319,8 @@ mod tests {
                 config: None,
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
-                harbour: Some("https://h.example".into()),
-                announce_phones: Some("fd00::5".parse().unwrap()),
+                harbour: None,
+                announce_phones: None,
                 stats: Some("/var/totals".into()),
                 key: Some("/etc/captain.key".into()),
                 command: None,
@@ -372,6 +332,15 @@ mod tests {
         );
         assert!(parse(&["--tick-rate", "0"]).is_err());
         assert!(parse(&["--tick-rate", "1001"]).is_err());
+        let harboured = parse(&[
+            "--harbour",
+            "https://h.example",
+            "--announce-phones",
+            "fd00::5",
+        ])
+        .unwrap();
+        assert_eq!(harboured.harbour.as_deref(), Some("https://h.example"));
+        assert_eq!(harboured.announce_phones, Some("fd00::5".parse().unwrap()));
         // harbour and the address for phones go together.
         assert!(parse(&["--harbour", "https://h.example"]).is_err());
         assert!(parse(&["--announce-phones", "10.0.0.5"]).is_err());
@@ -397,29 +366,25 @@ mod tests {
         );
         let twice = parse(&["--display", "a=x:1", "--display", "a=y:1"]).unwrap();
         assert!(matches!(twice.displays(), Err(ConfigError::Displays(_))));
-        assert!(parse(&["--display", "a=x:1", "--config", "c.toml"]).is_err());
-    }
-
-    #[test]
-    fn displays_from_a_file() {
-        let dir = std::env::temp_dir().join(format!("captain-config-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("captain.toml");
-        std::fs::write(
-            &path,
-            "[[displays]]\nname = \"hall\"\naddress = \"10.0.0.5:1337\"\n\
-             [[displays]]\nname = \"foyer\"\naddress = \"10.0.0.6:1337\"\n",
-        )
-        .unwrap();
-        let config = parse(&["--config", path.to_str().unwrap()]).unwrap();
-        let displays = config.displays().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
-            displays,
-            pairs(&[("hall", "10.0.0.5:1337"), ("foyer", "10.0.0.6:1337")])
+            parse(&["--display", "a=[fd00::5]:1337"]).unwrap().displays,
+            pairs(&[("a", "[fd00::5]:1337")])
         );
-        // Gone now.
-        assert!(matches!(config.displays(), Err(ConfigError::Read(..))));
+        assert!(parse(&["--display", "a=[fe80::1]:1337"]).is_err());
+        assert!(parse(&["--display", "a=x"]).is_err());
+        // With harbour, the displays come from there.
+        assert!(
+            parse(&[
+                "--display",
+                "a=x:1",
+                "--harbour",
+                "https://h",
+                "--announce-phones",
+                "10.0.0.1"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--display", "a=x:1", "--config", "c.toml"]).is_ok());
     }
 
     #[test]
@@ -430,8 +395,7 @@ mod tests {
         std::fs::write(
             &path,
             "figurehead = \"games/bow\"\ngames = [\"games/tracer\", \"/opt/pirates\"]\n\
-             stats = \"/var/totals\"\n\
-             [[displays]]\nname = \"hall\"\naddress = \"10.0.0.5:1337\"\n",
+             stats = \"/var/totals\"\n",
         )
         .unwrap();
         let file = path.to_str().unwrap();
@@ -469,34 +433,17 @@ mod tests {
 
     #[test]
     fn bad_files() {
-        let file = |text: &str| {
-            read(text, Path::new("captain.toml")).and_then(|displays| {
-                check(&displays).map_err(ConfigError::Displays)?;
-                Ok(displays)
-            })
+        let parse_error = |text: &str| {
+            matches!(
+                parse_file(text, Path::new("captain.toml")),
+                Err(ConfigError::Parse(..))
+            )
         };
-        let parse_error = |text: &str| matches!(file(text), Err(ConfigError::Parse(..)));
-        let bad_displays = |text: &str| matches!(file(text), Err(ConfigError::Displays(_)));
         assert!(parse_error("nonsense"));
-        assert!(parse_error(""));
-        assert!(parse_error("[[displays]]\nname = \"a\""));
-        assert!(parse_error(
-            "[[displays]]\nname = \"a\"\naddress = \"x:1\"\nport = 1"
-        ));
-        assert!(parse_error(
-            "game = \"x\"\n[[displays]]\nname = \"a\"\naddress = \"x:1\""
-        ));
-        assert!(parse_error(
-            "games = \"x\"\n[[displays]]\nname = \"a\"\naddress = \"x:1\""
-        ));
-        assert!(bad_displays("displays = []"));
-        assert!(bad_displays(
-            "[[displays]]\nname = \"A\"\naddress = \"x:1\""
-        ));
-        assert!(bad_displays("[[displays]]\nname = \"a\"\naddress = \"\""));
-        assert!(bad_displays(
-            "[[displays]]\nname = \"a\"\naddress = \"x:1\"\n\
-             [[displays]]\nname = \"a\"\naddress = \"y:1\""
-        ));
+        assert!(!parse_error(""));
+        assert!(parse_error("game = \"x\""));
+        assert!(parse_error("games = \"x\""));
+        // The displays are no longer in the file.
+        assert!(parse_error("[[displays]]\nname = \"a\"\naddress = \"x:1\""));
     }
 }

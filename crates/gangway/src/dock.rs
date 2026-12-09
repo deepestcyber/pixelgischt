@@ -1,8 +1,10 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
 //! (ADR 18). Only outgoing HTTP(S); harbour never calls the captain. The
 //! dock logs in with the captain's key (ADR 31) and keeps the session.
-//! Each request for offers names the captain's displays, so harbour knows
-//! them. The sailors' statistics go to harbour too (ADR 21).
+//! Each answer to a request for offers carries the version of the
+//! installation's list of displays, which admins keep in harbour (ADR 32);
+//! the dock fetches the list when it changes and hands it to the captain.
+//! The sailors' statistics go to harbour too (ADR 21).
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use pixelgischt::display::Listing;
 use pixelgischt::login::{PUBLIC_KEY, hex, host_of, message, unhex, write_key};
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
@@ -26,8 +29,12 @@ const TIMEOUT: Duration = Duration::from_secs(40);
 /// Waits after a failed request.
 const RETRY: Duration = Duration::from_secs(2);
 
-/// Waits while the captain has not named its displays.
-const UNNAMED: Duration = Duration::from_millis(200);
+/// How long [`report`] naps between looks at `stop`.
+const NAP: Duration = Duration::from_millis(200);
+
+/// The header with the version of the list of displays, as harbour sends
+/// it.
+const DISPLAYS_VERSION: &str = "Displays-Version";
 
 /// How often the sailors' statistics go to harbour, at most.
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
@@ -215,22 +222,49 @@ impl Dock {
         Ok(call(&format!("Bearer {session}"))?)
     }
 
-    /// Waits for the next offer for one of `displays`; `None` when none
-    /// came in harbour's time.
-    pub fn next(&self, displays: &[String]) -> Result<Option<Offer>, DockError> {
+    /// Waits for the next offer; `None` when none came in harbour's time
+    /// or the displays are no longer those of version `known`, the one the
+    /// captain has. With it the version of the list of displays, if harbour
+    /// said it.
+    pub fn next(&self, known: Option<&str>) -> Result<(Option<Offer>, Option<String>), DockError> {
         let url = format!("{}/api/dock", self.base);
         let mut response = self.call(|authorization| {
             let mut request = self.agent.get(&url);
-            for display in displays {
-                request = request.query("display", display);
+            if let Some(known) = known {
+                request = request.query("displays", known);
             }
             request.header("Authorization", authorization).call()
         })?;
+        let version = response
+            .headers()
+            .get(DISPLAYS_VERSION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         match response.status().as_u16() {
-            200 => Ok(Some(serde_json::from_str(
+            200 => Ok((
+                Some(serde_json::from_str(
+                    &response.body_mut().read_to_string()?,
+                )?),
+                version,
+            )),
+            204 => Ok((None, version)),
+            status => Err(DockError::Status(status)),
+        }
+    }
+
+    /// The installation's displays, oldest first, with their version.
+    pub fn displays(&self) -> Result<Listing, DockError> {
+        let url = format!("{}/api/displays", self.base);
+        let mut response = self.call(|authorization| {
+            self.agent
+                .get(&url)
+                .header("Authorization", authorization)
+                .call()
+        })?;
+        match response.status().as_u16() {
+            200 => Ok(serde_json::from_str(
                 &response.body_mut().read_to_string()?,
-            )?)),
-            204 => Ok(None),
+            )?),
             status => Err(DockError::Status(status)),
         }
     }
@@ -320,33 +354,54 @@ pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool)
         // Short naps, so stopping does not wait a whole interval.
         let next = std::time::Instant::now() + interval;
         while std::time::Instant::now() < next && !stop.load(Ordering::Relaxed) {
-            thread::sleep(UNNAMED.min(interval));
+            thread::sleep(NAP.min(interval));
         }
     }
 }
 
-/// Fetches offers for the displays the captain named on `board` until
-/// `stop` is set, and serves each phone in a thread of its own, on a socket
-/// at `ip`, at most [`MAX_PHONES`] at once. A phone becomes a player by its
-/// ticket, when it says hello, and hands what it does to `deck`.
-pub fn run(dock: &Dock, ip: IpAddr, board: &Arc<Board>, deck: &Deck, stop: &Arc<AtomicBool>) {
+/// Fetches offers for the installation's displays until `stop` is set,
+/// and serves each phone in a thread of its own, on a socket at `ip`, at
+/// most [`MAX_PHONES`] at once. A phone becomes a player by its ticket,
+/// when it says hello, and hands what it does to `deck`. The list of
+/// displays goes to `listed` first and whenever harbour says it changed.
+pub fn run(
+    dock: &Dock,
+    ip: IpAddr,
+    board: &Arc<Board>,
+    deck: &Deck,
+    listed: &dyn Fn(Listing),
+    stop: &Arc<AtomicBool>,
+) {
     let tickets = Arc::new(Tickets::new());
     let phones = Phones::new();
     let mut full = false;
-    while !stop.load(Ordering::Relaxed) {
-        let names = board.displays();
-        if names.is_empty() {
-            thread::sleep(UNNAMED);
-            continue;
+    // The version of the list the captain has.
+    let mut known: Option<String> = None;
+    let fetch = |known: &mut Option<String>| match dock.displays() {
+        Ok(listing) => {
+            *known = Some(listing.version.clone());
+            listed(listing);
         }
-        let offer = match dock.next(&names) {
-            Ok(Some(offer)) => offer,
-            Ok(None) => continue,
+        // Asked again before or after the next request for offers.
+        Err(e) => eprintln!("gangway: fetching the displays: {e}"),
+    };
+    while !stop.load(Ordering::Relaxed) {
+        if known.is_none() {
+            fetch(&mut known);
+        }
+        let (offer, version) = match dock.next(known.as_deref()) {
+            Ok(next) => next,
             Err(e) => {
                 eprintln!("gangway: {e}");
                 thread::sleep(RETRY);
                 continue;
             }
+        };
+        if version.is_some() && version != known {
+            fetch(&mut known);
+        }
+        let Some(offer) = offer else {
+            continue;
         };
         let Some(held) = phones.hold() else {
             // Once is enough to say, until there is room again.

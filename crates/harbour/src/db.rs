@@ -51,6 +51,19 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE installations;
     ALTER TABLE installations_3 RENAME TO installations;
     ALTER TABLE displays_3 RENAME TO displays;",
+    // 4: displays entered by admins, with their address, title and
+    // description (ADR 32, plan 0008 part 7). The names gangways named had
+    // no address; they go. The id orders them, oldest first.
+    "DROP TABLE displays;
+    CREATE TABLE displays (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        created INTEGER NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -181,7 +194,7 @@ mod tests {
                  INSERT INTO displays (name, installation) VALUES ('a', 4);",
             )
             .unwrap();
-        migrate(&mut connection, MIGRATIONS).unwrap();
+        migrate(&mut connection, &MIGRATIONS[..3]).unwrap();
         let row: (i64, String, Option<Vec<u8>>, i64) = connection
             .query_row(
                 "SELECT id, name, public_key, created FROM installations",
@@ -204,6 +217,39 @@ mod tests {
             .query_row("SELECT count(*) FROM displays", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn the_displays_gangways_named_go_for_the_ones_admins_enter() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        migrate(&mut connection, &MIGRATIONS[..3]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO installations (id, name, created) VALUES (4, 'hall', 9);
+                 INSERT INTO displays (name, installation) VALUES ('a', 4);",
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let count = |table: &str| -> i64 {
+            connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("installations"), count("displays")), (1, 0));
+        connection
+            .execute(
+                "INSERT INTO displays (name, installation, address, title, description, created)
+                 VALUES ('a', 4, '10.0.0.5:1337', 'Hall', '', 9)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM installations WHERE id = 4", [])
+            .unwrap();
+        assert_eq!(count("displays"), 0);
     }
 
     #[test]

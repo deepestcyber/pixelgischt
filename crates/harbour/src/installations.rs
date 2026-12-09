@@ -1,6 +1,6 @@
 //! Installations (ADR 28): each one captain with its crew, made in harbour,
 //! with the public key of its captain, which an admin registers and the
-//! captain logs in with (ADR 31), and the displays it names.
+//! captain logs in with (ADR 31), and its displays ([`crate::displays`]).
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,8 +27,6 @@ pub enum InstallationError {
     Taken(String),
     #[error("there is no installation {0:?}")]
     Unknown(String),
-    #[error("display {0:?} belongs to another installation")]
-    Display(String),
     #[error("this key belongs to another installation")]
     KeyTaken,
 }
@@ -137,49 +135,9 @@ pub fn keys(db: &Database) -> Result<BTreeMap<Id, Key>, InstallationError> {
     Ok(keys)
 }
 
-/// Every display named, with its installation.
-pub fn displays(db: &Database) -> Result<BTreeMap<String, Id>, InstallationError> {
-    let connection = db.lock();
-    let mut statement = connection.prepare("SELECT name, installation FROM displays")?;
-    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// The displays of `installation` are `names` now. Fails, changing
-/// nothing, when another installation has one of them.
-pub fn name_displays<'a>(
-    db: &Database,
-    installation: Id,
-    names: impl IntoIterator<Item = &'a String>,
-) -> Result<(), InstallationError> {
-    let mut connection = db.lock();
-    let transaction = connection.transaction()?;
-    transaction.execute(
-        "DELETE FROM displays WHERE installation = ?1",
-        [installation],
-    )?;
-    for name in names {
-        let added = transaction.execute(
-            "INSERT INTO displays (name, installation) VALUES (?1, ?2)
-             ON CONFLICT (name) DO NOTHING",
-            params![name, installation],
-        )?;
-        if added == 0 {
-            return Err(InstallationError::Display(name.clone()));
-        }
-    }
-    transaction.commit()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-
-    fn names(list: &[&str]) -> BTreeSet<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
 
     #[test]
     fn a_key_registered_finds_its_installation() {
@@ -222,27 +180,5 @@ mod tests {
         let foyer = add(&db, "foyer").unwrap();
         assert_eq!(list(&db).unwrap()[&foyer], "foyer");
         assert_eq!(list(&db).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn display_names_are_unique_across_installations() {
-        let db = Database::in_memory().unwrap();
-        let hall = add(&db, "hall").unwrap();
-        let foyer = add(&db, "foyer").unwrap();
-        name_displays(&db, hall, &names(&["a", "b"])).unwrap();
-        // Named anew: the old ones go.
-        name_displays(&db, hall, &names(&["b", "c"])).unwrap();
-        name_displays(&db, foyer, &names(&["d"])).unwrap();
-        let all = displays(&db).unwrap();
-        assert_eq!(
-            all,
-            BTreeMap::from([("b".into(), hall), ("c".into(), hall), ("d".into(), foyer)])
-        );
-        // Another installation's name: refused, nothing changed.
-        assert!(matches!(
-            name_displays(&db, foyer, &names(&["c", "e"])),
-            Err(InstallationError::Display(name)) if name == "c"
-        ));
-        assert_eq!(displays(&db).unwrap(), all);
     }
 }

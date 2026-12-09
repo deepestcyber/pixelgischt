@@ -19,12 +19,11 @@ pub const MAX_TICKETS: usize = 10_000;
 /// The shortest and longest ticket token taken.
 pub const TICKET: std::ops::RangeInclusive<usize> = 16..=64;
 
-/// What the captain said: its displays, its tick rate, the state of play,
+/// What the captain said: its tick rate, the state of play,
 /// the controller of the game running and what the game set on it, and the
 /// sailors' statistics.
 #[derive(Debug)]
 pub struct Board {
-    displays: Mutex<Vec<String>>,
     rate: AtomicU32,
     game: Mutex<Game>,
     /// The statistics, counted each time they come.
@@ -58,7 +57,6 @@ pub struct View {
 impl Default for Board {
     fn default() -> Board {
         Board {
-            displays: Mutex::default(),
             rate: AtomicU32::new(RATE),
             game: Mutex::default(),
             stats: Mutex::default(),
@@ -71,19 +69,13 @@ impl Board {
         Board::default()
     }
 
-    /// The captain's displays; none before it said.
-    pub fn displays(&self) -> Vec<String> {
-        lock(&self.displays).clone()
-    }
-
     /// The game's ticks a second, at least 1.
     pub fn rate(&self) -> u32 {
         self.rate.load(Ordering::Relaxed).max(1)
     }
 
     /// What the captain says when it welcomes gangway.
-    pub fn welcome(&self, displays: Vec<String>, rate: u32) {
-        *lock(&self.displays) = displays;
+    pub fn welcome(&self, rate: u32) {
         self.rate.store(rate, Ordering::Relaxed);
     }
 
@@ -273,10 +265,8 @@ mod tests {
     fn the_board_counts_changes() {
         let board = Board::new();
         assert_eq!(board.rate(), RATE);
-        assert!(board.displays().is_empty());
-        board.welcome(vec!["hall".into()], 0);
+        board.welcome(0);
         assert_eq!(board.rate(), 1);
-        assert_eq!(board.displays(), ["hall"]);
         assert_eq!(board.version(), 0);
         board.rig(Rig::default());
         assert_eq!(board.version(), 0);

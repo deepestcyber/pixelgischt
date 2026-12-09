@@ -86,7 +86,7 @@ impl Gangway {
     /// passes on.
     fn new(controller: Controller, pictures: Vec<Picture>) -> (Gangway, mpsc::Receiver<Hail>) {
         let board = Arc::new(Board::new());
-        board.welcome(vec!["hall".into()], 50);
+        board.welcome(50);
         board.post(controller, pictures);
         let (hails, input) = mpsc::channel();
         let gangway = Gangway {

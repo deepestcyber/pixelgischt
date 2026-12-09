@@ -2,13 +2,14 @@
 //! phones and gangways together (ADR 18). Game traffic never passes it.
 //!
 //! harbour keeps installations in its database (ADR 28): each one captain
-//! with its crew, which plays on one of several displays at a time. Each
-//! display has a QR code to `/d/NAME`; display names are unique across
-//! installations. The captain logs in with its key (ADR 31, [`login`]). A
-//! phone posts its WebRTC offer for its display and waits for the answer;
-//! the display's captain, in its gangway, fetches the offer with its
-//! session, naming its displays, and posts the answer back. HTTPS is done
-//! by a reverse proxy in front.
+//! with its crew, which plays on one of several displays at a time. Admins
+//! enter the displays ([`displays`], ADR 32); each has a QR code to
+//! `/d/NAME`, and display names are unique across installations. The
+//! captain logs in with its key (ADR 31, [`login`]) and fetches its
+//! installation's displays. A phone posts its WebRTC offer for its display
+//! and waits for the answer; the display's captain, in its gangway,
+//! fetches the offer with its session and posts the answer back. HTTPS is
+//! done by a reverse proxy in front.
 //!
 //! gangway also posts the sailors' statistics (ADR 21), which harbour shows
 //! on a public page, `/stats`, and as JSON at `/api/stats`.
@@ -18,12 +19,13 @@
 pub mod admins;
 pub mod config;
 pub mod db;
+pub mod displays;
 pub mod installations;
 pub mod login;
 pub mod office;
 pub mod tickets;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,7 +33,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::display::check_name;
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -52,8 +53,9 @@ pub const OFFER_WINDOW: Duration = Duration::from_secs(60);
 /// ones without an offer in the window are forgotten.
 const MAX_ADDRESSES: usize = 10_000;
 
-/// Displays gangway may name, at most.
-pub const MAX_DISPLAYS: usize = 64;
+/// The header with the version of the installation's list of displays, on
+/// each answer to gangway's request for offers.
+pub const DISPLAYS_VERSION: &str = "Displays-Version";
 
 /// Statistics older than this are shown as stale: the captain or gangway
 /// is gone.
@@ -137,9 +139,11 @@ struct Dock {
 
 #[derive(Default)]
 struct State {
-    /// The displays the gangways named, with their installations, as the
-    /// database has them.
+    /// Each display's installation, as the database has them.
     displays: BTreeMap<String, Id>,
+    /// Counts the changes to the displays, so that gangways waiting for
+    /// offers return and fetch the list anew.
+    revision: u64,
     /// By installation.
     docks: HashMap<Id, Dock>,
     /// Offers whose phone still waits for the answer, with the installation
@@ -158,10 +162,9 @@ struct State {
 }
 
 impl State {
-    /// Whether phones may come for display `name`: a proper name, and one
-    /// a gangway named, once any has.
+    /// Whether phones may come for display `name`: one an admin entered.
     fn open(&self, name: &str) -> bool {
-        check_name(name).is_ok() && (self.displays.is_empty() || self.displays.contains_key(name))
+        self.displays.contains_key(name)
     }
 
     /// Counts an offer from `from`; false when it has made too many lately.
@@ -196,13 +199,10 @@ pub struct Harbour {
 }
 
 impl Harbour {
-    /// harbour with its database, the displays as named before.
-    pub fn new(
-        settings: Settings,
-        db: Database,
-    ) -> Result<Arc<Harbour>, installations::InstallationError> {
+    /// harbour with its database and the displays in it.
+    pub fn new(settings: Settings, db: Database) -> Result<Arc<Harbour>, displays::DisplayError> {
         let state = State {
-            displays: installations::displays(&db)?,
+            displays: displays::homes(&db)?,
             ..State::default()
         };
         Ok(Arc::new(Harbour {
@@ -216,29 +216,53 @@ impl Harbour {
     }
 
     /// harbour with a database in memory and one installation, `main`,
-    /// whose captain's key is `key`: for tests, here and of gangway.
+    /// whose captain's key is `key`, with displays `hall` at
+    /// 10.0.0.5:1337 and `foyer` at 10.0.0.6:1337, in that order: for
+    /// tests, here and of gangway.
     pub fn single(settings: Settings, key: &Key) -> Arc<Harbour> {
         let db = Database::in_memory().expect("SQLite opens in memory");
         installations::add(&db, "main").expect("a new database takes an installation");
         installations::register(&db, "main", key).expect("the installation was just made");
-        Harbour::new(settings, db).expect("a new database has no displays to read wrong")
+        for (name, address, title) in [
+            ("hall", "10.0.0.5:1337", "Hall"),
+            ("foyer", "10.0.0.6:1337", "Foyer"),
+        ] {
+            let fields = displays::Fields {
+                name: name.into(),
+                address: address.into(),
+                title: title.into(),
+                description: String::new(),
+            };
+            displays::add(&db, "main", &fields).expect("proper displays for a new installation");
+        }
+        Harbour::new(settings, db).expect("a new database reads")
     }
 
-    /// The installation that answers phones at display `name`: the one that
-    /// named it; before any gangway named a display, the only installation
-    /// there is.
+    /// Adds a display to installation `installation`, as an admin does in
+    /// the office.
+    pub fn add_display(
+        &self,
+        installation: &str,
+        fields: &displays::Fields,
+    ) -> Result<(), displays::DisplayError> {
+        displays::add(&self.db, installation, fields)?;
+        self.displays_changed()
+    }
+
+    /// The installation that answers phones at display `name`.
     fn home(&self, name: &str) -> Option<Id> {
-        if let Some(&id) = self.lock().displays.get(name) {
-            return Some(id);
-        }
-        if !self.lock().displays.is_empty() {
-            return None;
-        }
-        let all = installations::list(&self.db).ok()?;
-        match all.keys().collect::<Vec<_>>().as_slice() {
-            [only] => Some(**only),
-            _ => None,
-        }
+        self.lock().displays.get(name).copied()
+    }
+
+    /// The displays changed in the database: harbour reads them anew, and
+    /// the gangways waiting for offers return, to fetch them.
+    fn displays_changed(&self) -> Result<(), displays::DisplayError> {
+        let homes = displays::homes(&self.db)?;
+        let mut state = self.lock();
+        state.displays = homes;
+        state.revision += 1;
+        self.changed.notify_all();
+        Ok(())
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -365,22 +389,27 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
     match (request.method(), parts.as_slice()) {
         (Method::Get, [""]) => index(harbour),
         (Method::Get, ["d", name]) if open(name) => Reply::html(PAGE.to_string()),
+        (Method::Get, ["api", "display", name]) if open(name) => display_info(harbour, name),
         (Method::Post, ["api", "offer", name]) if open(name) => match harbour.home(name) {
             Some(installation) => offer(harbour, request, installation, name),
             None => Reply::error(404, "no installation has this display"),
         },
         (Method::Post, ["api", "challenge"]) => challenge(harbour),
         (Method::Post, ["api", "login"]) => log_in(harbour, request),
-        (Method::Get, ["api", "dock"]) => {
-            let installation = match authorised(harbour, request) {
-                Ok(installation) => installation,
-                Err(reply) => return reply,
-            };
-            match displays(query) {
-                Ok(names) => dock(harbour, installation, names),
-                Err(e) => Reply::error(400, &e),
+        (Method::Get, ["api", "dock"]) => match authorised(harbour, request) {
+            Ok(installation) => {
+                let known = office::parse_form(query).and_then(|mut q| q.remove("displays"));
+                dock(harbour, installation, known.as_deref())
             }
-        }
+            Err(reply) => reply,
+        },
+        (Method::Get, ["api", "displays"]) => match authorised(harbour, request) {
+            Ok(installation) => match displays::listing(&harbour.db, installation) {
+                Ok(listing) => Reply::json(200, &listing),
+                Err(e) => database_trouble(&e),
+            },
+            Err(reply) => reply,
+        },
         (Method::Post, ["api", "answer", id]) => match authorised(harbour, request) {
             Ok(installation) => answer(harbour, request, installation, id),
             Err(reply) => reply,
@@ -400,36 +429,51 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
     }
 }
 
-/// The displays gangway names in its query: `display=NAME`, once for each.
-fn displays(query: &str) -> Result<BTreeSet<String>, String> {
-    let mut names = BTreeSet::new();
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let Some(("display", name)) = pair.split_once('=') else {
-            return Err(format!("unknown parameter {pair:?}"));
-        };
-        check_name(name)?;
-        names.insert(name.to_string());
-    }
-    if names.is_empty() {
-        return Err("no displays".into());
-    }
-    if names.len() > MAX_DISPLAYS {
-        return Err(format!("more than {MAX_DISPLAYS} displays"));
-    }
-    Ok(names)
-}
-
-/// The list of displays.
+/// The list of displays, with their titles.
 fn index(harbour: &Harbour) -> Reply {
-    let names = harbour.lock().displays.clone();
-    let links: String = names
-        .keys()
-        .map(|name| format!("<li><a href=\"/d/{name}\">{name}</a></li>"))
+    let all = match displays::all(&harbour.db) {
+        Ok(all) => all,
+        Err(e) => return database_trouble(&e),
+    };
+    let links: String = all
+        .iter()
+        .map(|d| {
+            format!(
+                "<li><a href=\"/d/{0}\">{1}</a> ({0})</li>",
+                escape(&d.name),
+                escape(&d.title)
+            )
+        })
         .collect();
     Reply::html(format!(
-        "<!DOCTYPE html><title>pixelgischt harbour</title><ul>{links}</ul>\
-         <p><a href=\"/stats\">Sailors</a></p>"
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>pixelgischt harbour</title></head><body><ul>{links}</ul>\
+         <p><a href=\"/stats\">Sailors</a></p></body></html>"
     ))
+}
+
+/// What the phones' page shows of display `name`: its title and
+/// description.
+fn display_info(harbour: &Harbour, name: &str) -> Reply {
+    match displays::get(&harbour.db, name) {
+        Ok(Some(d)) => Reply::json(
+            200,
+            &serde_json::json!({
+                "name": d.name,
+                "title": d.title,
+                "description": d.description,
+            }),
+        ),
+        Ok(None) => Reply::error(404, "no such display"),
+        Err(e) => database_trouble(&e),
+    }
+}
+
+/// 500 for trouble with the database, which is logged.
+fn database_trouble(e: &dyn std::fmt::Display) -> Reply {
+    eprintln!("harbour: {e}");
+    Reply::error(500, "database")
 }
 
 /// A new random token: 64 hex digits, for sessions and tickets.
@@ -613,52 +657,53 @@ fn offer(harbour: &Harbour, request: &mut Request, installation: Id, display: &s
     }
 }
 
-/// Gangway names the captain's displays and waits for the next offer.
-fn dock(harbour: &Harbour, installation: Id, displays: BTreeSet<String>) -> Reply {
+/// Gangway waits for the next offer. It gets 204 when none came in time,
+/// a newer request took over, or the displays changed: while it waited, or
+/// before, when `known`, the version of the list it has, is not the one
+/// now. Each answer carries the version, so that gangway fetches the list
+/// when it changed.
+fn dock(harbour: &Harbour, installation: Id, known: Option<&str>) -> Reply {
     let deadline = Instant::now() + harbour.settings.timing.dock;
-    let named = harbour
-        .lock()
-        .displays
-        .iter()
-        .filter(|(_, i)| **i == installation)
-        .map(|(n, _)| n.clone())
-        .collect::<BTreeSet<_>>();
-    if named != displays {
-        match installations::name_displays(&harbour.db, installation, &displays)
-            .and_then(|()| installations::displays(&harbour.db))
-        {
-            Ok(all) => harbour.lock().displays = all,
-            Err(installations::InstallationError::Display(name)) => {
-                return Reply::error(
-                    409,
-                    &format!("display {name:?} belongs to another installation"),
-                );
-            }
-            Err(e) => {
-                eprintln!("harbour: naming displays: {e}");
-                return Reply::error(500, "database");
-            }
-        }
-    }
-    let mut state = harbour.lock();
-    let dock = state.docks.entry(installation).or_default();
-    dock.docks += 1;
-    let mine = dock.docks;
-    // Older requests waiting give up.
-    harbour.changed.notify_all();
-    loop {
+    // The revision first: a change after it ends the wait below.
+    let revision = harbour.lock().revision;
+    let version = match displays::listing(&harbour.db, installation) {
+        Ok(listing) => listing.version,
+        Err(e) => return database_trouble(&e),
+    };
+    let reply = if known.is_some_and(|k| k != version) {
+        Reply::empty(204)
+    } else {
+        let mut state = harbour.lock();
         let dock = state.docks.entry(installation).or_default();
-        if dock.docks != mine {
-            return Reply::empty(204);
+        dock.docks += 1;
+        let mine = dock.docks;
+        // Older requests waiting give up.
+        harbour.changed.notify_all();
+        loop {
+            let changed = state.revision != revision;
+            let dock = state.docks.entry(installation).or_default();
+            if dock.docks != mine || changed {
+                break Reply::empty(204);
+            }
+            if let Some(offer) = dock.pending.pop_front() {
+                break Reply::json(200, &offer);
+            }
+            if Instant::now() >= deadline {
+                break Reply::empty(204);
+            }
+            state = harbour.wait(state, deadline);
         }
-        if let Some(offer) = dock.pending.pop_front() {
-            return Reply::json(200, &offer);
+    };
+    // After a change while waiting, the version now.
+    let version = if reply.status == 204 && harbour.lock().revision != revision {
+        match displays::listing(&harbour.db, installation) {
+            Ok(listing) => listing.version,
+            Err(e) => return database_trouble(&e),
         }
-        if Instant::now() >= deadline {
-            return Reply::empty(204);
-        }
-        state = harbour.wait(state, deadline);
-    }
+    } else {
+        version
+    };
+    reply.with_header(DISPLAYS_VERSION, version)
 }
 
 /// Gangway's answer to offer `id`, which only the installation it went to
@@ -868,28 +913,9 @@ mod tests {
     use pixelgischt::stats::{Sailor, Total};
 
     #[test]
-    fn reads_the_displays_gangway_names() {
-        let names = |query| displays(query).map(|n| n.into_iter().collect::<Vec<_>>());
-        assert_eq!(
-            names("display=hall&display=foyer&display=hall"),
-            Ok(vec!["foyer".to_string(), "hall".to_string()])
-        );
-        assert!(names("").is_err());
-        assert!(names("display=Hall").is_err());
-        assert!(names("display=").is_err());
-        assert!(names("display=a&other=b").is_err());
-        assert!(names("display").is_err());
-        let many: Vec<String> = (0..=MAX_DISPLAYS)
-            .map(|i| format!("display=d{i}"))
-            .collect();
-        assert!(names(&many.join("&")).is_err());
-    }
-
-    #[test]
-    fn displays_are_open_to_phones_once_named() {
+    fn only_displays_entered_are_open_to_phones() {
         let mut state = State::default();
-        assert!(state.open("hall"));
-        assert!(!state.open("Hall"));
+        assert!(!state.open("hall"));
         state.displays = BTreeMap::from([("hall".to_string(), 1)]);
         assert!(state.open("hall"));
         assert!(!state.open("foyer"));

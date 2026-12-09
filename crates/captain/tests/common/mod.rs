@@ -182,12 +182,9 @@ impl Captain {
         let commanding = {
             let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
             thread::spawn(move || {
-                let displays = Displays {
-                    addresses,
-                    survey: |display| {
-                        pixelgischt::display::survey(display).map_err(|e| e.to_string())
-                    },
-                };
+                let displays = Displays::new(addresses, |display| {
+                    pixelgischt::display::survey(display).map_err(|e| e.to_string())
+                });
                 let notice = Notice::new();
                 let bridge = Bridge {
                     launch: &helms,

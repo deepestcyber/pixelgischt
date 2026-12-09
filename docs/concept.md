@@ -87,9 +87,9 @@ See plan [0002](development/0002-sailor-completed.md), part 6.
 
 PG is a distributed system:
 
-- The **captain** is the central process. The displays are configured there, sailors register
-  there, the game is chosen and started there, and players deliver their input there. The game
-  runs on the captain: it creates and moves the sprites.
+- The **captain** is the central process. It gets its displays from harbour, where admins enter
+  them; sailors register there, the game is chosen and started there, and players deliver their
+  input there. The game runs on the captain: it creates and moves the sprites.
 - **Sailors** take sprites from the captain and write them to the display. There can be any
   number of them: anyone can add a computer by starting a sailor process that logs in to the
   captain. The more people support the project, the more powerful the system gets.

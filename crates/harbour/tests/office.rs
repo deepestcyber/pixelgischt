@@ -114,6 +114,35 @@ fn login(base: &str, name: &str, password: &str) -> String {
     session_of(&answer.cookie.expect("a session cookie"))
 }
 
+/// The display form's fields, url-encoded.
+fn display_form(name: &str, address: &str, title: &str, description: &str) -> String {
+    let encode = |text: &str| {
+        text.bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' => (b as char).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    format!(
+        "name={}&address={}&title={}&description={}",
+        encode(name),
+        encode(address),
+        encode(title),
+        encode(description)
+    )
+}
+
+/// Adds display `name` to installation `installation`, as admin `session`;
+/// the status.
+fn add_display(base: &str, session: &str, installation: &str, name: &str) -> u16 {
+    let form = format!(
+        "installation={installation}&{}",
+        display_form(name, "10.0.0.5:1337", "Hall", "")
+    );
+    post(&format!("{base}/admin/displays"), Some(session), &form).status
+}
+
 /// Makes installation `name` and registers `captain`'s key with it, as
 /// admin `session`; the status of registering.
 fn install(base: &str, session: &str, name: &str, captain: &Captain) -> u16 {
@@ -140,7 +169,7 @@ fn register(base: &str, session: &str, name: &str, key: &str) -> u16 {
 
 fn docks(base: &str, token: &str) -> u16 {
     agent()
-        .get(format!("{base}/api/dock?display=hall"))
+        .get(format!("{base}/api/dock"))
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .expect("harbour answers")
@@ -192,6 +221,9 @@ fn nothing_is_done_without_a_session() {
     for path in [
         "installations",
         "installations/key",
+        "displays",
+        "displays/change",
+        "displays/remove",
         "admins",
         "admins/remove",
         "password",
@@ -230,7 +262,8 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert_eq!(register(&base, &session, "hall", &first.written()), 303);
     let old = first.log_in(&base);
     assert_eq!(docks(&base, &old), 204);
-    // Listed with its key and the display its captain named.
+    assert_eq!(add_display(&base, &session, "hall", "hall"), 303);
+    // Listed with its key and its display.
     let overview = get(&format!("{base}/admin"), Some(&session)).body;
     assert!(overview.contains(&first.written()), "{overview}");
     assert!(overview.contains("href=\"/d/hall\""), "{overview}");
@@ -439,6 +472,7 @@ fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
     let (hall, foyer) = (Captain::new(), Captain::new());
     assert_eq!(install(&base, &session, "hall", &hall), 303);
     assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    assert_eq!(add_display(&base, &session, "hall", "hall"), 303);
     let (hall, foyer) = (hall.log_in(&base), foyer.log_in(&base));
     assert_eq!(docks(&base, &hall), 204);
     let issued = post(
@@ -473,4 +507,142 @@ fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
         .status,
         404
     );
+}
+
+#[test]
+fn an_admin_adds_changes_renames_and_removes_displays() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    // No installation, no form for a display.
+    let empty = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(!empty.contains("action=\"/admin/displays\""), "{empty}");
+    post(
+        &format!("{base}/admin/installations"),
+        Some(&session),
+        "name=hall",
+    );
+    let add = |form: String| post(&format!("{base}/admin/displays"), Some(&session), &form);
+    let added = add(format!(
+        "installation=hall&{}",
+        display_form(
+            "foyer",
+            "[fd00::5]:1337",
+            "Foyer im 1. OG",
+            "Left <b>of</b> the stairs."
+        )
+    ));
+    assert_eq!(added.status, 303, "{}", added.body);
+    let overview = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(overview.contains("<td>Foyer im 1. OG</td>"), "{overview}");
+    assert!(
+        overview.contains("<code>[fd00::5]:1337</code>"),
+        "{overview}"
+    );
+    assert!(
+        overview.contains("href=\"/admin/display?name=foyer\""),
+        "{overview}"
+    );
+    // The phones see title and description, as text.
+    let info = get(&format!("{base}/api/display/foyer"), None).body;
+    assert!(info.contains("Left <b>of</b> the stairs."), "{info}");
+    let index = get(&format!("{base}/"), None).body;
+    assert!(index.contains(">Foyer im 1. OG</a>"), "{index}");
+    // What does not fit is shown, not added.
+    for (form, says) in [
+        (
+            display_form("foyer", "10.0.0.6:1337", "Again", ""),
+            "already",
+        ),
+        (
+            display_form("wall", "[fe80::1]:1337", "Wall", ""),
+            "link-local",
+        ),
+        (display_form("wall", "10.0.0.6", "Wall", ""), "HOST:PORT"),
+        (display_form("wall", "10.0.0.6:1337", "", ""), "title"),
+        (
+            display_form("Wall", "10.0.0.6:1337", "Wall", ""),
+            "lower-case",
+        ),
+    ] {
+        let refused = add(format!("installation=hall&{form}"));
+        assert_eq!(refused.status, 400, "{form}");
+        assert!(refused.body.contains(says), "{says}: {}", refused.body);
+    }
+    let nowhere = add(format!(
+        "installation=cellar&{}",
+        display_form("wall", "10.0.0.6:1337", "Wall", "")
+    ));
+    assert_eq!(nowhere.status, 400);
+    // The page to change it, filled in and escaped.
+    let page = get(&format!("{base}/admin/display?name=foyer"), Some(&session));
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("value=\"Foyer im 1. OG\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("Left &lt;b&gt;of&lt;/b&gt; the stairs.</textarea>")
+    );
+    assert_eq!(
+        get(&format!("{base}/admin/display?name=cellar"), Some(&session)).status,
+        404
+    );
+    let change = |form: String| {
+        post(
+            &format!("{base}/admin/displays/change"),
+            Some(&session),
+            &form,
+        )
+    };
+    // Changed in place.
+    let changed = change(format!(
+        "old=foyer&{}",
+        display_form("foyer", "wall.lan:1234", "Foyer", "")
+    ));
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert!(
+        get(&format!("{base}/admin"), Some(&session))
+            .body
+            .contains("<code>wall.lan:1234</code>")
+    );
+    // A rename asks first, and keeps what was entered.
+    let asked = change(format!(
+        "old=foyer&{}",
+        display_form("lobby", "wall.lan:1234", "Lobby", "")
+    ));
+    assert_eq!(asked.status, 400);
+    assert!(
+        asked.body.contains("QR code: /d/foyer stops working"),
+        "{}",
+        asked.body
+    );
+    assert!(asked.body.contains("value=\"lobby\"") && asked.body.contains("name=\"confirm\""));
+    assert_eq!(get(&format!("{base}/d/foyer"), None).status, 200);
+    let renamed = change(format!(
+        "old=foyer&{}&confirm=yes",
+        display_form("lobby", "wall.lan:1234", "Lobby", "")
+    ));
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
+    assert_eq!(get(&format!("{base}/d/foyer"), None).status, 404);
+    assert_eq!(get(&format!("{base}/d/lobby"), None).status, 200);
+    // A bad change is shown on the display's page.
+    let bad = change(format!(
+        "old=lobby&{}",
+        display_form("lobby", "nonsense", "Lobby", "")
+    ));
+    assert_eq!(bad.status, 400);
+    assert!(bad.body.contains("HOST:PORT") && bad.body.contains("value=\"nonsense\""));
+    // Removed.
+    let remove = |name: &str| {
+        post(
+            &format!("{base}/admin/displays/remove"),
+            Some(&session),
+            &format!("name={name}"),
+        )
+    };
+    assert_eq!(remove("lobby").status, 303);
+    assert_eq!(get(&format!("{base}/d/lobby"), None).status, 404);
+    assert_eq!(remove("lobby").status, 400);
 }

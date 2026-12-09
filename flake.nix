@@ -151,9 +151,9 @@
         };
 
       checks = forAll (pkgs: {
-        # A VM with the module: the page, an installation with a captain's
-        # key, made and used with openssl, which logs in by signing a
-        # challenge, and an admin.
+        # A VM with the module: an installation with a captain's key, made
+        # and used with openssl, which logs in by signing a challenge, and
+        # an admin who enters a display, whose page is then served.
         harbour = pkgs.testers.runNixOSTest {
           name = "pixelgischt-harbour";
           nodes.machine = {
@@ -190,9 +190,11 @@
           testScript = ''
             machine.wait_for_unit("pixelgischt-harbour.service")
             machine.wait_for_open_port(8787)
-            dock = "http://127.0.0.1:8787/api/dock?display=hall"
+            base = "http://127.0.0.1:8787"
+            # The version known is not the list's: harbour answers at once.
+            dock = f"{base}/api/dock?displays=none"
             status = "curl -s -o /dev/null -w '%{http_code}'"
-            machine.succeed("curl -sf http://127.0.0.1:8787/d/hall | grep -q RTCPeerConnection")
+            machine.succeed(f"test $({status} {base}/d/hall) = 404")
             machine.succeed(f"test $({status} '{dock}') = 403")
             # A captain's key, registered with the installation.
             machine.succeed("openssl genpkey -algorithm ed25519 -out /root/captain.pem")
@@ -207,11 +209,23 @@
             machine.succeed(f"pixelgischt-harbour installation list | grep -qx 'hall {key}'")
             session = machine.succeed("log-in").strip()
             assert len(session) == 64, session
-            machine.succeed(f"test $({status} -H 'Authorization: Bearer {session}' '{dock}') = 204")
+            auth = f"-H 'Authorization: Bearer {session}'"
+            machine.succeed(f"test $({status} {auth} '{dock}') = 204")
             machine.succeed("test -s /var/lib/pixelgischt-harbour/harbour.sqlite")
+            # An admin enters display hall; the page and the captain's list have it.
             machine.succeed("echo 'a long password here' | pixelgischt-harbour admin add anna")
-            login = f"{status} -d 'name=anna&password=a+long+password+here' http://127.0.0.1:8787/admin/login"
-            machine.succeed(f"test $({login}) = 303")
+            cookie = machine.succeed(
+                f"curl -s -D - -o /dev/null -d 'name=anna&password=a+long+password+here' {base}/admin/login"
+                " | grep -i '^set-cookie' | sed 's/.*harbour_session=\\([^;]*\\).*/\\1/'"
+            ).strip()
+            added = (
+                f"{status} -H 'Cookie: harbour_session={cookie}' -d installation=hall -d name=hall"
+                " --data-urlencode 'address=[fd00::5]:1337' --data-urlencode 'title=Foyer im 1. OG'"
+                f" {base}/admin/displays"
+            )
+            machine.succeed(f"test $({added}) = 303")
+            machine.succeed(f"curl -sf {base}/d/hall | grep -q RTCPeerConnection")
+            machine.succeed(f"curl -sf {auth} {base}/api/displays | jq -e '.displays[0].address == \"[fd00::5]:1337\"'")
           '';
         };
       });

@@ -369,23 +369,21 @@ button on the display's page to end the lobby or the game running
 ([ADR 28](../adr/0028-harbour-as-the-administration.md)).
 
 The captain may have several displays, `--display NAME=HOST:PORT` each, the
-first `drydock=127.0.0.1:1337` by default; the crew draws on one at a time,
+first `drydock=127.0.0.1:1337` by default; the host is an IP address, IPv6
+in brackets (`[fd00::5]:1337`), or a name. The crew draws on one at a time,
 the first at start. `display NAME` on port 1341 moves it, which ends the
-game and starts it anew there. The displays can come from a file instead,
+game and starts it anew there. Games and figurehead can come from a file,
 `--config captain.toml`:
 
 ```toml
 figurehead = "games/tracer"
 games = ["games/tracer", "games/pirates"]
-
-[[displays]]
-name = "hall"
-address = "10.0.0.5:1337"
-
-[[displays]]
-name = "foyer"
-address = "10.0.0.6:1337"
 ```
+
+With harbour, the displays come from there instead
+([ADR 32](../adr/0032-the-installations-settings-kept-in-harbour.md)):
+an admin enters them in the office, with a title and a description the
+phones' page shows, and the captain follows each change.
 
 With phones, harbour joins in, and the captain, started as below in place
 of the one above, holds the phones itself (gangway runs inside it). The
@@ -398,10 +396,14 @@ target/release/harbour --config harbour.toml installation add hall
 target/release/harbour --config harbour.toml installation key hall \
     "$(target/release/captain key)"   # the captain's key, made at the first call
 echo 'a long password' | target/release/harbour --config harbour.toml admin add me  # http://127.0.0.1:8787/admin
-target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/d/drydock
+target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/admin
 target/release/captain \
     --harbour http://127.0.0.1:8787 --announce-phones 192.168.1.20
 ```
+
+The captain waits for a display: in the office, add `drydock` at
+`127.0.0.1:1337` to installation `hall`; its page is then
+`http://127.0.0.1:8787/d/drydock`.
 
 A phone needs harbour over HTTPS, so for phones harbour runs on a server
 behind a reverse proxy (`nixosModules.harbour` in `flake.nix`).

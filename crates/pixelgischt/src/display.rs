@@ -1,10 +1,34 @@
 //! Talking to the display beyond streaming pixels: connecting and asking for
 //! its size. Used by the captain, which hands the size to the game, and by
-//! the sailor.
+//! the sailor. Also the displays as harbour lists them for the captain
+//! (ADR 32), and the checks of their names and addresses.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// A display as harbour lists it for its installation's captain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    /// Its name, as on its QR code (`/d/NAME`).
+    pub name: String,
+    /// Where it takes Pixelflut, `HOST:PORT`, as [`check_address`] takes it.
+    pub address: String,
+    /// Its title, such as `Foyer im 1. OG`.
+    pub title: String,
+    /// More about it, plain text; may be empty.
+    pub description: String,
+}
+
+/// The displays of an installation, oldest first, and the list's version,
+/// which changes with any change to the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub version: String,
+    pub displays: Vec<Listed>,
+}
 
 /// How long to wait for the display to answer `SIZE`.
 pub const SIZE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -42,12 +66,14 @@ pub fn connect(display: &str) -> io::Result<TcpStream> {
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Connects to the display, asks for its size and hangs up; gives up after
-/// [`CONNECT_TIMEOUT`] and [`SIZE_TIMEOUT`].
-pub fn survey(display: &str) -> Result<(u32, u32), SizeError> {
+/// [`CONNECT_TIMEOUT`] and [`SIZE_TIMEOUT`]. The host is resolved anew each
+/// time; the address that took the connection comes back with the size,
+/// for the sailors, who then need no resolver.
+pub fn survey(display: &str) -> Result<(SocketAddr, (u32, u32)), SizeError> {
     let mut last = None;
     for addr in display.to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(mut stream) => return query_size(&mut stream),
+            Ok(mut stream) => return Ok((addr, query_size(&mut stream)?)),
             Err(e) => last = Some(e),
         }
     }
@@ -69,6 +95,57 @@ pub fn check_name(name: &str) -> Result<(), String> {
         Err(format!(
             "display name {name:?}: lower-case letters, digits and -, 1 to 32 of them"
         ))
+    }
+}
+
+/// Checks a display's address, `HOST:PORT`, without resolving it: the host
+/// an IPv4 address, an IPv6 address in brackets, but no link-local one,
+/// which means nothing without its interface, or a name; the port 1 to
+/// 65535.
+pub fn check_address(address: &str) -> Result<(), String> {
+    let wrong = || {
+        format!(
+            "address {address:?}: expected HOST:PORT, such as 10.0.0.5:1337, \
+             [fd00::5]:1337 or wall.lan:1337"
+        )
+    };
+    let (host, port) = address.rsplit_once(':').ok_or_else(wrong)?;
+    // Digits only, no leading zero: 1 to 65535 as written plainly.
+    let plain = port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0');
+    if !plain || port.parse::<u16>().is_err() {
+        return Err(wrong());
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        let ip: Ipv6Addr = inner.parse().map_err(|_| wrong())?;
+        if ip.is_unicast_link_local() {
+            return Err(format!(
+                "address {address:?}: a link-local address means nothing without its interface"
+            ));
+        }
+        return Ok(());
+    }
+    if host.contains(':') {
+        return Err(wrong());
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let name = host.strip_suffix('.').unwrap_or(host);
+    // All digits and dots would be a broken IPv4 address, not a name.
+    if name.len() <= 253
+        && name.split('.').all(label)
+        && !name.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        Ok(())
+    } else {
+        Err(wrong())
     }
 }
 
@@ -164,12 +241,55 @@ mod tests {
             assert_eq!(line, "SIZE\n");
             stream.write_all(b"SIZE 640 360\n").unwrap();
         });
-        assert_eq!(survey(&addr).unwrap(), (640, 360));
+        assert_eq!(survey(&addr).unwrap(), (addr.parse().unwrap(), (640, 360)));
         // Nobody there.
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = gone.local_addr().unwrap().to_string();
         drop(gone);
         assert!(matches!(survey(&addr), Err(SizeError::Io(_))));
+    }
+
+    #[test]
+    fn display_addresses() {
+        for good in [
+            "10.0.0.5:1337",
+            "[fd00::5]:1337",
+            "[2001:db8::1]:1",
+            "wall:1337",
+            "wall.lan:65535",
+            "wall.lan.:1337",
+            "pf-1.example.org:1234",
+        ] {
+            assert!(check_address(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "10.0.0.5",
+            "10.0.0.5:",
+            "10.0.0.5:0",
+            "10.0.0.5:65536",
+            "10.0.0.5:+1",
+            "10.0.0.5:01",
+            ":1337",
+            "fd00::5:1337",
+            "[fd00::5]",
+            "[fe80::1]:1337",
+            "[fe80::1%eth0]:1337",
+            "[10.0.0.5]:1337",
+            "300.0.0.5:1337",
+            "wall_1:1337",
+            "-wall:1337",
+            "wall..lan:1337",
+            "wall lan:1337",
+            "http://wall:1337",
+        ] {
+            assert!(check_address(bad).is_err(), "{bad}");
+        }
+        assert!(
+            check_address("[fe80::1]:1")
+                .unwrap_err()
+                .contains("link-local")
+        );
     }
 
     #[test]
