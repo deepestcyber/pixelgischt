@@ -4,8 +4,8 @@ Status: active
 
 harbour becomes the installation's administration
 ([ADR 28](../adr/0028-harbour-as-the-administration.md)): a database,
-admins with accounts, installations and their tokens made there, admins as
-the operators. Sailors find their captain through it and talk to it over
+admins with accounts, installations made there and known by their
+captain's key, admins as the operators. Sailors find their captain through it and talk to it over
 TLS ([ADR 29](../adr/0029-sailors-find-the-captain-through-harbour.md)),
 and the games on offer are kept there
 ([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md)). gangway moves
@@ -34,8 +34,8 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Admins: accounts, login, sessions, the admin pages | done |
 | 4 | Admins as operators: tickets in place of the operator's token | done |
 | 5 | gangway in the captain, the phones bounded | done |
-| 6 | The captain's key: registered in harbour, login by challenge | open |
-| 7 | Displays in harbour: entered by admins, fetched by the captain | open |
+| 6 | The captain's key: registered in harbour, login by challenge | done |
+| 7 | Displays in harbour: entered by admins, fetched by the captain | done |
 | 8 | Statistics in harbour, the tick rate in the game | open |
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | open |
 | 10 | Games on offer: the GitHub loader, entries in harbour, figurehead | open |
@@ -346,7 +346,8 @@ Goal: harbour keeps the sailors' totals; each game says its tick rate.
   (pixels, bytes, first and last seen); `/api/stats` takes the captain's
   totals since its start with a run id and adds what grew since the last
   report of that run; tests for a repeated, a lost and a new run's
-  report. The statistics page reads the totals from the database.
+  report. The statistics page reads the totals from the database and
+  shows the display's title, not its name (part 7).
 - The captain: a random run id at start; no totals file; `--stats` and
   `stats` in the TOML file go.
 - The manifest's tick rate, within fixed bounds, 30 without it; the
