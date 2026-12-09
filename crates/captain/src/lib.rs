@@ -1,6 +1,6 @@
 //! The captain: the central process that runs the game and directs the crew.
 //!
-//! See `docs/development/0003-captain-active.md`.
+//! See `docs/development/0003-captain-completed.md`.
 
 pub mod bridge;
 pub mod chart;

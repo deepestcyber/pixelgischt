@@ -12,7 +12,7 @@
 //! gangway also posts the sailors' statistics (ADR 21), which harbour shows
 //! on a public page, `/stats`, and as JSON at `/api/stats`.
 //!
-//! See `docs/development/0005-gangway-active.md`.
+//! See `docs/development/0005-gangway-completed.md`.
 
 pub mod admins;
 pub mod config;

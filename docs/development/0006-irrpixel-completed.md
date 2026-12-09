@@ -11,7 +11,7 @@ stays on the display until the fog takes it.
 The engine gains what it needs:
 [ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md) (a map of tiles
 and dark sprites, seen by lanterns; sprites drawn whole above). It answers
-the world model of [plan 0003](0003-captain-active.md), part 8. Background: the
+the world model of [plan 0003](0003-captain-completed.md), part 8. Background: the
 [game interface](../games/interface.md), the [protocol](../protocol.md),
 [ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md) (layers).
 

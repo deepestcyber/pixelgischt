@@ -12,7 +12,7 @@ sprites are, so that the work grows with the sprites and their size only.
 Background: layers by leaving out covered pixels
 ([ADR 12](../adr/0012-layers-by-leaving-out-covered-pixels.md)), the
 battery of [plan 0002](0002-sailor-completed.md) (parts 5 and 6) and
-[plan 0003](0003-captain-active.md) (part 4, where the scans were noted,
+[plan 0003](0003-captain-completed.md) (part 4, where the scans were noted,
 and part 9, where they were measured). The measurement is
 `crates/sailor/tests/load.rs`.
 

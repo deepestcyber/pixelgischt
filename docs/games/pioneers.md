@@ -71,7 +71,7 @@ is built as Irrpixel, for one player ([games/irrpixel](../../games/irrpixel/),
 A game for two players: sea battles between sailing ships.
 
 Since grown to up to eight players who come and go, with kills counted and no winner
-([plan 0005](../development/0005-gangway-active.md), part 6); the sketch below is where it
+([plan 0005](../development/0005-gangway-completed.md), part 6); the sketch below is where it
 started.
 
 - Each player steers a sailing ship. A ship cannot move freely: it has a heading, turns at a

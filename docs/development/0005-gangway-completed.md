@@ -1,6 +1,6 @@
 # Gangway
 
-Status: active
+Status: completed
 
 Players play on their smartphones. This plan builds the way there: harbour,
 a server on the internet that serves the web app and brings phones and
@@ -22,7 +22,7 @@ a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (waiting for a seat in a running game). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
 and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
-The captain is [plan 0003](0003-captain-active.md).
+The captain is [plan 0003](0003-captain-completed.md).
 
 Status values: `open`, `in progress`, `done`.
 
@@ -36,10 +36,10 @@ Status values: `open`, `in progress`, `done`.
 | 5 | Layouts, output and the phone's capabilities | done |
 | 6 | Pixel Pirates for up to 8, with its controller | done |
 | 7 | Sailor statistics, live and summed | done |
-| 8 | Figurehead: the display shows itself and how to join (after 9) | open |
-| 9 | Field tests: Android, several phones, event networks | open |
+| 8 | Figurehead: moved to plan 0009 | done |
+| 9 | Field tests: moved to plan 0009 | done |
 | 10 | One installation, several displays | done |
-| 11 | Images made by the game | open |
+| 11 | Images made by the game: moved to plan 0009 | done |
 
 ## 1. Tracer
 
@@ -576,42 +576,15 @@ Built:
 
 ## 8. Figurehead
 
-Status: open
+Status: done
 
-Goal: when no game runs, the active display shows the figurehead, a game
-that shows the display and how to join. Comes after the field tests
-(part 9); until then the tracer is the figurehead.
-Details to be worked out; perhaps a QR code drawn from sprites, readable
-when the fog allows.
+Moved to [plan 0009](0009-phones-in-the-field-planned.md), part 3.
 
 ## 9. Field tests
 
-Status: open
+Status: done
 
-Goal: what the prototype did not cover.
-
-- Android Chrome and iPhone Safari: connection, the wheel (its direction,
-  the iOS sign, the sensor permission and the fallback without a sensor).
-- What pictures (part 11) cost the input with many phones; the default
-  budget per phone.
-- Several phones on one display at once.
-- A checklist for event networks: WLAN clients reach the wired LAN over
-  UDP, no client isolation in the way.
-
-First findings, with an iPhone through harbour over HTTPS:
-
-- The page asked for the motion sensor on the first `pointerdown`, which
-  is no user activation for a touch: Safari refused without asking, and
-  the page never asked again. It now asks on `pointerup`, `touchend` and
-  `click`, again on every tap until the browser answers.
-- A global `function orientation()` of the page hid `window.orientation`:
-  where `screen.orientation.angle` was 0 or missing, the wheel's angle
-  was `NaN` and the wheel stood still. Renamed; 0 counts as an angle now.
-- iOS was told by `DeviceMotionEvent.requestPermission`, which Chrome has
-  too, so Android would have steered the wrong way round. Now by the user
-  agent (and iPadOS by its touch points).
-- `#debug` in the page's address shows what the sensor says: permission,
-  events, raw gravity, the screen's angle, the wheel's degrees and value.
+Moved to [plan 0009](0009-phones-in-the-field-planned.md), part 1.
 
 ## 10. One installation, several displays
 
@@ -674,29 +647,16 @@ Notes:
 
 ## 11. Images made by the game
 
-Status: open
+Status: done
 
-Goal: a game paints images while it runs and shows them on the phones, as
-[ADR 23](../adr/0023-images-made-by-the-game.md) says.
-
-- Luau: `pg.canvas(width, height)` with pixels, rectangles and frames of
-  the game's images drawn on it; `pg.picture(name, canvas)`, replacing and
-  removing by name; canvas pixels counted against the script's memory.
-- helm: encodes pictures and the manifest's phone images as PNG; answers
-  with pictures made and removed. Limits: 512×512 pixels and 64 frames a
-  picture, 256 pictures and phone images, 4 MiB of PNG together, in place
-  of the 256 KiB of part 5.
-- captain and gangway: the newest picture of each name, outside the rig;
-  a phone gets only versions it has not got, within a budget per phone
-  (64 KiB/s by default, configurable), after layout and settings.
-- Page: pictures replaced and removed; controls showing them redrawn.
-- Part 9 measures what pictures cost the input in a full WLAN and sets the
-  budget.
+Moved to [plan 0009](0009-phones-in-the-field-planned.md), part 2.
 
 ## Decided
 
 - harbour on the internet, gangway in the LAN next to the captain, WebRTC
-  between phones and gangway (ADR 18). Without internet no game.
+  between phones and gangway (ADR 18). Without internet no game. Since
+  [ADR 31](../adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)
+  gangway runs inside the captain.
 - harbour runs on `tiny_http`, a thread per request; gangway long-polls it
   for offers.
 - Input as state at a fixed rate on the unreliable channel (ADR 19).
@@ -720,6 +680,12 @@ Goal: a game paints images while it runs and shows them on the phones, as
 
 ## Open questions
 
-- str0m's DTLS pulls in aws-lc-rs (C code) even with `rust-crypto`; check
-  whether a pure Rust build is possible, or accept it.
-- What the figurehead shows (part 8).
+Answered:
+
+- str0m's DTLS pulls in aws-lc-rs (C code) even with `rust-crypto`:
+  accepted, and aws-lc-rs is the cryptography everywhere
+  ([ADR 31](../adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)).
+
+Moved to [plan 0009](0009-phones-in-the-field-planned.md):
+
+- What the figurehead shows.

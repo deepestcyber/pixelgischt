@@ -1,6 +1,6 @@
   # Captain
 
-Status: active
+Status: completed
 
 The captain is the central process: it knows the display, the sailors log in
 to it, and the game runs on it. This plan builds the captain, the protocol
@@ -30,8 +30,8 @@ Status values: `open`, `in progress`, `done`.
 | 5 | Game host: Luau sandbox, tick loop, game interface, development input | done |
 | 6 | Pioneer game Pixel Pirates on drydock | done |
 | 7 | Several sailors: logging in and out, spreading the sprites | done |
-| 8 | World model, for the Labyrinth: designed, perhaps its own plan | open |
-| 9 | Measurements: latency, messages, load, visibility | in progress |
+| 8 | World model, for the Labyrinth: designed, perhaps its own plan | done |
+| 9 | Measurements: latency, messages, load, visibility | done |
 
 ## 1. Tracer
 
@@ -366,7 +366,7 @@ Done, by [ADR 17](../adr/0017-spreading-sprites-over-the-crew.md):
 
 ## 8. World model
 
-Status: open
+Status: done
 
 Goal: a design for games that send views of a world rather than single
 sprites, starting from the Labyrinth.
@@ -383,7 +383,7 @@ and dark sprites, seen by lanterns, with sprites drawn whole above.
 
 ## 9. Measurements
 
-Status: in progress
+Status: done
 
 Goal: numbers for what the design costs, recorded in this plan.
 
@@ -486,8 +486,8 @@ less where the display is shared):
   the sailor. Counting all sailors as equal is right while their links
   are alike.
 
-Still to measure: the clock on a LAN, which needs two hosts; waiting for
-them.
+The clock on a LAN needs two hosts; it moved to the field tests of
+[plan 0009](0009-phones-in-the-field-planned.md), part 4.
 
 ## Decided
 
@@ -501,17 +501,24 @@ them.
 - **Display size from the display** (`SIZE`), handed to the game; wakes in
   black.
 - **Controllers later**: smartphones in the browser are their own plan,
-  [plan 0005](0005-gangway-active.md).
+  [plan 0005](0005-gangway-completed.md).
 - **One game at a time** on a display.
 - **Development input** as lines of text to a port of the captain, shaped
   like the controls of ADR 15.
 
 ## Open questions
 
-- Protocol format and framing: for the ADR in part 2.
-- How the sailor tells the captain what it can take, for spreading the
-  sprites: pixels per second measured, or only counts. Part 7 counts all
-  sailors as equal (ADR 17); part 9 measures.
+Answered:
+
+- Protocol format and framing: postcard in length-prefixed frames
+  ([ADR 9](../adr/0009-binary-protocol-with-postcard.md)).
+- How the sailor tells the captain what it can take: it does not; all
+  sailors count as equal
+  ([ADR 17](../adr/0017-spreading-sprites-over-the-crew.md)), and part 9
+  found the network or the display, not the sailor, to be the limit.
+
+Left open, until a game needs it:
+
 - Scaling and rotating: sprites draw their images transformed, which
   overturns plan 0002's "no scaling in the sailor". Which part brings it,
   how it appears in the protocol (with `PLACE`, or its own message), and

@@ -3,7 +3,7 @@
 //! answers them, keeps the data channels, and hands what the players do to
 //! the captain's game loop through a [`Deck`].
 //!
-//! See `docs/development/0005-gangway-active.md` and part 5 of
+//! See `docs/development/0005-gangway-completed.md` and part 5 of
 //! `docs/development/0008-harbour-administration-active.md`.
 
 use std::sync::Arc;
