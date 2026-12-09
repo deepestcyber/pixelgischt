@@ -433,7 +433,7 @@ mod tests {
             fps: 2.0,
             end: End::Remove,
         });
-        assert_eq!(chart.prune(999), []);
+        assert_eq!(chart.prune(999), Vec::<u32>::new());
         assert_eq!(chart.len(), 3);
         assert_eq!(chart.prune(1_000), [1]);
         assert_eq!(chart.len(), 2);

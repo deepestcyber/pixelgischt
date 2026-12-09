@@ -9,20 +9,19 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use pixelgischt::controller::{
     Class, Controller, Layout, MAX_CONTROLS, MAX_NAME, MOTION, Picture, Setting,
 };
 use pixelgischt::game::Input;
-use pixelgischt::gangway::Hail;
 use pixelgischt::quarters::{self, Request, Status};
 use serde::{Deserialize, Serialize};
 use str0m::channel::ChannelId;
 
 use crate::board::{Board, Tickets, View};
 use crate::link::{Happening, Link, LinkError};
+use crate::{Deck, Hail};
 
 /// The version of the messages between page and gangway. The page sends its
 /// own in `hello`.
@@ -43,6 +42,17 @@ pub const CHUNK: usize = 16 * 1024;
 /// The most bytes waiting to go to a phone; a phone further behind is let
 /// go.
 pub const MAX_WAITING: usize = 2 << 20;
+
+/// The most bytes of one message from a phone; a phone that sends a longer
+/// one is let go. The longest the page sends, the state of
+/// [`MAX_CONTROLS`] controls with names of [`MAX_NAME`] bytes, is about a
+/// kibibyte.
+pub const MAX_MESSAGE: usize = 8 * 1024;
+
+/// The most messages a phone may send in one second, on both channels; a
+/// phone that sends more is let go. The page sends its state once a frame,
+/// up to the 240 frames of the fastest screens.
+pub const MAX_RATE: u32 = 500;
 
 /// From phone to gangway, on `ctl`.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -253,6 +263,36 @@ pub enum PhoneError {
     Link(#[from] LinkError),
     #[error("the phone takes too long to take what it is sent")]
     Behind,
+    #[error("the phone sent a message of {0} bytes")]
+    TooLong(usize),
+    #[error("the phone sends more than {MAX_RATE} messages a second")]
+    Flood,
+}
+
+/// Counts a phone's messages in windows of a second.
+#[derive(Debug)]
+struct Rate {
+    since: Instant,
+    count: u32,
+}
+
+impl Rate {
+    fn new(now: Instant) -> Rate {
+        Rate {
+            since: now,
+            count: 0,
+        }
+    }
+
+    /// Counts one message at `now`; false when it is one too many.
+    fn count(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.since) >= Duration::from_secs(1) {
+            self.since = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= MAX_RATE
+    }
 }
 
 /// What waits to go to the phone on `ctl`, in order: text and binary
@@ -324,7 +364,7 @@ fn update(
     again: bool,
     shown: &mut Shown,
     outbox: &mut Outbox,
-    hails: &Sender<Hail>,
+    deck: &Deck,
 ) -> bool {
     let version = board.version();
     if !again && shown.seen.is_some_and(|(_, v)| v == version) {
@@ -352,7 +392,7 @@ fn update(
         }
         *shown = Shown::default();
         // A new game learns of the phone's sensor.
-        if !tell_motion(hails, player, motion) {
+        if !tell_motion(deck, player, motion) {
             return false;
         }
     }
@@ -403,26 +443,24 @@ fn whole(settings: &BTreeMap<String, Setting>) -> BTreeMap<String, Setting> {
 
 /// Tells the captain that `player` is aboard at `display`, called `name`;
 /// false when the captain is gone.
-fn aboard(hails: &Sender<Hail>, player: u32, display: &str, name: String) -> bool {
+fn aboard(deck: &Deck, player: u32, display: &str, name: String) -> bool {
     let display = display.to_string();
-    hails
-        .send(Hail::Aboard {
-            player,
-            display,
-            name,
-        })
-        .is_ok()
+    deck(Hail::Aboard {
+        player,
+        display,
+        name,
+    })
 }
 
 /// Tells the game whether `player`'s phone has a motion sensor; false when
 /// the captain is gone.
-fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
+fn tell_motion(deck: &Deck, player: u32, motion: bool) -> bool {
     let input = Input {
         player,
         control: MOTION.into(),
         value: if motion { 1.0 } else { 0.0 },
     };
-    hails.send(Hail::Input(input)).is_ok()
+    deck(Hail::Input(input))
 }
 
 /// Has harbour redeem an operator ticket: the admin whose it is, if it
@@ -430,7 +468,7 @@ fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
 pub type Operator<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Serves a phone opened at `display` until it goes, the captain is gone
-/// (`hails` closed) or `stop` is set. Its hello names its ticket, which
+/// (`deck` says so) or `stop` is set. Its hello names its ticket, which
 /// makes it a player and brings it aboard; then, once per tick of the game
 /// on `board`, it is brought up to date and its controls become input. An
 /// end comes to the captain only once `operator` redeemed its ticket.
@@ -439,7 +477,7 @@ pub fn serve(
     display: &str,
     board: &Board,
     tickets: &Tickets,
-    hails: &Sender<Hail>,
+    deck: &Deck,
     operator: Operator,
     stop: &AtomicBool,
 ) -> Result<(), PhoneError> {
@@ -451,11 +489,20 @@ pub fn serve(
     let mut motion = false;
     let mut again = false;
     let mut next = Instant::now();
+    let mut rate = Rate::new(next);
     while !stop.load(Ordering::Relaxed) {
         let wait = next
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(1));
         for happening in link.poll(wait)? {
+            if let Happening::Data { data, .. } = &happening {
+                if data.len() > MAX_MESSAGE {
+                    return Err(PhoneError::TooLong(data.len()));
+                }
+                if !rate.count(Instant::now()) {
+                    return Err(PhoneError::Flood);
+                }
+            }
             match happening {
                 Happening::Open { id, label } if label == CONTROL => ctl = Some(id),
                 Happening::Open { id, label } if label == INPUT => state = Some(id),
@@ -493,7 +540,7 @@ pub fn serve(
                                 "gangway: player {player} ({name}) is aboard at display {display}"
                             );
                             controls = Some(Controls::new(player));
-                            if !aboard(hails, player, display, name) {
+                            if !aboard(deck, player, display, name) {
                                 return Ok(());
                             }
                         }
@@ -503,7 +550,7 @@ pub fn serve(
                     Ok(FromPhone::Name(given)) if controls.is_some() => {
                         let player = controls.as_ref().expect("checked").player;
                         let name = quarters::name(&given, player);
-                        if !aboard(hails, player, display, name) {
+                        if !aboard(deck, player, display, name) {
                             return Ok(());
                         }
                     }
@@ -511,7 +558,7 @@ pub fn serve(
                     Ok(FromPhone::Request(Request::End)) => {}
                     Ok(FromPhone::Request(request)) if controls.is_some() => {
                         let player = controls.as_ref().expect("checked").player;
-                        if hails.send(Hail::Request { player, request }).is_err() {
+                        if !deck(Hail::Request { player, request }) {
                             return Ok(());
                         }
                     }
@@ -523,7 +570,7 @@ pub fn serve(
                         };
                         println!("gangway: admin {admin} ends, on player {player}'s phone");
                         let request = Request::End;
-                        if hails.send(Hail::Request { player, request }).is_err() {
+                        if !deck(Hail::Request { player, request }) {
                             return Ok(());
                         }
                     }
@@ -531,7 +578,7 @@ pub fn serve(
                         motion = sensor;
                         again = true;
                         let player = controls.as_ref().expect("checked").player;
-                        if !tell_motion(hails, player, motion) {
+                        if !tell_motion(deck, player, motion) {
                             return Ok(());
                         }
                     }
@@ -567,13 +614,13 @@ pub fn serve(
             again,
             &mut shown,
             &mut outbox,
-            hails,
+            deck,
         ) {
             return Ok(());
         }
         again = false;
         for event in controls.tick(shown.view.layout.as_ref(), &shown.view.settings) {
-            if hails.send(Hail::Input(event)).is_err() {
+            if !deck(Hail::Input(event)) {
                 return Ok(());
             }
         }
@@ -585,6 +632,18 @@ pub fn serve(
 mod tests {
     use super::*;
     use pixelgischt::controller::{Control, Kind};
+
+    #[test]
+    fn a_rate_counts_within_a_second() {
+        let start = Instant::now();
+        let mut rate = Rate::new(start);
+        for _ in 0..MAX_RATE {
+            assert!(rate.count(start));
+        }
+        assert!(!rate.count(start + Duration::from_millis(999)));
+        // A new second, a new count.
+        assert!(rate.count(start + Duration::from_secs(1)));
+    }
 
     fn control(name: &str, kind: Kind, range: [f32; 2]) -> Control {
         Control {

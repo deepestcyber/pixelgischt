@@ -7,6 +7,8 @@ edition.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
+# Holds the players' phones, in the captain (ADR 31).
+gangway = { path = "../gangway" }
 helm = { path = "../helm" }
 pixelgischt.workspace = true
 serde.workspace = true

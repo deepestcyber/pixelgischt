@@ -6,7 +6,6 @@ pub mod color;
 pub mod controller;
 pub mod display;
 pub mod game;
-pub mod gangway;
 pub mod image;
 pub mod light;
 pub mod load;

@@ -1,36 +1,33 @@
-//! The link to gangway (ADR 18): gangway logs in over TCP, learns the
-//! displays' names, the tick rate, the state of play, the controller of the
-//! game running and what the game set on it (ADR 22), and passes on what
-//! the players do and ask for on their phones.
+//! gangway in the captain (ADR 31): the phones' threads read the state of
+//! play, the controller of the game running and what the game set on it
+//! (ADR 22) from gangway's board, which mirrors the bridge's notice, and
+//! hand what the players do and ask for to the bridge through a bounded
+//! channel.
 
-use std::io::{BufReader, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use gangway::board::Board;
+use gangway::dock::{self, Dock};
+use gangway::{Deck, Hail};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
-use pixelgischt::gangway::{Hail, Signal, VERSION};
-use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
 use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
 
 use crate::bridge::Call;
 
-#[derive(Debug, thiserror::Error)]
-pub enum GangwayError {
-    #[error(transparent)]
-    Protocol(#[from] ProtocolError),
-    #[error("the first message was not Hello")]
-    NoHello,
-    #[error("gangway speaks version {0}, the captain {VERSION}")]
-    Version(u32),
-}
-
-/// How often a gangway's writer looks whether its reader is done.
+/// How often the mirror looks whether it is to stop.
 const LOOK: Duration = Duration::from_millis(100);
+
+/// The most calls waiting for the bridge, from the phones and the input
+/// port together. The bridge takes them all each tick; when it falls this
+/// far behind, the phones' input is dropped.
+pub const CALLS: usize = 4096;
 
 /// The controller of the game running and what the game set on it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -130,167 +127,119 @@ impl Notice {
     }
 }
 
-/// What a gangway is told on login.
-#[derive(Clone, Debug)]
-pub struct Terms {
-    /// The displays' names.
-    pub displays: Vec<String>,
-    /// The game's ticks a second.
-    pub rate: u32,
-}
-
-/// Takes gangway connections on `listener`, tells them the `terms` and the
-/// controllers posted on `notice`, and sends their calls on `input`, one
-/// thread for each connection.
-pub fn listen(listener: TcpListener, terms: Terms, notice: Arc<Notice>, input: Sender<Call>) {
-    for stream in listener.incoming() {
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(e) => {
-                eprintln!("captain: accepting gangway: {e}");
-                continue;
-            }
-        };
-        let peer = stream
-            .peer_addr()
-            .map_or_else(|_| "?".to_string(), |a| a.to_string());
-        println!("captain: gangway {peer} logs in");
-        let (input, terms, notice) = (input.clone(), terms.clone(), Arc::clone(&notice));
-        let spawned = thread::Builder::new()
-            .name(format!("gangway-{peer}"))
-            .spawn(move || match serve(stream, terms, &notice, &input) {
-                Ok(()) => println!("captain: gangway {peer} done"),
-                Err(e) => eprintln!("captain: gangway {peer}: {e}"),
-            });
-        if let Err(e) = spawned {
-            eprintln!("captain: starting a gangway thread: {e}");
-        }
-    }
-}
-
-/// Serves one gangway until it goes or the captain does.
-pub fn serve(
-    stream: TcpStream,
-    terms: Terms,
-    notice: &Notice,
-    input: &Sender<Call>,
-) -> Result<(), GangwayError> {
-    let mut out = stream.try_clone().map_err(ProtocolError::from)?;
-    let mut from = BufReader::new(stream.try_clone().map_err(ProtocolError::from)?);
-    match read_frame::<Hail>(&mut from)? {
-        Some(Hail::Hello { version }) if version == VERSION => {
-            let Terms { displays, rate } = terms;
-            write_frame(&mut out, &Signal::Welcome { displays, rate })?;
-        }
-        Some(Hail::Hello { version }) => {
-            let reason = format!("the captain speaks version {VERSION}");
-            write_frame(&mut out, &Signal::Refused { reason })?;
-            return Err(GangwayError::Version(version));
-        }
-        Some(_) => return Err(GangwayError::NoHello),
-        None => return Ok(()),
-    }
-    let done = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let reader = scope.spawn(|| {
-            let heard = hear(&mut from, input);
-            done.store(true, Ordering::Relaxed);
-            heard
-        });
-        let told = tell(&mut out, notice, &done);
-        // Ends the reader's read, should gangway still be there.
-        let _ = stream.shutdown(Shutdown::Both);
-        let heard = reader.join().expect("the reader does not panic");
-        heard.and(told)
+/// Hands the phones' hails to the bridge on `calls`. Input that finds the
+/// channel full is dropped: it would be stale by the time the bridge took
+/// it. A player coming aboard or asking for something waits for room.
+pub fn deck(calls: SyncSender<Call>) -> Deck {
+    Arc::new(move |hail| match hail {
+        Hail::Input(input) => match calls.try_send(Call::Input(input)) {
+            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        },
+        Hail::Aboard {
+            player,
+            display,
+            name,
+        } => calls
+            .send(Call::Aboard {
+                player,
+                display,
+                name,
+            })
+            .is_ok(),
+        Hail::Request { player, request } => calls.send(Call::Request { player, request }).is_ok(),
     })
 }
 
-/// Passes gangway's hails on until it goes.
-fn hear(from: &mut BufReader<TcpStream>, input: &Sender<Call>) -> Result<(), GangwayError> {
-    while let Some(hail) = read_frame::<Hail>(from)? {
-        let call = match hail {
-            Hail::Input(event) => Call::Input(event),
-            Hail::Aboard {
-                player,
-                display,
-                name,
-            } => Call::Aboard {
-                player,
-                display,
-                name,
-            },
-            Hail::Request { player, request } => Call::Request { player, request },
-            Hail::Hello { .. } => return Err(GangwayError::NoHello),
-        };
-        // The captain is going: nothing to play for.
-        if input.send(call).is_err() {
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
-/// Sends the state of play, the controller posted and what is set on it,
-/// and the statistics if there are any yet, then every change, until
-/// `done`: a new controller when a game starts, all that is set whenever it
-/// changes, the state of play and the statistics whenever they change.
-fn tell(out: &mut impl Write, notice: &Notice, done: &AtomicBool) -> Result<(), GangwayError> {
+/// Posts on `board` what is posted on `notice`, and every change, until
+/// `stop` is set: a new controller when a game starts, what is set on it
+/// whenever it changes, the state of play and the statistics whenever they
+/// change.
+pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     let mut told = notice.read();
-    write_frame(out, &Signal::Status((*told.status).clone()))?;
-    write_frame(out, &controller(&told))?;
-    write_frame(out, &Signal::Rig(told.rig.clone()))?;
+    board.status((*told.status).clone());
+    board.post((*told.controller).clone(), (*told.pictures).clone());
+    board.rig(told.rig.clone());
     if *told.stats != Stats::default() {
-        write_frame(out, &Signal::Stats((*told.stats).clone()))?;
+        board.stats((*told.stats).clone());
     }
-    while !done.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) {
         let Some(posted) = notice.wait(told.version, LOOK) else {
             continue;
         };
         if posted.status != told.status {
-            write_frame(out, &Signal::Status((*posted.status).clone()))?;
+            board.status((*posted.status).clone());
         }
         if posted.game != told.game {
-            write_frame(out, &controller(&posted))?;
-            write_frame(out, &Signal::Rig(posted.rig.clone()))?;
-        } else if posted.rig != told.rig {
-            write_frame(out, &Signal::Rig(posted.rig.clone()))?;
+            board.post((*posted.controller).clone(), (*posted.pictures).clone());
+        }
+        if posted.game != told.game || posted.rig != told.rig {
+            board.rig(posted.rig.clone());
         }
         if posted.stats != told.stats {
-            write_frame(out, &Signal::Stats((*posted.stats).clone()))?;
+            board.stats((*posted.stats).clone());
         }
         told = posted;
     }
-    Ok(())
 }
 
-fn controller(posted: &Posted) -> Signal {
-    Signal::Controller {
-        controller: (*posted.controller).clone(),
-        pictures: (*posted.pictures).clone(),
+/// Where gangway finds harbour and where the phones find gangway.
+#[derive(Clone, Debug)]
+pub struct Harbour {
+    /// harbour's URL.
+    pub url: String,
+    /// The installation's token.
+    pub token: String,
+    /// The address the phones send to: the host candidate of each answer.
+    pub phones: IpAddr,
+}
+
+/// Starts gangway in the captain: the mirror of `notice`, the statistics
+/// for harbour, and the dock, which serves the phones at the `displays`
+/// and hands what they do to `calls`. The phones turn their state into
+/// input `rate` times a second. Runs until `stop` is set.
+pub fn start(
+    harbour: &Harbour,
+    displays: Vec<String>,
+    rate: u32,
+    notice: &Arc<Notice>,
+    calls: SyncSender<Call>,
+    stop: &Arc<AtomicBool>,
+) -> io::Result<()> {
+    let board = Arc::new(Board::new());
+    board.welcome(displays, rate);
+    {
+        let (notice, board, stop) = (Arc::clone(notice), Arc::clone(&board), Arc::clone(stop));
+        thread::Builder::new()
+            .name("mirror".into())
+            .spawn(move || mirror(&notice, &board, &stop))?;
     }
+    {
+        let dock = Dock::new(&harbour.url, &harbour.token);
+        let (board, stop) = (Arc::clone(&board), Arc::clone(stop));
+        thread::Builder::new()
+            .name("report".into())
+            .spawn(move || dock::report(&dock, &board, dock::STATS_INTERVAL, &stop))?;
+    }
+    {
+        let dock = Dock::new(&harbour.url, &harbour.token);
+        let (ip, deck, stop) = (harbour.phones, deck(calls), Arc::clone(stop));
+        thread::Builder::new()
+            .name("dock".into())
+            .spawn(move || dock::run(&dock, ip, &board, &deck, &stop))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gangway::board::View;
     use pixelgischt::controller::{Control, Kind, Layout, Setting, Value};
     use pixelgischt::game::Input;
     use pixelgischt::quarters::{Phase, Request};
     use std::sync::mpsc;
-
-    fn start() -> (TcpStream, mpsc::Receiver<Call>, Arc<Notice>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (send, events) = mpsc::channel();
-        let terms = Terms {
-            displays: vec!["hall".to_string(), "foyer".to_string()],
-            rate: 30,
-        };
-        let notice = Arc::new(Notice::new());
-        let posted = Arc::clone(&notice);
-        thread::spawn(move || listen(listener, terms, posted, send));
-        (TcpStream::connect(addr).unwrap(), events, notice)
-    }
+    use std::time::Instant;
 
     fn turn(player: u32) -> Input {
         Input {
@@ -337,160 +286,174 @@ mod tests {
         }
     }
 
-    fn rig(changes: &[Change]) -> Rig {
-        let mut rig = Rig::default();
-        for change in changes {
-            rig.apply(change);
-        }
-        rig
+    /// What player 1 sees of `hull`.
+    fn hull_of(board: &Board) -> Option<Setting> {
+        let View { settings, .. } = board.view(1, false);
+        settings.get("hull").cloned()
     }
 
-    fn next(gangway: &mut TcpStream) -> Signal {
-        read_frame::<Signal>(gangway).unwrap().expect("a signal")
-    }
-
-    /// Says hello and reads the welcome, the state of play, the controller
-    /// posted and what is set on it.
-    fn greet(gangway: &mut TcpStream) -> (Controller, Rig) {
-        write_frame(gangway, &Hail::Hello { version: VERSION }).unwrap();
-        assert_eq!(
-            read_frame::<Signal>(gangway).unwrap(),
-            Some(Signal::Welcome {
-                displays: vec!["hall".into(), "foyer".into()],
-                rate: 30,
-            })
+    /// A notice mirrored onto a board, until the returned flag is set.
+    fn mirrored() -> (Arc<Notice>, Arc<Board>, Arc<AtomicBool>) {
+        let (notice, board, stop) = (
+            Arc::new(Notice::new()),
+            Arc::new(Board::new()),
+            Arc::new(AtomicBool::new(false)),
         );
-        assert!(matches!(next(gangway), Signal::Status(_)));
-        let controller = match next(gangway) {
-            Signal::Controller { controller, .. } => controller,
-            other => panic!("{other:?}"),
-        };
-        match next(gangway) {
-            Signal::Rig(rig) => (controller, rig),
-            other => panic!("{other:?}"),
+        {
+            let (notice, board, stop) =
+                (Arc::clone(&notice), Arc::clone(&board), Arc::clone(&stop));
+            thread::spawn(move || mirror(&notice, &board, &stop));
+        }
+        (notice, board, stop)
+    }
+
+    /// Waits until `seen` holds of `board`.
+    fn until(board: &Board, seen: impl Fn(&Board) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !seen(board) {
+            assert!(Instant::now() < deadline, "the board never showed it");
+            thread::sleep(Duration::from_millis(5));
         }
     }
 
     #[test]
-    fn tells_the_terms_and_passes_input_on() {
-        let (mut gangway, events, _notice) = start();
-        assert_eq!(greet(&mut gangway), (Controller::default(), Rig::default()));
-        let aboard = Hail::Aboard {
+    fn the_board_mirrors_each_new_controller_and_what_is_set_on_it() {
+        let (notice, board, stop) = mirrored();
+        notice.post(controller("turn"), vec![picture()]);
+        notice.change(&[hull(0.5)]);
+        until(&board, |b| {
+            *b.game().controller == controller("turn") && hull_of(b).is_some()
+        });
+        assert_eq!(*board.game().pictures, vec![picture()]);
+        assert_eq!(
+            hull_of(&board).and_then(|s| s.value),
+            Some(Value::Number(0.5))
+        );
+        notice.change(&[hull(0.25)]);
+        until(&board, |b| {
+            hull_of(b).and_then(|s| s.value) == Some(Value::Number(0.25))
+        });
+        // Another game: its controller and nothing set.
+        let before = board.game().n;
+        notice.post(controller("fire"), vec![]);
+        until(&board, |b| b.game().n == before + 1);
+        assert_eq!(*board.game().controller, controller("fire"));
+        assert_eq!(hull_of(&board), None);
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn what_was_posted_before_the_mirror_started_is_on_the_board() {
+        let notice = Arc::new(Notice::new());
+        notice.post(controller("turn"), vec![]);
+        notice.change(&[hull(1.0)]);
+        let board = Board::new();
+        let stop = AtomicBool::new(true);
+        mirror(&notice, &board, &stop);
+        assert_eq!(*board.game().controller, controller("turn"));
+        assert_eq!(
+            hull_of(&board).and_then(|s| s.value),
+            Some(Value::Number(1.0))
+        );
+        assert_eq!(board.latest_stats(), (0, None));
+    }
+
+    #[test]
+    fn the_board_mirrors_the_state_of_play_and_the_statistics() {
+        let (notice, board, stop) = mirrored();
+        let running = Status {
+            display: "hall".into(),
+            games: vec![],
+            phase: Phase::Running {
+                game: "race".into(),
+                display: "hall".into(),
+                seats: vec![],
+                waiting: vec![],
+            },
+            queue: vec![],
+        };
+        notice.status(running.clone());
+        until(&board, |b| *b.game().status == running);
+        let stats = Stats {
+            display: "hall".into(),
+            ..Stats::default()
+        };
+        notice.stats(stats.clone());
+        until(&board, |b| b.latest_stats().1.is_some());
+        assert_eq!(board.latest_stats().1.as_deref(), Some(&stats));
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn the_deck_hands_hails_to_the_bridge() {
+        let (calls, bridge) = mpsc::sync_channel(CALLS);
+        let deck = deck(calls);
+        assert!(deck(Hail::Aboard {
             player: 1,
             display: "foyer".into(),
             name: "Anna".into(),
-        };
-        write_frame(&mut gangway, &aboard).unwrap();
-        let request = Hail::Request {
+        }));
+        assert!(deck(Hail::Request {
             player: 1,
             request: Request::Join,
+        }));
+        assert!(deck(Hail::Input(turn(1))));
+        assert_eq!(
+            bridge.try_iter().collect::<Vec<_>>(),
+            [
+                Call::Aboard {
+                    player: 1,
+                    display: "foyer".into(),
+                    name: "Anna".into(),
+                },
+                Call::Request {
+                    player: 1,
+                    request: Request::Join,
+                },
+                Call::Input(turn(1)),
+            ]
+        );
+        drop(bridge);
+        assert!(!deck(Hail::Input(turn(1))));
+        assert!(!deck(Hail::Request {
+            player: 1,
+            request: Request::Leave,
+        }));
+    }
+
+    #[test]
+    fn input_that_finds_the_bridge_behind_is_dropped_and_requests_wait() {
+        let (calls, bridge) = mpsc::sync_channel(2);
+        let deck = deck(calls);
+        for player in 1..=3 {
+            assert!(deck(Hail::Input(turn(player))));
+        }
+        let waiting = {
+            let deck = Arc::clone(&deck);
+            thread::spawn(move || {
+                deck(Hail::Request {
+                    player: 1,
+                    request: Request::Start,
+                })
+            })
         };
-        write_frame(&mut gangway, &request).unwrap();
-        write_frame(&mut gangway, &Hail::Input(turn(1))).unwrap();
-        write_frame(&mut gangway, &Hail::Input(turn(2))).unwrap();
-        let wait = Duration::from_secs(5);
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished(), "the request did not wait for room");
+        let taken: Vec<Call> = (0..3)
+            .map(|_| bridge.recv_timeout(Duration::from_secs(5)).unwrap())
+            .collect();
+        assert!(waiting.join().unwrap());
         assert_eq!(
-            events.recv_timeout(wait).unwrap(),
-            Call::Aboard {
-                player: 1,
-                display: "foyer".into(),
-                name: "Anna".into(),
-            }
+            taken,
+            [
+                Call::Input(turn(1)),
+                Call::Input(turn(2)),
+                Call::Request {
+                    player: 1,
+                    request: Request::Start,
+                },
+            ]
         );
-        assert_eq!(
-            events.recv_timeout(wait).unwrap(),
-            Call::Request {
-                player: 1,
-                request: Request::Join
-            }
-        );
-        assert_eq!(events.recv_timeout(wait).unwrap(), Call::Input(turn(1)));
-        assert_eq!(events.recv_timeout(wait).unwrap(), Call::Input(turn(2)));
-    }
-
-    #[test]
-    fn tells_each_new_controller_and_what_is_set_on_it() {
-        let (mut gangway, _events, notice) = start();
-        notice.post(controller("turn"), vec![picture()]);
-        notice.change(&[hull(0.5)]);
-        assert_eq!(greet(&mut gangway), (controller("turn"), rig(&[hull(0.5)])));
-        // Nothing new is no news.
-        notice.change(&[]);
-        notice.change(&[hull(0.5)]);
-        notice.change(&[hull(0.25)]);
-        assert_eq!(next(&mut gangway), Signal::Rig(rig(&[hull(0.25)])));
-        // Another game: its controller and an empty rig.
-        notice.post(controller("fire"), vec![]);
-        assert_eq!(
-            next(&mut gangway),
-            Signal::Controller {
-                controller: controller("fire"),
-                pictures: vec![]
-            }
-        );
-        assert_eq!(next(&mut gangway), Signal::Rig(Rig::default()));
-    }
-
-    #[test]
-    fn the_pictures_go_with_the_controller() {
-        let (mut gangway, _events, notice) = start();
-        notice.post(controller("turn"), vec![picture()]);
-        write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
-        next(&mut gangway);
-        next(&mut gangway);
-        assert_eq!(
-            next(&mut gangway),
-            Signal::Controller {
-                controller: controller("turn"),
-                pictures: vec![picture()]
-            }
-        );
-    }
-
-    #[test]
-    fn tells_the_state_of_play_when_it_changes() {
-        let (mut gangway, _events, notice) = start();
-        greet(&mut gangway);
-        let status = |phase| Status {
-            display: "hall".into(),
-            games: vec![],
-            phase,
-            queue: vec![],
-        };
-        // The same again is no news.
-        notice.status(Status::default());
-        let running = status(Phase::Running {
-            game: "race".into(),
-            display: "hall".into(),
-            seats: vec![],
-            waiting: vec![],
-        });
-        notice.status(running.clone());
-        assert_eq!(next(&mut gangway), Signal::Status(running));
-        notice.post(controller("fire"), vec![]);
-        assert!(matches!(next(&mut gangway), Signal::Controller { .. }));
-    }
-
-    #[test]
-    fn tells_the_statistics_when_they_change() {
-        let stats = |display: &str| Stats {
-            display: display.into(),
-            ..Stats::default()
-        };
-        let (mut gangway, _events, notice) = start();
-        greet(&mut gangway);
-        // The same again is no news.
-        notice.stats(Stats::default());
-        notice.stats(stats("hall"));
-        assert_eq!(next(&mut gangway), Signal::Stats(stats("hall")));
-        notice.stats(stats("hall"));
-        notice.stats(stats("foyer"));
-        assert_eq!(next(&mut gangway), Signal::Stats(stats("foyer")));
-        // A gangway that logs in later gets them after the rest.
-        let (mut later, _events, notice) = start();
-        notice.stats(stats("hall"));
-        greet(&mut later);
-        assert_eq!(next(&mut later), Signal::Stats(stats("hall")));
     }
 
     #[test]
@@ -510,34 +473,8 @@ mod tests {
             .wait(news.version, Duration::from_millis(10))
             .unwrap();
         assert_eq!(more.game, news.game);
-        assert_eq!(more.rig, rig(&[hull(1.0)]));
-    }
-
-    #[test]
-    fn refuses_another_version() {
-        let (mut gangway, events, _notice) = start();
-        write_frame(&mut gangway, &Hail::Hello { version: 99 }).unwrap();
-        assert!(matches!(
-            read_frame::<Signal>(&mut gangway).unwrap(),
-            Some(Signal::Refused { .. })
-        ));
-        assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), None);
-        assert!(events.try_recv().is_err());
-    }
-
-    #[test]
-    fn input_before_hello_ends_the_connection() {
-        let (mut gangway, events, _notice) = start();
-        write_frame(&mut gangway, &Hail::Input(turn(1))).unwrap();
-        assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), None);
-        assert!(events.try_recv().is_err());
-    }
-
-    #[test]
-    fn a_second_hello_ends_the_connection() {
-        let (mut gangway, _events, _notice) = start();
-        greet(&mut gangway);
-        write_frame(&mut gangway, &Hail::Hello { version: VERSION }).unwrap();
-        assert_eq!(read_frame::<Signal>(&mut gangway).unwrap(), None);
+        let mut rig = Rig::default();
+        rig.apply(&hull(1.0));
+        assert_eq!(more.rig, rig);
     }
 }

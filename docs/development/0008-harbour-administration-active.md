@@ -33,7 +33,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Installations: tokens from the database, display names unique | done |
 | 3 | Admins: accounts, login, sessions, the admin pages | done |
 | 4 | Admins as operators: tickets in place of the operator's token | done |
-| 5 | gangway in the captain, the phones bounded | open |
+| 5 | gangway in the captain, the phones bounded | done |
 | 6 | The captain's key: registered in harbour, login by challenge | open |
 | 7 | Displays in harbour: entered by admins, fetched by the captain | open |
 | 8 | Statistics in harbour, the tick rate in the game | open |
@@ -185,7 +185,7 @@ Built:
 
 ## 5. gangway in the captain
 
-Status: open
+Status: done
 
 Goal: the captain holds the phones itself; port 1342 and the `gangway`
 binary go, and no phone can stop the game.
@@ -205,6 +205,38 @@ binary go, and no phone can stop the game.
   redeemed from the captain.
 - Docs: protocol, interface, the NixOS module and the README lose the
   separate gangway; gangway's `--ip` becomes the captain's.
+
+Built:
+
+- `gangway` is a library only: `gangway::Hail` (input, aboard, request)
+  and `gangway::Deck`, a function the phones hand their hails to. The
+  `gangway` binary, `gangway::captain`, `gangway::config`,
+  `pixelgischt::gangway` (the frames `Hail` and `Signal`) and the TCP side
+  `captain::gangway::listen` are gone, and with them port 1342 and
+  `--gangway`.
+- `captain::gangway`: the bridge's `Notice` stays; `mirror` posts it on
+  gangway's `Board`; `deck` hands hails to the bridge on a channel of
+  `CALLS` (4096), shared with the input port: input that finds it full is
+  dropped, `Aboard` and `Request` wait for room; `start` runs the mirror,
+  the statistics for harbour and the dock.
+- The captain: `--harbour URL` with `--announce-phones IP` (each needs the
+  other) and the installation's token in `CAPTAIN_TOKEN` until part 6;
+  without them, players play through the input port only.
+- Bounds: `MAX_PHONES` (64) held at once by `dock::Phones`, a count each
+  phone's thread holds until it ends, a panic included; further offers get
+  no answer. A message over `MAX_MESSAGE` (8 KiB) or more than `MAX_RATE`
+  (500) messages a second lets the phone go, as falling `MAX_WAITING`
+  behind did already. The board's locks are taken and given back within
+  its own methods, never around a call into str0m, and they survive a
+  panic elsewhere.
+- Tests: the mirror, the deck with a full channel, the phones' count with
+  a panicking thread, the rate window, a phone with too long a message and
+  one that floods; the tracer and the statistics now run harbour and
+  gangway without the captain's TCP side.
+- Tried with harbour, drydock and the captain with `--harbour`: harbour
+  learnt the displays from the captain, a headless Chromium came aboard
+  and opened a lobby of Pixel Pirates; nothing listens on 1342.
+- The NixOS module had no gangway; nothing to change there.
 
 ## 6. The captain's key
 

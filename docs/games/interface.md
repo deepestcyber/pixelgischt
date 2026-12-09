@@ -387,17 +387,18 @@ name = "foyer"
 address = "10.0.0.6:1337"
 ```
 
-With phones, harbour and gangway join in. The phone has to reach this host in the LAN, and
-`--ip` is that address; Chromium on the same host works too, through the
-LAN address:
+With phones, harbour joins in, and the captain, started as below in place
+of the one above, holds the phones itself (gangway runs inside it). The
+phone has to reach this host in the LAN, and `--announce-phones` is that
+address; Chromium on the same host works too, through the LAN address:
 
 ```sh
 echo 'database = "harbour.sqlite"' > harbour.toml
 target/release/harbour --config harbour.toml installation add hall   # prints the token
 echo 'a long password' | target/release/harbour --config harbour.toml admin add me  # http://127.0.0.1:8787/admin
 target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/d/drydock
-GANGWAY_TOKEN=TOKEN target/release/gangway \
-    --harbour http://127.0.0.1:8787 --ip 192.168.1.20
+CAPTAIN_TOKEN=TOKEN target/release/captain \
+    --harbour http://127.0.0.1:8787 --announce-phones 192.168.1.20
 ```
 
 A phone needs harbour over HTTPS, so for phones harbour runs on a server

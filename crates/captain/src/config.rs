@@ -20,6 +20,7 @@
 //! ```
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
@@ -74,9 +75,17 @@ pub struct Config {
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1341")]
     pub input: String,
 
-    /// Where gangway logs in, which holds the players' phones, as HOST:PORT.
-    #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1342")]
-    pub gangway: String,
+    /// harbour's URL, such as `https://harbour.example.org`: with it, the
+    /// captain holds the players' phones, which find it through harbour.
+    /// The installation's token comes from the environment
+    /// (`CAPTAIN_TOKEN`), so it stays out of process lists. Without it,
+    /// players play only through the input port.
+    #[arg(long, value_name = "URL", requires = "announce_phones")]
+    pub harbour: Option<String>,
+
+    /// The captain's address in the LAN where phones reach it.
+    #[arg(long, value_name = "IP", requires = "harbour")]
+    pub announce_phones: Option<IpAddr>,
 
     /// A file to keep the sailors' totals in, so that they outlast the
     /// captain. By default they are kept only while it runs.
@@ -137,6 +146,10 @@ pub struct Games {
 }
 
 /// The figurehead where none is given.
+/// The environment variable that holds the installation's token for
+/// harbour.
+pub const TOKEN_VARIABLE: &str = "CAPTAIN_TOKEN";
+
 const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 
 /// The games on offer where none are given.
@@ -284,7 +297,8 @@ mod tests {
         assert_eq!(config.config, None);
         assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
-        assert_eq!(config.gangway, "127.0.0.1:1342");
+        assert_eq!(config.harbour, None);
+        assert_eq!(config.announce_phones, None);
         assert_eq!(config.stats().unwrap(), None);
     }
 
@@ -307,8 +321,10 @@ mod tests {
             "1",
             "--input",
             "0.0.0.0:3",
-            "--gangway",
-            "0.0.0.0:4",
+            "--harbour",
+            "https://h.example",
+            "--announce-phones",
+            "fd00::5",
             "--stats",
             "/var/totals",
         ])
@@ -327,12 +343,17 @@ mod tests {
                 config: None,
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
-                gangway: "0.0.0.0:4".into(),
+                harbour: Some("https://h.example".into()),
+                announce_phones: Some("fd00::5".parse().unwrap()),
                 stats: Some("/var/totals".into()),
             }
         );
         assert!(parse(&["--tick-rate", "0"]).is_err());
         assert!(parse(&["--tick-rate", "1001"]).is_err());
+        // harbour and the address for phones go together.
+        assert!(parse(&["--harbour", "https://h.example"]).is_err());
+        assert!(parse(&["--announce-phones", "10.0.0.5"]).is_err());
+        assert!(parse(&["--harbour", "h", "--announce-phones", "nonsense"]).is_err());
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {

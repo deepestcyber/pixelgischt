@@ -171,29 +171,37 @@ error. The sailor logs in again and gets everything anew.
 
 gangway holds the players' phones and passes on what they do
 ([ADR 18](adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md)).
-It connects to the captain (port 1342 by default) over TCP and speaks
-frames as above, with its own version (`pixelgischt::gangway::VERSION`, 1)
-and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
+It runs inside the captain
+([ADR 31](adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)):
+nothing between them goes over a network. Each phone has a thread of its
+own; it hands the captain a `Hail` (`gangway::Hail`) for what the player
+does, and reads what the captain posts on gangway's board.
 
 | Hail | Fields | Meaning |
 | --- | --- | --- |
-| `Hello` | `version: u32` | First message. |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
 | `Aboard` | `player: u32`, `display: String`, `name: String` | A player's phone was greeted; it was opened at this display, and the player gave this name, made fit to show (no control characters, no spaces at the ends, at most 16 characters, `Player N` for none). Again when the player gives another name. |
 | `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End` the lobby or the game running, as an operator: gangway sends it only once harbour redeemed the phone's operator ticket ([ADR 28](adr/0028-harbour-as-the-administration.md)); `Set { setting, value }` a value, as the manifest writes it, for a setting of their lobby or waiting lobby (its opener only, [ADR 27](adr/0027-game-settings-chosen-in-the-lobby.md)). The captain grants what it can and tells the outcome in the next `Status`. |
 
-| Signal | Fields | Meaning |
-| --- | --- | --- |
-| `Welcome` | `displays: Vec<String>`, `rate: u32` | Answer to a `Hello` the captain takes, with the names of its displays, which gangway tells harbour, and the game's ticks a second, at which gangway turns the phones' state into input. |
-| `Refused` | `reason: String` | Answer to a `Hello` of another version; the captain closes the connection. |
-| `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): right after `Welcome`, and again whenever a game starts. |
-| `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
-| `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`, `settings`: each `{ name, label, choices: [{ value, label }], default }`, the default an index into the choices), the phase: `Free`; `Lobby { game, display, opener, seats, invited, settings }`, `invited` the last game's players for whom seats are kept, `settings` the index of the choice of each setting by its name; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats, settings }`. Seats as `{ number, name }` in the order they came. Right after `Welcome`, and whenever it changes. |
-| `Stats` | `Stats { display, game, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs), per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. After the rest that follows `Welcome`, once there are any, and every 2 seconds while they change. |
+The hails go to the game loop through a channel of at most 4096 calls,
+shared with the input port for development. Input that finds it full is
+dropped, as it would be stale; `Aboard` and `Request` wait for room.
 
-A second `Hello`, or anything before the first, ends the connection.
-gangway connects again a second later; what comes while the captain is away
-is dropped, as it would be stale.
+What the captain posts for the phones: at start the names of its
+displays, which gangway tells harbour, and the game's ticks a second, at
+which gangway turns the phones' state into input; then
+
+| Posted | Fields | Meaning |
+| --- | --- | --- |
+| `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): at start, and again whenever a game starts. |
+| `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
+| `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`, `settings`: each `{ name, label, choices: [{ value, label }], default }`, the default an index into the choices), the phase: `Free`; `Lobby { game, display, opener, seats, invited, settings }`, `invited` the last game's players for whom seats are kept, `settings` the index of the choice of each setting by its name; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats, settings }`. Seats as `{ number, name }` in the order they came. At start, and whenever it changes. |
+| `Stats` | `Stats { display, game, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs), per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. Once there are any, and every 2 seconds while they change. |
+
+gangway holds at most 64 phones; further offers get no answer. A phone
+that sends a message over 8 KiB, or more than 500 messages in a second on
+its two channels, is let go, and so is one that falls 2 MiB behind in
+what it is sent. A fault in one phone's thread ends only that phone.
 
 ### Phone and gangway
 

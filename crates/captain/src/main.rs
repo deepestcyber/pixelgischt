@@ -5,15 +5,15 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use clap::Parser;
 use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
 
 use captain::bridge::{self, Bridge, Displays, Pace};
-use captain::config::Config;
+use captain::config::{self, Config};
 use captain::crew::{Crew, Station};
-use captain::gangway::{self, Notice, Terms};
+use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
@@ -70,12 +70,9 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("listening for sailors on {}", config.listen))?;
     let players = TcpListener::bind(&config.input)
         .with_context(|| format!("listening for input on {}", config.input))?;
-    let gangways = TcpListener::bind(&config.gangway)
-        .with_context(|| format!("listening for gangway on {}", config.gangway))?;
     println!(
-        "captain: display {name} at {address} is {}x{}; sailors log in at {}; input at {}; \
-         gangway at {}",
-        size.0, size.1, config.listen, config.input, config.gangway
+        "captain: display {name} at {address} is {}x{}; sailors log in at {}; input at {}",
+        size.0, size.1, config.listen, config.input
     );
     let crew = Arc::new(Crew::new(
         Instant::now(),
@@ -95,7 +92,7 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || welcome(muster, &crew, &stop))
             .context("starting the muster thread")?;
     }
-    let (send, input) = mpsc::channel();
+    let (send, input) = mpsc::sync_channel(CALLS);
     {
         let send = send.clone();
         thread::Builder::new()
@@ -103,17 +100,17 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || input::listen(players, send))
             .context("starting the input thread")?;
     }
-    let terms = Terms {
-        displays: displays.addresses.keys().cloned().collect(),
-        rate: config.tick_rate,
-    };
     let notice = Arc::new(Notice::new());
-    {
-        let notice = Arc::clone(&notice);
-        thread::Builder::new()
-            .name("gangway".into())
-            .spawn(move || gangway::listen(gangways, terms, notice, send))
-            .context("starting the gangway thread")?;
+    if let (Some(url), Some(phones)) = (config.harbour.clone(), config.announce_phones) {
+        let token = std::env::var(config::TOKEN_VARIABLE)
+            .map_err(|_| anyhow!("set {} for harbour", config::TOKEN_VARIABLE))?;
+        println!("captain: harbour at {url}; phones reach us at {phones}");
+        let harbour = Harbour { url, token, phones };
+        let names = displays.addresses.keys().cloned().collect();
+        gangway::start(&harbour, names, config.tick_rate, &notice, send, &stop)
+            .context("starting gangway")?;
+    } else {
+        println!("captain: no harbour; players play through the input port only");
     }
     {
         let (crew, stats_file) = (Arc::clone(&crew), stats_file.clone());

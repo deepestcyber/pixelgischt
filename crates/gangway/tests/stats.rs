@@ -1,14 +1,11 @@
-//! The sailors' statistics (ADR 21) go from the captain through gangway to
-//! harbour, which shows them to everyone.
+//! The sailors' statistics (ADR 21) go from the captain's board through
+//! gangway to harbour, which shows them to everyone.
 
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use captain::gangway::{Notice, Terms};
 use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use harbour::{Harbour, Limits, Settings, Timing};
@@ -47,26 +44,8 @@ fn the_statistics_reach_harbours_page() {
     );
     thread::spawn(move || harbour::serve(server, &harbour));
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let captain_addr = listener.local_addr().unwrap().to_string();
-    let (to_game, _game) = mpsc::channel();
-    let terms = Terms {
-        displays: vec!["hall".to_string()],
-        rate: 30,
-    };
-    let notice = Arc::new(Notice::new());
-    {
-        let notice = Arc::clone(&notice);
-        thread::spawn(move || captain::gangway::listen(listener, terms, notice, to_game));
-    }
-
     let stop = Arc::new(AtomicBool::new(false));
     let board = Arc::new(Board::new());
-    let (_send, hails) = mpsc::channel();
-    {
-        let (board, stop) = (Arc::clone(&board), Arc::clone(&stop));
-        thread::spawn(move || gangway::captain::run(&captain_addr, &hails, &board, &stop));
-    }
     {
         let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
@@ -91,9 +70,9 @@ fn the_statistics_reach_harbours_page() {
             thread::sleep(Duration::from_millis(20));
         }
     };
-    notice.stats(stats(1000));
+    board.stats(stats(1000));
     wait_for(1000);
-    notice.stats(stats(2500));
+    board.stats(stats(2500));
     wait_for(2500);
     let mut response = agent.get(&format!("{base}/stats")).call().unwrap();
     let page = response.body_mut().read_to_string().unwrap();

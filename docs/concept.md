@@ -143,7 +143,7 @@ location of the display.
 - Players play on their smartphones, in the browser, so nobody has to install an app. Access is
   through a QR code posted next to each display; scanning it chooses that display.
 - The page comes over HTTPS from **harbour**, a server on the internet. Through harbour the phone
-  finds **gangway**, a process next to the captain, and then talks to it directly over the WLAN,
+  finds **gangway**, which runs inside the captain, and then talks to it directly over the WLAN,
   with WebRTC; game traffic never leaves the venue. Without internet there is no game
   ([ADR 18](adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md)).
 - The game's author shapes the controller by describing it from a fixed set of controls; our web

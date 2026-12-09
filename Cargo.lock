@@ -288,6 +288,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "drydock",
+ "gangway",
  "helm",
  "pixelgischt",
  "rand 0.10.4",
@@ -955,9 +956,6 @@ dependencies = [
 name = "gangway"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "captain",
- "clap",
  "harbour",
  "pixelgischt",
  "serde",

@@ -14,7 +14,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::thread;
 
 use pixelgischt::game::Input;
@@ -91,7 +91,7 @@ pub fn parse(line: &str) -> Result<Call, String> {
 
 /// Takes connections on `listener` and sends their calls on `input`, one
 /// thread for each connection.
-pub fn listen(listener: TcpListener, input: Sender<Call>) {
+pub fn listen(listener: TcpListener, input: SyncSender<Call>) {
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -113,7 +113,7 @@ pub fn listen(listener: TcpListener, input: Sender<Call>) {
 }
 
 /// Reads lines from one connection until it closes.
-fn serve(stream: TcpStream, input: &Sender<Call>) -> io::Result<()> {
+fn serve(stream: TcpStream, input: &SyncSender<Call>) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream);
     let mut line = String::new();
@@ -210,7 +210,7 @@ mod tests {
     fn serves_a_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (send, events) = mpsc::channel();
+        let (send, events) = mpsc::sync_channel(16);
         thread::spawn(move || listen(listener, send));
         let mut player = TcpStream::connect(addr).unwrap();
         player
@@ -229,7 +229,7 @@ mod tests {
     fn ends_a_connection_at_an_overlong_line() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (send, _events) = mpsc::channel();
+        let (send, _events) = mpsc::sync_channel(16);
         thread::spawn(move || listen(listener, send));
         let mut player = TcpStream::connect(addr).unwrap();
         player.write_all(&[b'1'; MAX_LINE + 10]).unwrap();

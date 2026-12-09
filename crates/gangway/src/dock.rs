@@ -1,23 +1,21 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
-//! (ADR 18). Only outgoing HTTP(S); harbour never calls gangway. Each
+//! (ADR 18). Only outgoing HTTP(S); harbour never calls the captain. Each
 //! request for offers names the captain's displays, so harbour knows them.
 //! The sailors' statistics go to harbour too (ADR 21).
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use pixelgischt::gangway::Hail;
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
 use crate::board::{Board, Tickets};
 use crate::link::Link;
-use crate::phone;
+use crate::{Deck, phone};
 
 /// The longest a request to harbour may take: its long poll and some.
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -30,6 +28,51 @@ const UNNAMED: Duration = Duration::from_millis(200);
 
 /// How often the sailors' statistics go to harbour, at most.
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The most phones held at once; further offers get no answer.
+pub const MAX_PHONES: usize = 64;
+
+/// Counts the phones held.
+#[derive(Debug, Default)]
+pub struct Phones {
+    held: AtomicUsize,
+}
+
+/// One phone held: counted until it is dropped, also when its thread ends
+/// in a panic.
+#[derive(Debug)]
+pub struct Held {
+    phones: Arc<Phones>,
+}
+
+impl Phones {
+    pub fn new() -> Arc<Phones> {
+        Arc::new(Phones::default())
+    }
+
+    /// Holds one more phone; `None` when there are [`MAX_PHONES`] already.
+    pub fn hold(self: &Arc<Phones>) -> Option<Held> {
+        self.held
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_PHONES).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Held {
+                phones: Arc::clone(self),
+            })
+    }
+
+    /// The phones held.
+    pub fn count(&self) -> usize {
+        self.held.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.phones.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockError {
@@ -201,15 +244,12 @@ pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool)
 
 /// Fetches offers for the displays the captain named on `board` until
 /// `stop` is set, and serves each phone in a thread of its own, on a socket
-/// at `ip`. A phone becomes a player by its ticket, when it says hello.
-pub fn run(
-    dock: &Dock,
-    ip: IpAddr,
-    board: &Arc<Board>,
-    hails: &Sender<Hail>,
-    stop: &Arc<AtomicBool>,
-) {
+/// at `ip`, at most [`MAX_PHONES`] at once. A phone becomes a player by its
+/// ticket, when it says hello, and hands what it does to `deck`.
+pub fn run(dock: &Dock, ip: IpAddr, board: &Arc<Board>, deck: &Deck, stop: &Arc<AtomicBool>) {
     let tickets = Arc::new(Tickets::new());
+    let phones = Phones::new();
+    let mut full = false;
     while !stop.load(Ordering::Relaxed) {
         let names = board.displays();
         if names.is_empty() {
@@ -225,6 +265,15 @@ pub fn run(
                 continue;
             }
         };
+        let Some(held) = phones.hold() else {
+            // Once is enough to say, until there is room again.
+            if !full {
+                eprintln!("gangway: {MAX_PHONES} phones already; more get no answer");
+            }
+            full = true;
+            continue;
+        };
+        full = false;
         let (link, answer) = match Link::answer(ip, &offer.sdp) {
             Ok(answered) => answered,
             Err(e) => {
@@ -246,10 +295,10 @@ pub fn run(
         let display = offer.display;
         let at = link.local();
         println!("gangway: a phone at display {display}, served at {at}");
-        let (board, tickets, hails, stop, dock) = (
+        let (board, tickets, deck, stop, dock) = (
             Arc::clone(board),
             Arc::clone(&tickets),
-            hails.clone(),
+            Arc::clone(deck),
             Arc::clone(stop),
             dock.clone(),
         );
@@ -263,7 +312,9 @@ pub fn run(
         let spawned = thread::Builder::new()
             .name(format!("phone-{at}"))
             .spawn(move || {
-                match phone::serve(link, &display, &board, &tickets, &hails, &operator, &stop) {
+                // Counted while the thread lives, however it ends.
+                let _held = held;
+                match phone::serve(link, &display, &board, &tickets, &deck, &operator, &stop) {
                     Ok(()) => println!("gangway: the phone served at {at} is gone"),
                     Err(e) => eprintln!("gangway: the phone served at {at}: {e}"),
                 }
@@ -271,5 +322,34 @@ pub fn run(
         if let Err(e) = spawned {
             eprintln!("gangway: starting a player thread: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holds_at_most_the_most_phones() {
+        let phones = Phones::new();
+        let held: Vec<Held> = (0..MAX_PHONES).map(|_| phones.hold().unwrap()).collect();
+        assert_eq!(phones.count(), MAX_PHONES);
+        assert!(phones.hold().is_none());
+        drop(held);
+        assert_eq!(phones.count(), 0);
+        assert!(phones.hold().is_some());
+    }
+
+    #[test]
+    fn a_phone_whose_thread_panics_is_let_go() {
+        let phones = Phones::new();
+        let held = phones.hold().unwrap();
+        let ended = thread::spawn(move || {
+            let _held = held;
+            panic!("a fault in one phone's thread");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert_eq!(phones.count(), 0);
     }
 }

@@ -1,22 +1,20 @@
 //! The tracer of plan 0005: a phone's press goes through harbour and
-//! gangway to the captain, with the display the phone was opened at.
+//! gangway to the captain's deck, with the display the phone was opened at.
 
 mod common;
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use captain::bridge::Call;
-use captain::gangway::{Notice, Terms};
 use common::{LOCAL, Phone};
 use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use gangway::phone::{ToPhone, VERSION};
+use gangway::{Deck, Hail};
 use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::controller::{
     Change, Control, Controller, Kind, Layout, MOTION, Orientation, Setting, Value,
@@ -45,14 +43,11 @@ fn a_press_reaches_the_captain() {
     );
     thread::spawn(move || harbour::serve(server, &harbour));
 
-    // The captain's end of the gangway link, with two displays.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let captain_addr = listener.local_addr().unwrap().to_string();
+    // What the captain posts for gangway: two displays, its tick rate.
+    let board = Arc::new(Board::new());
+    board.welcome(vec!["hall".to_string(), "foyer".to_string()], 30);
     let (to_game, game) = mpsc::channel();
-    let terms = Terms {
-        displays: vec!["hall".to_string(), "foyer".to_string()],
-        rate: 30,
-    };
+    let deck: Deck = Arc::new(move |hail| to_game.send(hail).is_ok());
     // The game running has one button and a text, which it sets.
     let control = |name: &str, kind, area| Control {
         name: name.into(),
@@ -78,31 +73,28 @@ fn a_press_reaches_the_captain() {
         value: Some(Value::Text("Ahoy".into())),
         ..Setting::default()
     };
-    let notice = Arc::new(Notice::new());
-    notice.post(controller.clone(), vec![]);
-    notice.change(&[Change::Set {
+    let rig = |changes: &[Change]| {
+        let mut rig = pixelgischt::controller::Rig::default();
+        for change in changes {
+            rig.apply(change);
+        }
+        rig
+    };
+    let note = Change::Set {
         player: None,
         control: "note".into(),
         setting: ahoy.clone(),
-    }]);
-    {
-        let notice = Arc::clone(&notice);
-        thread::spawn(move || captain::gangway::listen(listener, terms, notice, to_game));
-    }
+    };
+    board.post(controller.clone(), vec![]);
+    board.rig(rig(std::slice::from_ref(&note)));
 
-    // gangway, next to the captain.
+    // gangway, in the captain.
     let stop = Arc::new(AtomicBool::new(false));
-    let board = Arc::new(Board::new());
-    let (send, hails) = mpsc::channel();
-    {
-        let (board, stop) = (Arc::clone(&board), Arc::clone(&stop));
-        thread::spawn(move || gangway::captain::run(&captain_addr, &hails, &board, &stop));
-    }
     {
         let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
             let dock = Dock::new(&base, TOKEN);
-            dock::run(&dock, LOCAL, &board, &send, &stop);
+            dock::run(&dock, LOCAL, &board, &deck, &stop);
         });
     }
 
@@ -169,14 +161,14 @@ fn a_press_reaches_the_captain() {
     );
     assert_eq!(
         game.recv_timeout(Duration::from_secs(5)),
-        Ok(Call::Aboard {
+        Ok(Hail::Aboard {
             player: 1,
             display: "foyer".into(),
             name: "Player 1".into(),
         })
     );
     // Whether the phone has a motion sensor: it has none.
-    let motion = Call::Input(Input {
+    let motion = Hail::Input(Input {
         player: 1,
         control: MOTION.into(),
         value: 0.0,
@@ -184,14 +176,17 @@ fn a_press_reaches_the_captain() {
     assert_eq!(game.recv_timeout(Duration::from_secs(5)), Ok(motion));
 
     // A change the game makes reaches the phone.
-    notice.change(&[Change::Set {
-        player: Some(1),
-        control: "note".into(),
-        setting: Setting {
-            shown: Some(false),
-            ..Setting::default()
+    board.rig(rig(&[
+        note,
+        Change::Set {
+            player: Some(1),
+            control: "note".into(),
+            setting: Setting {
+                shown: Some(false),
+                ..Setting::default()
+            },
         },
-    }]);
+    ]));
     let ToPhone::Set(set) = phone.next() else {
         panic!("not a set");
     };
@@ -208,7 +203,7 @@ fn a_press_reaches_the_captain() {
     }
     assert_eq!(
         got,
-        Some(Call::Input(Input {
+        Some(Hail::Input(Input {
             player: 1,
             control: "turn".into(),
             value: 1.0

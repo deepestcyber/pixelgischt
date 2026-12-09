@@ -4,8 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
 pixelgischt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -15,7 +13,6 @@ thiserror.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
-captain = { path = "../captain" }
 harbour = { path = "../harbour" }
 tiny_http.workspace = true
 

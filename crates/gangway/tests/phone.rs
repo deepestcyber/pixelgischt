@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 use common::{LOCAL, Phone};
 use gangway::board::{Board, Tickets};
 use gangway::link::Link;
-use gangway::phone::{self, CHUNK, PictureInfo, ToPhone, VERSION};
+use gangway::phone::{
+    self, CHUNK, MAX_MESSAGE, MAX_RATE, PhoneError, PictureInfo, ToPhone, VERSION,
+};
+use gangway::{Deck, Hail};
 use pixelgischt::controller::{
     Change, Control, Controller, Kind, Layout, MOTION, Orientation, Picture, Rig, Setting, Value,
 };
 use pixelgischt::game::Input;
-use pixelgischt::gangway::Hail;
 use pixelgischt::quarters::{Phase, Request, Status};
 
 const TICKET: &str = "ticket0123456789";
@@ -75,7 +77,7 @@ fn ship() -> Controller {
 struct Gangway {
     board: Arc<Board>,
     tickets: Arc<Tickets>,
-    hails: mpsc::Sender<Hail>,
+    deck: Deck,
     stop: Arc<AtomicBool>,
 }
 
@@ -90,7 +92,7 @@ impl Gangway {
         let gangway = Gangway {
             board,
             tickets: Arc::new(Tickets::new()),
-            hails,
+            deck: Arc::new(move |hail| hails.send(hail).is_ok()),
             stop: Arc::new(AtomicBool::new(false)),
         };
         (gangway, input)
@@ -99,18 +101,28 @@ impl Gangway {
     /// A phone connected to this gangway at the hall, and the thread that
     /// serves it.
     fn connect(&self) -> (Phone, thread::JoinHandle<()>) {
+        let (phone, served) = self.connect_for_result();
+        (
+            phone,
+            thread::spawn(move || served.join().unwrap().unwrap()),
+        )
+    }
+
+    /// A phone connected to this gangway at the hall, and the thread that
+    /// serves it, which ends with what serving it came to.
+    fn connect_for_result(&self) -> (Phone, thread::JoinHandle<Result<(), PhoneError>>) {
         let (mut phone, offer) = Phone::new();
         let (link, answer) = Link::answer(LOCAL, &offer).unwrap();
         let served = {
-            let (board, tickets, hails, stop) = (
+            let (board, tickets, deck, stop) = (
                 Arc::clone(&self.board),
                 Arc::clone(&self.tickets),
-                self.hails.clone(),
+                Arc::clone(&self.deck),
                 Arc::clone(&self.stop),
             );
             thread::spawn(move || {
                 let operator = |ticket: &str| (ticket == GOOD).then(|| "anna".to_string());
-                phone::serve(link, "hall", &board, &tickets, &hails, &operator, &stop).unwrap()
+                phone::serve(link, "hall", &board, &tickets, &deck, &operator, &stop)
             })
         };
         phone.accept(&answer);
@@ -497,4 +509,46 @@ fn only_an_operator_ticket_harbour_redeems_ends_the_game() {
         }
     );
     gangway.stop(served);
+}
+
+/// Keeps the phone's link going until the thread serving it ends, and what
+/// it came to.
+fn ended(phone: &mut Phone, served: thread::JoinHandle<Result<(), PhoneError>>) -> PhoneError {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !served.is_finished() {
+        assert!(Instant::now() < deadline, "gangway kept serving");
+        let _ = phone.link.poll(Duration::from_millis(10));
+    }
+    served.join().unwrap().unwrap_err()
+}
+
+#[test]
+fn a_phone_that_sends_too_long_a_message_is_let_go() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect_for_result();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    // As long as may be: taken, and ignored.
+    let name = "x".repeat(MAX_MESSAGE - r#"{"name":""}"#.len());
+    phone.say(&format!(r#"{{"name":"{name}"}}"#));
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    phone.say(&format!(r#"{{"name":"{name}x"}}"#));
+    assert!(matches!(
+        ended(&mut phone, served),
+        PhoneError::TooLong(n) if n == MAX_MESSAGE + 1
+    ));
+}
+
+#[test]
+fn a_phone_that_floods_is_let_go() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect_for_result();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    // All within a second: the page's state comes once a frame, but these
+    // come at once.
+    for _ in 0..=MAX_RATE {
+        phone.say(r#"{"motion":false}"#);
+    }
+    assert!(matches!(ended(&mut phone, served), PhoneError::Flood));
 }
