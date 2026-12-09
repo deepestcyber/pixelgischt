@@ -54,15 +54,16 @@
         let
           cfg = config.services.pixelgischt-harbour;
           unit = "pixelgischt-harbour";
-          settings = pkgs.writeText "harbour.toml" (
-            ''
-              forwarded = ${lib.boolToString cfg.forwarded}
-              database = "/var/lib/${unit}/harbour.sqlite"
-            ''
-            + lib.optionalString (cfg.tokenFile != null) ''
-              token_file = "/run/credentials/${unit}.service/token"
-            ''
-          );
+          # The database is in /var/lib/pixelgischt-harbour. Its admins and
+          # installations are made with the command pixelgischt-harbour, as
+          # root, which runs harbour as the service's user:
+          # `echo PASSWORD | pixelgischt-harbour admin add NAME`, then at
+          # /admin, or `pixelgischt-harbour installation add NAME` and
+          # `pixelgischt-harbour installation key NAME KEY`.
+          settings = pkgs.writeText "harbour.toml" ''
+            forwarded = ${lib.boolToString cfg.forwarded}
+            database = "/var/lib/${unit}/harbour.sqlite"
+          '';
         in
         {
           options.services.pixelgischt-harbour = {
@@ -87,24 +88,6 @@
                 Whether requests come through a reverse proxy that appends the
                 client's address to X-Forwarded-For, as Caddy does. Then the
                 last entry counts for the limits per address.
-              '';
-            };
-
-            tokenFile = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              example = "/run/secrets/harbour-token";
-              description = ''
-                File with a token of at least 16 characters, taken only while
-                harbour's database has no installation: it becomes the token
-                of the first, "main", so a gangway set up before the
-                database docks as before. A string, not a path, so the token
-                stays out of the Nix store. The database is in
-                /var/lib/pixelgischt-harbour. Its admins and installations
-                are made with the command pixelgischt-harbour, as root, which
-                runs harbour as the service's user:
-                `echo PASSWORD | pixelgischt-harbour admin add NAME`, then at
-                /admin, or `pixelgischt-harbour installation add NAME`.
               '';
             };
 
@@ -136,7 +119,6 @@
               after = [ "network.target" ];
               serviceConfig = {
                 ExecStart = "${lib.getExe cfg.package} --listen ${cfg.listen} --config ${settings}";
-                LoadCredential = lib.mkIf (cfg.tokenFile != null) "token:${cfg.tokenFile}";
                 StateDirectory = unit;
                 DynamicUser = true;
                 Restart = "on-failure";
@@ -169,8 +151,9 @@
         };
 
       checks = forAll (pkgs: {
-        # A VM with the module: the page, the token, and one offer passed to
-        # gangway with its display and its answer back.
+        # A VM with the module: the page, an installation with a captain's
+        # key, made and used with openssl, which logs in by signing a
+        # challenge, and an admin.
         harbour = pkgs.testers.runNixOSTest {
           name = "pixelgischt-harbour";
           nodes.machine = {
@@ -178,29 +161,56 @@
             services.pixelgischt-harbour = {
               enable = true;
               forwarded = false;
-              tokenFile = "/etc/harbour-test-token";
             };
-            environment.etc."harbour-test-token".text = "0123456789abcdef\n";
-            environment.systemPackages = [ pkgs.curl ];
+            environment.systemPackages = [
+              pkgs.curl
+              pkgs.jq
+              pkgs.openssl
+              (pkgs.writeShellScriptBin "log-in" ''
+                # Logs in to harbour at 127.0.0.1:8787 with /root/captain.pem;
+                # prints the session. The message: the context, the host's
+                # length (two bytes) and the host, the challenge.
+                set -euo pipefail
+                host=127.0.0.1:8787
+                key=$(cat /root/captain.pub)
+                challenge=$(curl -sf -X POST http://$host/api/challenge | jq -r .challenge)
+                {
+                  printf 'pixelgischt captain login 1\0'
+                  printf "\\x00\\x$(printf %02x ''${#host})%s" "$host"
+                  printf '%s' "$challenge" | xxd -r -p
+                } > /tmp/message
+                signature=$(openssl pkeyutl -sign -rawin -inkey /root/captain.pem -in /tmp/message | xxd -p -c 256)
+                curl -sf -X POST http://$host/api/login \
+                  -d "{\"key\":\"$key\",\"challenge\":\"$challenge\",\"signature\":\"$signature\"}" \
+                  | jq -r .session
+              '')
+              pkgs.xxd
+            ];
           };
           testScript = ''
-            import json
             machine.wait_for_unit("pixelgischt-harbour.service")
             machine.wait_for_open_port(8787)
             dock = "http://127.0.0.1:8787/api/dock?display=hall"
+            status = "curl -s -o /dev/null -w '%{http_code}'"
             machine.succeed("curl -sf http://127.0.0.1:8787/d/hall | grep -q RTCPeerConnection")
-            machine.succeed(f"test $(curl -s -o /dev/null -w '%{{http_code}}' '{dock}') = 403")
-            machine.succeed("(curl -sf -X POST -d '{\"sdp\":\"offer\"}' http://127.0.0.1:8787/api/offer/hall > /tmp/answer) &")
-            auth = "-H 'Authorization: Bearer 0123456789abcdef'"
-            offer = json.loads(machine.succeed(f"curl -sf {auth} '{dock}'"))
-            assert offer["sdp"] == "offer" and offer["display"] == "hall", offer
-            machine.succeed(f"curl -sf {auth} -X POST -d '{{\"sdp\":\"answer\"}}' http://127.0.0.1:8787/api/answer/{offer['id']}")
-            machine.wait_until_succeeds("grep -q '\"answer\"' /tmp/answer")
-            # The token became installation "main", kept in the database.
+            machine.succeed(f"test $({status} '{dock}') = 403")
+            # A captain's key, registered with the installation.
+            machine.succeed("openssl genpkey -algorithm ed25519 -out /root/captain.pem")
+            machine.succeed(
+                "echo ed25519:$(openssl pkey -in /root/captain.pem -pubout -outform DER"
+                " | tail -c 32 | xxd -p -c 64) > /root/captain.pub"
+            )
+            key = machine.succeed("cat /root/captain.pub").strip()
+            machine.succeed("pixelgischt-harbour installation add hall")
+            machine.fail("log-in")
+            machine.succeed(f"pixelgischt-harbour installation key hall {key}")
+            machine.succeed(f"pixelgischt-harbour installation list | grep -qx 'hall {key}'")
+            session = machine.succeed("log-in").strip()
+            assert len(session) == 64, session
+            machine.succeed(f"test $({status} -H 'Authorization: Bearer {session}' '{dock}') = 204")
             machine.succeed("test -s /var/lib/pixelgischt-harbour/harbour.sqlite")
-            machine.succeed("pixelgischt-harbour installation list | grep -qx main")
             machine.succeed("echo 'a long password here' | pixelgischt-harbour admin add anna")
-            login = "curl -s -o /dev/null -w '%{http_code}' -d 'name=anna&password=a+long+password+here' http://127.0.0.1:8787/admin/login"
+            login = f"{status} -d 'name=anna&password=a+long+password+here' http://127.0.0.1:8787/admin/login"
             machine.succeed(f"test $({login}) = 303")
           '';
         };

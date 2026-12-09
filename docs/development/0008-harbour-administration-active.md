@@ -240,7 +240,7 @@ Built:
 
 ## 6. The captain's key
 
-Status: open
+Status: done
 
 Goal: the captain logs in to harbour with a signed challenge; the
 installation's token goes.
@@ -261,6 +261,31 @@ installation's token goes.
   session.
 - The captain logs in at start and again when harbour refuses the
   session.
+
+Built: `pixelgischt::login` holds what both sides need: the signed message
+(context `pixelgischt captain login 1` and a zero byte, the host's length
+as two bytes and the host, the challenge) and keys written
+`ed25519:HEX`. Three things differ from the plan:
+
+- "harbour's origin" is its host as the captain's URL names it, lower-case
+  without a default port, and harbour checks it against the `Host` header.
+  Behind Caddy that is the public name, since Caddy passes `Host` on.
+- A challenge is not kept in memory: it is 64 bytes, the milliseconds since
+  harbour started, 24 random bytes and an HMAC-SHA256 over both with a key
+  made at start. Only a used one is remembered, for its 60 s, so asking for
+  challenges costs harbour nothing.
+- Sessions are bounded twice: 1024 in all and 8 per installation, a new one
+  ending its oldest, so a captain started again and again takes no room
+  from others. A session remembers the key it logged in with, and counts
+  only while the installation still has that key, so a key registered on
+  the command line, by another process, ends the old sessions too.
+
+The captain's key is in `captain::key`; `captain key` prints it, making it
+first. gangway's `Dock` takes a `Signer`, logs in when it first needs to
+and once more on a 403; its clones share the session. The captain logs in
+at start and says so, or prints its key when harbour does not know it.
+The NixOS module lost `tokenFile`; its VM test makes a key with openssl and
+logs in with it (the test was not run here: no KVM).
 
 ## 7. Displays in harbour
 

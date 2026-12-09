@@ -184,13 +184,23 @@ fn act(harbour: &Harbour, admin: &Admin, what: &[&str], form: &HashMap<String, S
     let db = &harbour.db;
     match what {
         ["installations"] => match installations::add(db, field("name")) {
-            Ok((_, token)) => token_page(field("name"), &token),
+            Ok(_) => Reply::see_other("/admin"),
             Err(e) => overview_or(harbour, admin, installation_error(e)),
         },
-        ["installations", "token"] => match installations::renew(db, field("name")) {
-            Ok(token) => token_page(field("name"), &token),
-            Err(e) => overview_or(harbour, admin, installation_error(e)),
-        },
+        ["installations", "key"] => {
+            let key = match pixelgischt::login::read_key(field("key")) {
+                Ok(key) => key,
+                Err(e) => return overview_or(harbour, admin, Ok(format!("The key: {e}."))),
+            };
+            match installations::register(db, field("name"), &key) {
+                Ok(id) => {
+                    // The old key's sessions end now.
+                    harbour.lock().login.end(id);
+                    Reply::see_other("/admin")
+                }
+                Err(e) => overview_or(harbour, admin, installation_error(e)),
+            }
+        }
         ["admins"] => match admins::add(db, field("name"), field("password")) {
             Ok(_) => Reply::see_other("/admin"),
             Err(e) => overview_or(harbour, admin, admin_error(e)),
@@ -400,21 +410,6 @@ fn login_page(status: u16, text: &str) -> Reply {
     )
 }
 
-fn token_page(name: &str, token: &str) -> Reply {
-    page(
-        200,
-        "Token",
-        &format!(
-            "<p>The token of installation <b>{}</b>, shown only now:</p>\
-             <p><code>{}</code></p>\
-             <p>Give it to the installation's gangway as <code>GANGWAY_TOKEN</code>. \
-             An older token of it no longer counts.</p><p><a href=\"/admin\">Back</a></p>",
-            escape(name),
-            escape(token)
-        ),
-    )
-}
-
 fn overview(harbour: &Harbour, admin: &Admin, text: &str) -> Reply {
     let all = match installations::list(&harbour.db) {
         Ok(all) => all,
@@ -422,6 +417,10 @@ fn overview(harbour: &Harbour, admin: &Admin, text: &str) -> Reply {
     };
     let names = match admins::list(&harbour.db) {
         Ok(names) => names,
+        Err(e) => return trouble(e),
+    };
+    let keys = match installations::keys(&harbour.db) {
+        Ok(keys) => keys,
         Err(e) => return trouble(e),
     };
     let displays = harbour.lock().displays.clone();
@@ -434,19 +433,25 @@ fn overview(harbour: &Harbour, admin: &Admin, text: &str) -> Reply {
     if all.is_empty() {
         body.push_str("<p>None yet.</p>");
     } else {
-        body.push_str("<table><tr><th>Name</th><th>Displays</th><th></th></tr>");
+        body.push_str("<table><tr><th>Name</th><th>Displays</th><th>Captain's key</th></tr>");
         for (id, name) in &all {
             let shown: Vec<String> = displays
                 .iter()
                 .filter(|(_, i)| *i == id)
                 .map(|(d, _)| format!("<a href=\"/d/{0}\">{0}</a>", escape(d)))
                 .collect();
+            let key = keys.get(id).map_or_else(
+                || "none yet".to_string(),
+                |k| format!("<code>{}</code>", pixelgischt::login::write_key(k)),
+            );
             body.push_str(&format!(
-                "<tr><td>{0}</td><td>{1}</td><td><form method=\"post\" \
-                 action=\"/admin/installations/token\"><input type=\"hidden\" name=\"name\" \
-                 value=\"{0}\"><button>New token</button></form></td></tr>",
+                "<tr><td>{0}</td><td>{1}</td><td>{2}<form method=\"post\" \
+                 action=\"/admin/installations/key\"><input type=\"hidden\" name=\"name\" \
+                 value=\"{0}\"><input name=\"key\" placeholder=\"ed25519:…, from captain key\" \
+                 size=\"40\" required><button>Register</button></form></td></tr>",
                 escape(name),
-                shown.join(" ")
+                shown.join(" "),
+                key
             ));
         }
         body.push_str("</table>");

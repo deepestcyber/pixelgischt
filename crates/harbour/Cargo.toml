@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+aws-lc-rs.workspace = true
 argon2.workspace = true
 clap.workspace = true
 pixelgischt.workspace = true

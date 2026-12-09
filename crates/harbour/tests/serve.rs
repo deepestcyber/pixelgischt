@@ -1,10 +1,13 @@
 //! harbour over HTTP: a phone's offer reaches gangway with its display, the
 //! answer comes back, and everything else is turned away.
 
+mod common;
+
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use common::Captain;
 use harbour::db::Database;
 use harbour::installations;
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
@@ -12,29 +15,30 @@ use serde_json::{Value, json};
 use tiny_http::Server;
 use ureq::Agent;
 
-const TOKEN: &str = "0123456789abcdef";
-
 /// Gangway's request for offers, naming the displays hall and foyer.
 const DOCK: &str = "/api/dock?display=hall&display=foyer";
 
-fn start(timing: Timing) -> String {
+fn start(timing: Timing) -> (String, String) {
     start_with(timing, Limits::default(), false)
 }
 
-/// harbour with gangway's token.
-fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> String {
+/// harbour with one installation, and its captain's session.
+fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, String) {
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
+    let captain = Captain::new();
     let harbour = Harbour::single(
         Settings {
             forwarded,
             timing,
             limits,
         },
-        TOKEN,
+        &captain.public(),
     );
     thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
-    format!("http://{addr}")
+    let base = format!("http://{addr}");
+    let session = captain.log_in(&base);
+    (base, session)
 }
 
 fn agent() -> Agent {
@@ -85,7 +89,7 @@ fn quick() -> Timing {
 
 #[test]
 fn serves_the_page_for_the_displays_gangway_names() {
-    let base = start(quick());
+    let (base, session) = start(quick());
     // Before gangway has docked, any proper name.
     let (status, page) = get(&format!("{base}/d/hall"), None);
     assert_eq!(status, 200);
@@ -94,7 +98,7 @@ fn serves_the_page_for_the_displays_gangway_names() {
     assert_eq!(get(&format!("{base}/d/Cellar"), None).0, 404);
     assert!(!get(&format!("{base}/"), None).1.contains("/d/"));
     // Then only those gangway named.
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
     assert_eq!(get(&format!("{base}/d/hall"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/foyer"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/cellar"), None).0, 404);
@@ -106,7 +110,7 @@ fn serves_the_page_for_the_displays_gangway_names() {
 
 #[test]
 fn passes_offer_and_answer() {
-    let base = start(quick());
+    let (base, session) = start(quick());
     let phone = {
         let base = base.clone();
         thread::spawn(move || {
@@ -119,7 +123,7 @@ fn passes_offer_and_answer() {
     };
     // Gangway polls until the offer is there.
     let offer = loop {
-        let (status, body) = get(&format!("{base}{DOCK}"), Some(TOKEN));
+        let (status, body) = get(&format!("{base}{DOCK}"), Some(&session));
         if status == 200 {
             break json(&body);
         }
@@ -130,7 +134,7 @@ fn passes_offer_and_answer() {
     let id = offer["id"].as_str().expect("an id");
     let (status, _) = post(
         &format!("{base}/api/answer/{id}"),
-        Some(TOKEN),
+        Some(&session),
         r#"{"sdp":"answer"}"#,
     );
     assert_eq!(status, 200);
@@ -140,51 +144,127 @@ fn passes_offer_and_answer() {
     // An answer counts once.
     let (status, _) = post(
         &format!("{base}/api/answer/{id}"),
-        Some(TOKEN),
+        Some(&session),
         r#"{"sdp":"again"}"#,
     );
     assert_eq!(status, 404);
 }
 
 #[test]
-fn gangway_needs_its_token() {
-    let base = start(quick());
+fn gangway_needs_its_captains_session() {
+    let (base, session) = start(quick());
     assert_eq!(get(&format!("{base}{DOCK}"), None).0, 403);
-    assert_eq!(
-        get(&format!("{base}{DOCK}"), Some("fedcba9876543210")).0,
-        403
-    );
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&"0".repeat(64))).0, 403);
     assert_eq!(get(&format!("{base}{DOCK}"), Some("short")).0, 403);
     assert_eq!(
         post(&format!("{base}/api/answer/1"), None, r#"{"sdp":"x"}"#).0,
         403
     );
-    // Without a token, the displays named do not count.
+    // Without a session, the displays named do not count.
     assert_eq!(get(&format!("{base}/d/cellar"), None).0, 200);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
+}
+
+#[test]
+fn a_captain_logs_in_only_with_its_key_signing_a_fresh_challenge_for_this_harbour() {
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let db = Database::in_memory().unwrap();
+    installations::add(&db, "hall").unwrap();
+    let captain = Captain::new();
+    installations::register(&db, "hall", &captain.public()).unwrap();
+    let harbour = Harbour::new(
+        Settings {
+            forwarded: false,
+            timing: quick(),
+            limits: Limits::default(),
+        },
+        db,
+    )
+    .unwrap();
+    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    let host = base.trim_start_matches("http://").to_string();
+    // A key no installation has, or a signature for another harbour.
+    assert_eq!(Captain::new().try_log_in_as(&base, &host).0, 403);
+    assert_eq!(captain.try_log_in_as(&base, "harbour.example.org").0, 403);
+    let (status, body) = captain.try_log_in_as(&base, &host);
+    assert_eq!(status, 200, "{body}");
+    let session = json(&body)["session"].as_str().unwrap().to_string();
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
+    // A challenge counts once, and only as harbour made it.
+    let challenge = json(&post(&format!("{base}/api/challenge"), None, "").1)["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(challenge.len(), 128);
+    let login = |challenge: &str, signature: &str| {
+        let body =
+            json!({ "key": captain.written(), "challenge": challenge, "signature": signature });
+        post(&format!("{base}/api/login"), None, &body.to_string()).0
+    };
+    assert_eq!(login(&challenge, &"00".repeat(64)), 403);
+    assert_eq!(login("zz", "00"), 400);
+    assert_eq!(post(&format!("{base}/api/login"), None, "{}").0, 400);
+    // Logged in twice: two sessions.
+    let other = captain.log_in(&base);
+    assert_ne!(other, session);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&other)).0, 204);
+}
+
+#[test]
+fn a_new_key_ends_the_old_ones_sessions() {
+    let path = std::env::temp_dir().join(format!("harbour-key-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let db = Database::open(&path).unwrap();
+    installations::add(&db, "hall").unwrap();
+    let old = Captain::new();
+    installations::register(&db, "hall", &old.public()).unwrap();
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let harbour = Harbour::new(
+        Settings {
+            forwarded: false,
+            timing: quick(),
+            limits: Limits::default(),
+        },
+        db,
+    )
+    .unwrap();
+    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    let session = old.log_in(&base);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
+    // Registered on the command line, by another process.
+    let new = Captain::new();
+    installations::register(&Database::open(&path).unwrap(), "hall", &new.public()).unwrap();
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 403);
+    assert_eq!(old.try_log_in_as(&base, &base[7..]).0, 403);
+    let session = new.log_in(&base);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
 fn gangway_names_proper_displays() {
-    let base = start(quick());
+    let (base, session) = start(quick());
     for query in ["", "?display=Hall", "?display=hall&x=1", "?display="] {
         assert_eq!(
-            get(&format!("{base}/api/dock{query}"), Some(TOKEN)).0,
+            get(&format!("{base}/api/dock{query}"), Some(&session)).0,
             400,
             "{query:?}"
         );
     }
-    assert_eq!(get(&format!("{base}/api/dock/hall"), Some(TOKEN)).0, 404);
+    assert_eq!(get(&format!("{base}/api/dock/hall"), Some(&session)).0, 404);
 }
 
 #[test]
 fn the_dock_waits_and_comes_back_empty() {
-    let base = start(quick());
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    let (base, session) = start(quick());
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
 }
 
 #[test]
 fn a_phone_gives_up_and_a_late_answer_is_refused() {
-    let base = start(Timing {
+    let (base, session) = start(Timing {
         answer: Duration::from_millis(300),
         dock: Duration::from_millis(300),
     });
@@ -195,10 +275,10 @@ fn a_phone_gives_up_and_a_late_answer_is_refused() {
     );
     assert_eq!(status, 504);
     // The offer it left is gone as well.
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
     let (status, _) = post(
         &format!("{base}/api/answer/0000000000000000"),
-        Some(TOKEN),
+        Some(&session),
         r#"{"sdp":"late"}"#,
     );
     assert_eq!(status, 404);
@@ -206,7 +286,7 @@ fn a_phone_gives_up_and_a_late_answer_is_refused() {
 
 #[test]
 fn bad_offers_are_turned_away() {
-    let base = start(quick());
+    let (base, session) = start(quick());
     let url = format!("{base}/api/offer/hall");
     assert_eq!(post(&url, None, "not json").0, 400);
     assert_eq!(post(&url, None, r#"{"other":1}"#).0, 400);
@@ -217,7 +297,7 @@ fn bad_offers_are_turned_away() {
         404
     );
     // Once gangway has named its displays, others are turned away.
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 204);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
     assert_eq!(
         post(&format!("{base}/api/offer/cellar"), None, r#"{"sdp":"x"}"#).0,
         404
@@ -231,7 +311,7 @@ fn too_many_waiting_phones_are_turned_away() {
         pending: 3,
         ..Limits::default()
     };
-    let base = start_with(
+    let (base, session) = start_with(
         Timing {
             answer: Duration::from_secs(20),
             dock: Duration::from_millis(300),
@@ -254,12 +334,12 @@ fn too_many_waiting_phones_are_turned_away() {
     );
     // Gangway answers them all.
     for _ in 0..pending {
-        let (status, body) = get(&format!("{base}{DOCK}"), Some(TOKEN));
+        let (status, body) = get(&format!("{base}{DOCK}"), Some(&session));
         assert_eq!(status, 200);
         let id = json(&body)["id"].as_str().expect("an id").to_string();
         let answered = post(
             &format!("{base}/api/answer/{id}"),
-            Some(TOKEN),
+            Some(&session),
             r#"{"sdp":"y"}"#,
         );
         assert_eq!(answered.0, 200);
@@ -271,23 +351,23 @@ fn too_many_waiting_phones_are_turned_away() {
 
 #[test]
 fn a_new_dock_request_takes_over_from_an_old_one() {
-    let base = start(Timing {
+    let (base, session) = start(Timing {
         answer: Duration::from_secs(10),
         dock: Duration::from_secs(5),
     });
     // A gangway that went away left its request waiting.
     let started = std::time::Instant::now();
     let old = {
-        let base = base.clone();
+        let (base, session) = (base.clone(), session.clone());
         thread::spawn(move || {
-            let reply = get(&format!("{base}{DOCK}"), Some(TOKEN));
+            let reply = get(&format!("{base}{DOCK}"), Some(&session));
             (reply, started.elapsed())
         })
     };
     thread::sleep(Duration::from_millis(300));
     let new = {
-        let base = base.clone();
-        thread::spawn(move || get(&format!("{base}{DOCK}"), Some(TOKEN)))
+        let (base, session) = (base.clone(), session.clone());
+        thread::spawn(move || get(&format!("{base}{DOCK}"), Some(&session)))
     };
     // The old request gives up as soon as the new one comes, long before
     // its time is up, so it cannot take the next offer.
@@ -312,7 +392,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
     let id = json(&body)["id"].as_str().expect("an id").to_string();
     post(
         &format!("{base}/api/answer/{id}"),
-        Some(TOKEN),
+        Some(&session),
         r#"{"sdp":"answer"}"#,
     );
     assert_eq!(phone.join().unwrap().0, 200);
@@ -339,7 +419,7 @@ fn too_many_offers_from_one_address_are_turned_away() {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
     };
-    let base = start_with(timing, limits, false);
+    let (base, _) = start_with(timing, limits, false);
     let url = format!("{base}/api/offer/hall");
     assert_eq!(post(&url, None, r#"{"sdp":"x"}"#).0, 504);
     assert_eq!(post(&url, None, r#"{"sdp":"x"}"#).0, 504);
@@ -356,7 +436,7 @@ fn behind_a_proxy_the_forwarded_address_counts() {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
     };
-    let base = start_with(timing, limits, true);
+    let (base, _) = start_with(timing, limits, true);
     assert_eq!(offer_from(&base, "198.51.100.1"), 504);
     assert_eq!(offer_from(&base, "198.51.100.1"), 429);
     // Another phone behind the same proxy.
@@ -378,7 +458,7 @@ fn without_a_proxy_the_forwarded_address_is_ignored() {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
     };
-    let base = start_with(timing, limits, false);
+    let (base, _) = start_with(timing, limits, false);
     assert_eq!(offer_from(&base, "198.51.100.1"), 504);
     // A made-up header does not get around the limit.
     assert_eq!(offer_from(&base, "198.51.100.2"), 429);
@@ -394,7 +474,7 @@ fn too_many_requests_at_once_are_turned_away() {
         answer: Duration::from_secs(2),
         dock: Duration::from_secs(2),
     };
-    let base = start_with(timing, limits, false);
+    let (base, session) = start_with(timing, limits, false);
     // Two phones wait for their answers.
     let waiting: Vec<_> = (0..2)
         .map(|_| {
@@ -405,7 +485,7 @@ fn too_many_requests_at_once_are_turned_away() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(get(&format!("{base}/d/hall"), None).0, 503);
     // Gangway is turned away too; the phones give up in time.
-    assert_eq!(get(&format!("{base}{DOCK}"), Some(TOKEN)).0, 503);
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 503);
     for request in waiting {
         assert_eq!(request.join().unwrap().0, 504);
     }
@@ -415,7 +495,7 @@ fn too_many_requests_at_once_are_turned_away() {
 
 #[test]
 fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
-    let base = start(quick());
+    let (base, session) = start(quick());
     let url = format!("{base}/api/stats");
     // Nothing yet.
     assert_eq!(get(&url, None), (200, "null".to_string()));
@@ -443,7 +523,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     // Only gangway may post them.
     assert_eq!(post(&url, None, &stats.to_string()).0, 403);
     assert_eq!(post(&url, Some("wrong"), &stats.to_string()).0, 403);
-    assert_eq!(post(&url, Some(TOKEN), &stats.to_string()).0, 200);
+    assert_eq!(post(&url, Some(&session), &stats.to_string()).0, 200);
     // Everyone may see them.
     let (status, body) = get(&url, None);
     assert_eq!(status, 200);
@@ -457,18 +537,22 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     // What does not fit is turned away, and the last good ones stay.
     let mut bad = stats.clone();
     bad["sailors"][0]["name"] = json!("<script>");
-    assert_eq!(post(&url, Some(TOKEN), &bad.to_string()).0, 400);
-    assert_eq!(post(&url, Some(TOKEN), "{}").0, 400);
+    assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
+    assert_eq!(post(&url, Some(&session), "{}").0, 400);
     assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");
 }
 
-/// harbour with two installations, hall and foyer; their tokens.
+/// harbour with two installations, hall and foyer; their captains'
+/// sessions.
 fn start_two() -> (String, String, String) {
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
     let db = Database::in_memory().expect("SQLite in memory");
-    let (_, hall) = installations::add(&db, "hall").expect("installation hall");
-    let (_, foyer) = installations::add(&db, "foyer").expect("installation foyer");
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    for (name, captain) in [("hall", &hall), ("foyer", &foyer)] {
+        installations::add(&db, name).expect("an installation");
+        installations::register(&db, name, &captain.public()).expect("its key");
+    }
     let harbour = Harbour::new(
         Settings {
             forwarded: false,
@@ -479,7 +563,9 @@ fn start_two() -> (String, String, String) {
     )
     .expect("harbour on a new database");
     thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
-    (format!("http://{addr}"), hall, foyer)
+    let base = format!("http://{addr}");
+    let (hall, foyer) = (hall.log_in(&base), foyer.log_in(&base));
+    (base, hall, foyer)
 }
 
 #[test]
@@ -530,9 +616,9 @@ fn each_installation_gets_the_phones_of_its_own_displays() {
     assert_eq!(answer(&hall), 404);
     assert_eq!(answer(&foyer), 200);
     assert_eq!(phone.join().unwrap().0, 200);
-    // A token of no installation is turned away.
+    // A session harbour did not give is turned away.
     assert_eq!(
-        get(&format!("{base}/api/dock?display=c"), Some(TOKEN)).0,
+        get(&format!("{base}/api/dock?display=c"), Some(&"0".repeat(64))).0,
         403
     );
     assert_eq!(get(&format!("{base}/api/dock?display=c"), None).0, 403);
@@ -542,12 +628,13 @@ fn each_installation_gets_the_phones_of_its_own_displays() {
 fn the_displays_named_last_after_a_restart() {
     let path = std::env::temp_dir().join(format!("harbour-serve-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let token = {
+    let captain = Captain::new();
+    {
         let db = Database::open(&path).unwrap();
-        let (hall, token) = installations::add(&db, "hall").unwrap();
+        let hall = installations::add(&db, "hall").unwrap();
+        installations::register(&db, "hall", &captain.public()).unwrap();
         installations::name_displays(&db, hall, &["a".to_string()]).unwrap();
-        token
-    };
+    }
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
     let harbour = Harbour::new(
@@ -564,8 +651,9 @@ fn the_displays_named_last_after_a_restart() {
     // Known before the gangway docks again.
     assert_eq!(get(&format!("{base}/d/a"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/b"), None).0, 404);
+    let session = captain.log_in(&base);
     assert_eq!(
-        get(&format!("{base}/api/dock?display=a"), Some(&token)).0,
+        get(&format!("{base}/api/dock?display=a"), Some(&session)).0,
         204
     );
     std::fs::remove_file(&path).unwrap();

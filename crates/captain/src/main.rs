@@ -5,20 +5,23 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use clap::Parser;
 use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
 
+use ::gangway::dock::{Dock, DockError};
 use captain::bridge::{self, Bridge, Displays, Pace};
-use captain::config::{self, Config};
+use captain::config::{Command, Config};
 use captain::crew::{Crew, Station};
 use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
+use captain::key;
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
 use captain::stats;
 use helm::manifest::Manifest;
+use pixelgischt::login::write_key;
 use pixelgischt::quarters::Offering;
 
 /// Waits between attempts to reach the display.
@@ -26,6 +29,18 @@ const RETRY: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
+    let key_path = match config.key.clone() {
+        Some(path) => path,
+        None => key::default_path_here()?,
+    };
+    if config.command == Some(Command::Key) {
+        let (key, made) = key::load_or_make(&key_path)?;
+        if made {
+            eprintln!("captain: made a key in {}", key_path.display());
+        }
+        println!("{}", write_key(&key.public()));
+        return Ok(());
+    }
     let helm = match config.helm.clone() {
         Some(helm) => helm,
         None => std::env::current_exe()
@@ -102,10 +117,23 @@ fn main() -> anyhow::Result<()> {
     }
     let notice = Arc::new(Notice::new());
     if let (Some(url), Some(phones)) = (config.harbour.clone(), config.announce_phones) {
-        let token = std::env::var(config::TOKEN_VARIABLE)
-            .map_err(|_| anyhow!("set {} for harbour", config::TOKEN_VARIABLE))?;
-        println!("captain: harbour at {url}; phones reach us at {phones}");
-        let harbour = Harbour { url, token, phones };
+        let (key, made) = key::load_or_make(&key_path)?;
+        let public = write_key(&key.public());
+        if made {
+            println!("captain: made a key in {}", key_path.display());
+        }
+        println!("captain: harbour at {url}; phones reach us at {phones}; our key {public}");
+        let dock = Dock::new(&url, Arc::new(key))?;
+        match dock.log_in() {
+            Ok(_) => println!("captain: logged in to harbour"),
+            Err(DockError::Refused) => eprintln!(
+                "captain: harbour does not know our key; an admin registers it with the \
+                 installation: {public}"
+            ),
+            // The dock tries again with every request.
+            Err(e) => eprintln!("captain: logging in to harbour: {e}"),
+        }
+        let harbour = Harbour { dock, phones };
         let names = displays.addresses.keys().cloned().collect();
         gangway::start(&harbour, names, config.tick_rate, &notice, send, &stop)
             .context("starting gangway")?;

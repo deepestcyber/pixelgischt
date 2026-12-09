@@ -9,6 +9,7 @@ pub mod game;
 pub mod image;
 pub mod light;
 pub mod load;
+pub mod login;
 pub mod motion;
 pub mod protocol;
 pub mod quarters;

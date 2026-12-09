@@ -8,6 +8,7 @@ pub mod config;
 pub mod crew;
 pub mod gangway;
 pub mod input;
+pub mod key;
 pub mod quarters;
 pub mod sailor;
 pub mod stats;

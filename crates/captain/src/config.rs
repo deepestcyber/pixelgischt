@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use pixelgischt::display::check_name;
 use serde::Deserialize;
 
@@ -76,10 +76,9 @@ pub struct Config {
     pub input: String,
 
     /// harbour's URL, such as `https://harbour.example.org`: with it, the
-    /// captain holds the players' phones, which find it through harbour.
-    /// The installation's token comes from the environment
-    /// (`CAPTAIN_TOKEN`), so it stays out of process lists. Without it,
-    /// players play only through the input port.
+    /// captain holds the players' phones, which find it through harbour,
+    /// and logs in there with its key. Without it, players play only
+    /// through the input port.
     #[arg(long, value_name = "URL", requires = "announce_phones")]
     pub harbour: Option<String>,
 
@@ -91,6 +90,23 @@ pub struct Config {
     /// captain. By default they are kept only while it runs.
     #[arg(long, value_name = "FILE")]
     pub stats: Option<PathBuf>,
+
+    /// The file with the captain's key, made at the first start; by default
+    /// `$XDG_STATE_HOME/pixelgischt/captain.key`, or under
+    /// `~/.local/state` without that variable.
+    #[arg(long, value_name = "FILE")]
+    pub key: Option<PathBuf>,
+
+    /// What to do instead of running.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, PartialEq, Subcommand)]
+pub enum Command {
+    /// Prints the captain's public key, for an admin to register with the
+    /// installation in harbour; makes the key first if there is none.
+    Key,
 }
 
 /// Reads `NAME=HOST:PORT`.
@@ -146,10 +162,6 @@ pub struct Games {
 }
 
 /// The figurehead where none is given.
-/// The environment variable that holds the installation's token for
-/// harbour.
-pub const TOKEN_VARIABLE: &str = "CAPTAIN_TOKEN";
-
 const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 
 /// The games on offer where none are given.
@@ -299,6 +311,8 @@ mod tests {
         assert_eq!(config.input, "127.0.0.1:1341");
         assert_eq!(config.harbour, None);
         assert_eq!(config.announce_phones, None);
+        assert_eq!(config.key, None);
+        assert_eq!(config.command, None);
         assert_eq!(config.stats().unwrap(), None);
     }
 
@@ -327,6 +341,8 @@ mod tests {
             "fd00::5",
             "--stats",
             "/var/totals",
+            "--key",
+            "/etc/captain.key",
         ])
         .unwrap();
         assert_eq!(
@@ -346,7 +362,13 @@ mod tests {
                 harbour: Some("https://h.example".into()),
                 announce_phones: Some("fd00::5".parse().unwrap()),
                 stats: Some("/var/totals".into()),
+                key: Some("/etc/captain.key".into()),
+                command: None,
             }
+        );
+        assert_eq!(
+            parse(&["--key", "k", "key"]).unwrap().command,
+            Some(Command::Key)
         );
         assert!(parse(&["--tick-rate", "0"]).is_err());
         assert!(parse(&["--tick-rate", "1001"]).is_err());

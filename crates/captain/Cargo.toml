@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The captain's key and its login to harbour (ADR 31).
+aws-lc-rs.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 # Holds the players' phones, in the captain (ADR 31).

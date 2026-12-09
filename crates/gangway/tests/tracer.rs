@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{LOCAL, Phone};
+use common::{LOCAL, Phone, TestKey};
 use gangway::board::Board;
 use gangway::dock::{self, Dock};
 use gangway::phone::{ToPhone, VERSION};
@@ -23,11 +23,10 @@ use pixelgischt::game::Input;
 use tiny_http::Server;
 use ureq::Agent;
 
-const TOKEN: &str = "0123456789abcdef";
-
 #[test]
 fn a_press_reaches_the_captain() {
-    // harbour, on the internet.
+    // harbour, on the internet, which knows the captain's key.
+    let key = TestKey::new();
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let harbour = Harbour::single(
@@ -39,7 +38,7 @@ fn a_press_reaches_the_captain() {
             },
             limits: Limits::default(),
         },
-        TOKEN,
+        &gangway::dock::Signer::public_key(&*key),
     );
     thread::spawn(move || harbour::serve(server, &harbour));
 
@@ -93,7 +92,7 @@ fn a_press_reaches_the_captain() {
     {
         let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
-            let dock = Dock::new(&base, TOKEN);
+            let dock = Dock::new(&base, key).unwrap();
             dock::run(&dock, LOCAL, &board, &deck, &stop);
         });
     }

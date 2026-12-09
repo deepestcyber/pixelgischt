@@ -1,17 +1,20 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
-//! (ADR 18). Only outgoing HTTP(S); harbour never calls the captain. Each
-//! request for offers names the captain's displays, so harbour knows them.
-//! The sailors' statistics go to harbour too (ADR 21).
+//! (ADR 18). Only outgoing HTTP(S); harbour never calls the captain. The
+//! dock logs in with the captain's key (ADR 31) and keeps the session.
+//! Each request for offers names the captain's displays, so harbour knows
+//! them. The sailors' statistics go to harbour too (ADR 21).
 
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use pixelgischt::login::{PUBLIC_KEY, hex, host_of, message, unhex, write_key};
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
-use ureq::Agent;
+use ureq::http::Response;
+use ureq::{Agent, Body};
 
 use crate::board::{Board, Tickets};
 use crate::link::Link;
@@ -82,6 +85,12 @@ pub enum DockError {
     Status(u16),
     #[error("harbour's answer: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("harbour's URL {0:?} is not one")]
+    Url(String),
+    #[error("harbour's challenge is not hex")]
+    Challenge,
+    #[error("harbour refuses the captain's key: register it with the installation")]
+    Refused,
 }
 
 /// A phone's offer, as harbour hands it out, with the display it was
@@ -98,43 +107,125 @@ struct Answer<'a> {
     sdp: &'a str,
 }
 
-/// Harbour, as gangway talks to it.
+/// The captain's key, as the dock logs in with it (ADR 31): its public key,
+/// and signatures made with it.
+pub trait Signer: Send + Sync {
+    /// The public key, which an admin registered with the installation.
+    fn public_key(&self) -> [u8; PUBLIC_KEY];
+    /// The signature of `message`.
+    fn sign(&self, message: &[u8]) -> Vec<u8>;
+}
+
+/// Harbour, as gangway talks to it. Clones share the session.
 #[derive(Clone)]
 pub struct Dock {
     agent: Agent,
     base: String,
-    token: String,
+    /// harbour's host, as the login signs it.
+    host: String,
+    signer: Arc<dyn Signer>,
+    /// The session, once logged in.
+    session: Arc<Mutex<Option<String>>>,
 }
 
 impl Dock {
-    /// `base` is harbour's URL, such as `https://harbour.example.org`.
-    pub fn new(base: &str, token: &str) -> Dock {
-        Dock {
+    /// `base` is harbour's URL, such as `https://harbour.example.org`; the
+    /// dock logs in with `signer` when it first needs to.
+    pub fn new(base: &str, signer: Arc<dyn Signer>) -> Result<Dock, DockError> {
+        let host = host_of(base).ok_or_else(|| DockError::Url(base.to_string()))?;
+        Ok(Dock {
             agent: Agent::config_builder()
                 .http_status_as_error(false)
                 .timeout_global(Some(TIMEOUT))
                 .build()
                 .into(),
             base: base.trim_end_matches('/').to_string(),
-            token: token.to_string(),
+            host,
+            signer,
+            session: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    /// Logs in: asks for a challenge, signs it, and gets a session.
+    pub fn log_in(&self) -> Result<String, DockError> {
+        #[derive(Deserialize)]
+        struct Challenge {
+            challenge: String,
+        }
+        #[derive(Deserialize)]
+        struct Session {
+            session: String,
+        }
+        let mut response = self
+            .agent
+            .post(&format!("{}/api/challenge", self.base))
+            .send("")?;
+        if response.status() != 200 {
+            return Err(DockError::Status(response.status().as_u16()));
+        }
+        let Challenge { challenge } = serde_json::from_str(&response.body_mut().read_to_string()?)?;
+        let bytes = unhex(&challenge).ok_or(DockError::Challenge)?;
+        let signature = self.signer.sign(&message(&self.host, &bytes));
+        let body = serde_json::to_string(&serde_json::json!({
+            "key": write_key(&self.signer.public_key()),
+            "challenge": challenge,
+            "signature": hex(&signature),
+        }))?;
+        let mut response = self
+            .agent
+            .post(&format!("{}/api/login", self.base))
+            .header("Content-Type", "application/json")
+            .send(&body)?;
+        match response.status().as_u16() {
+            200 => {
+                let Session { session } =
+                    serde_json::from_str(&response.body_mut().read_to_string()?)?;
+                *self.lock() = Some(session.clone());
+                Ok(session)
+            }
+            403 => Err(DockError::Refused),
+            status => Err(DockError::Status(status)),
         }
     }
 
-    fn authorization(&self) -> String {
-        format!("Bearer {}", self.token)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        // A plain value: still usable after a panic elsewhere.
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes a request with `call`, given the `Authorization` header:
+    /// logged in first if need be, and once more when harbour no longer
+    /// takes the session.
+    fn call(
+        &self,
+        call: impl Fn(&str) -> Result<Response<Body>, ureq::Error>,
+    ) -> Result<Response<Body>, DockError> {
+        let known = self.lock().clone();
+        let session = match known {
+            Some(session) => session,
+            None => self.log_in()?,
+        };
+        let response = call(&format!("Bearer {session}"))?;
+        if response.status() != 403 {
+            return Ok(response);
+        }
+        // Harbour started anew, or the session ran out: once more.
+        *self.lock() = None;
+        let session = self.log_in()?;
+        Ok(call(&format!("Bearer {session}"))?)
     }
 
     /// Waits for the next offer for one of `displays`; `None` when none
     /// came in harbour's time.
     pub fn next(&self, displays: &[String]) -> Result<Option<Offer>, DockError> {
         let url = format!("{}/api/dock", self.base);
-        let mut request = self.agent.get(&url);
-        for display in displays {
-            request = request.query("display", display);
-        }
-        let mut response = request
-            .header("Authorization", &self.authorization())
-            .call()?;
+        let mut response = self.call(|authorization| {
+            let mut request = self.agent.get(&url);
+            for display in displays {
+                request = request.query("display", display);
+            }
+            request.header("Authorization", authorization).call()
+        })?;
         match response.status().as_u16() {
             200 => Ok(Some(serde_json::from_str(
                 &response.body_mut().read_to_string()?,
@@ -144,25 +235,29 @@ impl Dock {
         }
     }
 
+    /// Posts `body`, JSON, to `path` with the session.
+    fn post(&self, path: &str, body: &str) -> Result<Response<Body>, DockError> {
+        let url = format!("{}{path}", self.base);
+        self.call(|authorization| {
+            self.agent
+                .post(&url)
+                .header("Authorization", authorization)
+                .header("Content-Type", "application/json")
+                .send(body)
+        })
+    }
+
     /// Posts the answer to offer `id`; false when its phone no longer waits.
     pub fn answer(&self, id: &str, sdp: &str) -> Result<bool, DockError> {
-        let url = format!("{}/api/answer/{id}", self.base);
         let body = serde_json::to_string(&Answer { sdp })?;
-        let response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &self.authorization())
-            .header("Content-Type", "application/json")
-            .send(&body)?;
+        let response = self.post(&format!("/api/answer/{id}"), &body)?;
         match response.status().as_u16() {
             200 => Ok(true),
             404 => Ok(false),
             status => Err(DockError::Status(status)),
         }
     }
-}
 
-impl Dock {
     /// Has harbour redeem an operator ticket a phone sent (ADR 28): the
     /// admin whose it is, or none when it does not count for this
     /// installation, or no longer.
@@ -171,14 +266,8 @@ impl Dock {
         struct Redeemed {
             admin: String,
         }
-        let url = format!("{}/api/operator", self.base);
         let body = serde_json::to_string(&serde_json::json!({ "ticket": ticket }))?;
-        let mut response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &self.authorization())
-            .header("Content-Type", "application/json")
-            .send(&body)?;
+        let mut response = self.post("/api/operator", &body)?;
         match response.status().as_u16() {
             200 => {
                 let redeemed: Redeemed =
@@ -193,14 +282,8 @@ impl Dock {
     /// Posts the sailors' statistics; false when harbour takes none, as an
     /// older one.
     pub fn stats(&self, stats: &Stats) -> Result<bool, DockError> {
-        let url = format!("{}/api/stats", self.base);
         let body = serde_json::to_string(stats)?;
-        let response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &self.authorization())
-            .header("Content-Type", "application/json")
-            .send(&body)?;
+        let response = self.post("/api/stats", &body)?;
         match response.status().as_u16() {
             200 => Ok(true),
             404 => Ok(false),

@@ -1,10 +1,14 @@
 //! The harbour office over HTTP: admins log in, make installations and
-//! tokens, make and remove admins and change their password.
+//! register their captains' keys, make and remove admins and change their
+//! password.
+
+mod common;
 
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use common::Captain;
 use harbour::admins;
 use harbour::db::Database;
 use harbour::{Harbour, Limits, Settings, Timing};
@@ -110,10 +114,28 @@ fn login(base: &str, name: &str, password: &str) -> String {
     session_of(&answer.cookie.expect("a session cookie"))
 }
 
-/// The token shown on a token page.
-fn token_on(page: &str) -> String {
-    let start = page.find("<p><code>").expect("a token") + "<p><code>".len();
-    page[start..start + 64].to_string()
+/// Makes installation `name` and registers `captain`'s key with it, as
+/// admin `session`; the status of registering.
+fn install(base: &str, session: &str, name: &str, captain: &Captain) -> u16 {
+    let made = post(
+        &format!("{base}/admin/installations"),
+        Some(session),
+        &format!("name={name}"),
+    );
+    assert_eq!(made.status, 303, "{}", made.body);
+    register(base, session, name, &captain.written())
+}
+
+/// Registers `key` with installation `name`, as admin `session`; the
+/// status.
+fn register(base: &str, session: &str, name: &str, key: &str) -> u16 {
+    let form = format!("name={name}&key={}", key.replace(':', "%3A"));
+    post(
+        &format!("{base}/admin/installations/key"),
+        Some(session),
+        &form,
+    )
+    .status
 }
 
 fn docks(base: &str, token: &str) -> u16 {
@@ -169,7 +191,7 @@ fn nothing_is_done_without_a_session() {
     let base = start();
     for path in [
         "installations",
-        "installations/token",
+        "installations/key",
         "admins",
         "admins/remove",
         "password",
@@ -190,7 +212,7 @@ fn nothing_is_done_without_a_session() {
 }
 
 #[test]
-fn an_admin_makes_installations_and_their_tokens() {
+fn an_admin_makes_installations_and_registers_their_captains_keys() {
     let base = start();
     let session = login(&base, "anna", PASSWORD);
     let made = post(
@@ -198,24 +220,51 @@ fn an_admin_makes_installations_and_their_tokens() {
         Some(&session),
         "name=hall",
     );
-    assert_eq!(made.status, 200);
-    assert!(made.body.contains("shown only now"));
-    let first = token_on(&made.body);
-    assert_eq!(docks(&base, &first), 204);
-    // Listed, with the display its gangway named.
+    assert_eq!(made.status, 303);
     let overview = get(&format!("{base}/admin"), Some(&session)).body;
     assert!(overview.contains("<td>hall</td>"), "{overview}");
+    assert!(overview.contains("none yet"), "{overview}");
+    // No key yet: no captain logs in for it.
+    let first = Captain::new();
+    assert_eq!(first.try_log_in_as(&base, &base[7..]).0, 403);
+    assert_eq!(register(&base, &session, "hall", &first.written()), 303);
+    let old = first.log_in(&base);
+    assert_eq!(docks(&base, &old), 204);
+    // Listed with its key and the display its captain named.
+    let overview = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(overview.contains(&first.written()), "{overview}");
     assert!(overview.contains("href=\"/d/hall\""), "{overview}");
-    // A new token ends the old one.
-    let renewed = post(
-        &format!("{base}/admin/installations/token"),
+    // Another key ends the old one and its sessions.
+    let second = Captain::new();
+    assert_eq!(register(&base, &session, "hall", &second.written()), 303);
+    assert_eq!(docks(&base, &old), 403);
+    assert_eq!(first.try_log_in_as(&base, &base[7..]).0, 403);
+    assert_eq!(docks(&base, &second.log_in(&base)), 204);
+    // A key that is none, another installation's, or no installation's.
+    let bad = |name: &str, key: &str| {
+        let form = format!("name={name}&key={}", key.replace(':', "%3A"));
+        post(
+            &format!("{base}/admin/installations/key"),
+            Some(&session),
+            &form,
+        )
+    };
+    let nonsense = bad("hall", "nonsense");
+    assert_eq!(nonsense.status, 400);
+    assert!(nonsense.body.contains("The key"), "{}", nonsense.body);
+    post(
+        &format!("{base}/admin/installations"),
         Some(&session),
-        "name=hall",
+        "name=foyer",
     );
-    let second = token_on(&renewed.body);
-    assert_ne!(first, second);
-    assert_eq!(docks(&base, &first), 403);
-    assert_eq!(docks(&base, &second), 204);
+    let taken = bad("foyer", &second.written());
+    assert_eq!(taken.status, 400);
+    assert!(
+        taken.body.contains("another installation"),
+        "{}",
+        taken.body
+    );
+    assert_eq!(bad("cellar", &Captain::new().written()).status, 400);
     // Taken and bad names are shown, not made.
     let again = post(
         &format!("{base}/admin/installations"),
@@ -232,12 +281,6 @@ fn an_admin_makes_installations_and_their_tokens() {
     assert_eq!(bad.status, 400);
     assert!(bad.body.contains("&lt;b&gt;"));
     assert!(!bad.body.contains("\"<b>\""));
-    let unknown = post(
-        &format!("{base}/admin/installations/token"),
-        Some(&session),
-        "name=cellar",
-    );
-    assert_eq!(unknown.status, 400);
 }
 
 #[test]
@@ -358,7 +401,7 @@ fn failed_logins_from_elsewhere_do_not_lock_an_admin_out() {
     assert_eq!(login_from(&base, "2001:db8:1:3::1", PASSWORD), 303);
 }
 
-/// gangway redeems `ticket` with `token`; status and body.
+/// gangway redeems `ticket` with session `token`; status and body.
 fn redeem(base: &str, token: &str, ticket: &str) -> (u16, String) {
     let mut response = agent()
         .post(format!("{base}/api/operator"))
@@ -392,23 +435,11 @@ fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
     let me = get(&format!("{base}/admin/me"), Some(&session));
     assert_eq!(me.status, 200);
     assert!(me.body.contains(r#""admin":"anna""#), "{}", me.body);
-    // Two installations, hall's gangway names its display.
-    let hall = token_on(
-        &post(
-            &format!("{base}/admin/installations"),
-            Some(&session),
-            "name=hall",
-        )
-        .body,
-    );
-    let foyer = token_on(
-        &post(
-            &format!("{base}/admin/installations"),
-            Some(&session),
-            "name=foyer",
-        )
-        .body,
-    );
+    // Two installations, hall's captain names its display.
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    let (hall, foyer) = (hall.log_in(&base), foyer.log_in(&base));
     assert_eq!(docks(&base, &hall), 204);
     let issued = post(
         &format!("{base}/admin/ticket?display=hall"),
@@ -431,7 +462,7 @@ fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
     assert_eq!(status, 200);
     assert!(body.contains(r#""admin":"anna""#), "{body}");
     assert_eq!(redeem(&base, &hall, &ticket).0, 404);
-    assert_eq!(redeem(&base, "no-installations-token", &ticket).0, 403);
+    assert_eq!(redeem(&base, "no-captains-session", &ticket).0, 403);
     // No ticket for a display nobody has.
     assert_eq!(
         post(

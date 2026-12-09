@@ -1,19 +1,20 @@
 //! The sailors' statistics (ADR 21) go from the captain's board through
 //! gangway to harbour, which shows them to everyone.
 
+mod common;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::TestKey;
 use gangway::board::Board;
-use gangway::dock::{self, Dock};
+use gangway::dock::{self, Dock, Signer};
 use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::stats::{Stats, Total};
 use tiny_http::Server;
 use ureq::Agent;
-
-const TOKEN: &str = "0123456789abcdef";
 
 fn stats(pixels: u64) -> Stats {
     Stats {
@@ -32,6 +33,7 @@ fn stats(pixels: u64) -> Stats {
 
 #[test]
 fn the_statistics_reach_harbours_page() {
+    let key = TestKey::new();
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let harbour = Harbour::single(
@@ -40,7 +42,7 @@ fn the_statistics_reach_harbours_page() {
             timing: Timing::default(),
             limits: Limits::default(),
         },
-        TOKEN,
+        &key.public_key(),
     );
     thread::spawn(move || harbour::serve(server, &harbour));
 
@@ -49,7 +51,7 @@ fn the_statistics_reach_harbours_page() {
     {
         let (base, board, stop) = (base.clone(), Arc::clone(&board), Arc::clone(&stop));
         thread::spawn(move || {
-            let dock = Dock::new(&base, TOKEN);
+            let dock = Dock::new(&base, key).unwrap();
             dock::report(&dock, &board, Duration::from_millis(50), &stop);
         });
     }
@@ -82,20 +84,26 @@ fn the_statistics_reach_harbours_page() {
 
 #[test]
 fn an_older_harbour_takes_no_statistics() {
-    // A harbour that knows no `/api/stats`, and one that fails.
+    // A harbour that logs the captain in but knows no `/api/stats`, and
+    // one that fails.
     let serve = |status: u16| {
         let server = Server::http("127.0.0.1:0").unwrap();
         let base = format!("http://{}", server.server_addr().to_ip().unwrap());
         thread::spawn(move || {
             for request in server.incoming_requests() {
-                let _ = request.respond(tiny_http::Response::empty(status));
+                let response = match request.url() {
+                    "/api/challenge" => tiny_http::Response::from_string(r#"{"challenge":"00"}"#),
+                    "/api/login" => tiny_http::Response::from_string(r#"{"session":"s"}"#),
+                    _ => tiny_http::Response::from_string("").with_status_code(status),
+                };
+                let _ = request.respond(response);
             }
         });
         base
     };
-    let old = Dock::new(&serve(404), TOKEN);
+    let old = Dock::new(&serve(404), TestKey::new()).unwrap();
     assert!(!old.stats(&stats(1)).unwrap());
-    let broken = Dock::new(&serve(500), TOKEN);
+    let broken = Dock::new(&serve(500), TestKey::new()).unwrap();
     assert!(matches!(
         broken.stats(&stats(1)),
         Err(dock::DockError::Status(500))

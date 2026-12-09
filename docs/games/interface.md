@@ -394,10 +394,12 @@ address; Chromium on the same host works too, through the LAN address:
 
 ```sh
 echo 'database = "harbour.sqlite"' > harbour.toml
-target/release/harbour --config harbour.toml installation add hall   # prints the token
+target/release/harbour --config harbour.toml installation add hall
+target/release/harbour --config harbour.toml installation key hall \
+    "$(target/release/captain key)"   # the captain's key, made at the first call
 echo 'a long password' | target/release/harbour --config harbour.toml admin add me  # http://127.0.0.1:8787/admin
 target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/d/drydock
-CAPTAIN_TOKEN=TOKEN target/release/captain \
+target/release/captain \
     --harbour http://127.0.0.1:8787 --announce-phones 192.168.1.20
 ```
 

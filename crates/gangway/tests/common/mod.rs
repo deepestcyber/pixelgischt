@@ -6,15 +6,40 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use gangway::dock::Signer;
 use gangway::link::{Happening, Link};
 use gangway::phone::{CONTROL, INPUT, ToPhone};
+use pixelgischt::login::PUBLIC_KEY;
 use pixelgischt::quarters::Status;
 use str0m::change::SdpPendingOffer;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 
 pub const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// A captain's key, made for a test.
+pub struct TestKey(Ed25519KeyPair);
+
+impl TestKey {
+    pub fn new() -> Arc<TestKey> {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        Arc::new(TestKey(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()))
+    }
+}
+
+impl Signer for TestKey {
+    fn public_key(&self) -> [u8; PUBLIC_KEY] {
+        self.0.public_key().as_ref().try_into().unwrap()
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        self.0.sign(message).as_ref().to_vec()
+    }
+}
 
 pub struct Phone {
     pub link: Link,

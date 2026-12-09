@@ -201,7 +201,7 @@ fn hash_token(token: &str) -> Vec<u8> {
 
 /// Starts a session of `admin`, lasting [`SESSION`]; returns its token.
 pub fn login(db: &Database, admin: Id) -> Result<String, AdminError> {
-    let token = crate::installations::token();
+    let token = crate::random_token();
     let connection = db.lock();
     connection.execute("DELETE FROM sessions WHERE expires <= ?1", [now()])?;
     connection.execute(

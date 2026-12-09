@@ -38,7 +38,7 @@ impl Tickets {
                 return None;
             }
         }
-        let ticket = crate::installations::token();
+        let ticket = crate::random_token();
         self.open.insert(
             ticket.clone(),
             Ticket {

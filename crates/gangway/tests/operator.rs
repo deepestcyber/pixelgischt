@@ -1,10 +1,13 @@
 //! An admin's operator ticket (ADR 28): the page gets it from harbour,
 //! gangway has harbour redeem it, once.
 
+mod common;
+
 use std::thread;
 use std::time::Duration;
 
-use gangway::dock::{Dock, DockError};
+use common::TestKey;
+use gangway::dock::{Dock, DockError, Signer};
 use harbour::admins;
 use harbour::db::Database;
 use harbour::installations;
@@ -12,15 +15,15 @@ use harbour::{Harbour, Limits, Settings, Timing};
 use tiny_http::Server;
 use ureq::Agent;
 
-const TOKEN: &str = "0123456789abcdef";
-
 #[test]
 fn gangway_redeems_an_admins_ticket_once() {
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let db = Database::in_memory().unwrap();
     admins::add(&db, "anna", "correct horse battery").unwrap();
-    installations::adopt(&db, TOKEN).unwrap();
+    let key = TestKey::new();
+    installations::add(&db, "hall").unwrap();
+    installations::register(&db, "hall", &key.public_key()).unwrap();
     let harbour = Harbour::new(
         Settings {
             forwarded: false,
@@ -56,12 +59,12 @@ fn gangway_redeems_an_admins_ticket_once() {
         serde_json::from_str(&issued.body_mut().read_to_string().unwrap()).unwrap();
     let ticket = body["ticket"].as_str().unwrap();
 
-    let dock = Dock::new(&base, TOKEN);
+    let dock = Dock::new(&base, key).unwrap();
     assert_eq!(dock.operator(ticket).unwrap().as_deref(), Some("anna"));
     assert_eq!(dock.operator(ticket).unwrap(), None);
     assert_eq!(dock.operator("made-up").unwrap(), None);
     assert!(matches!(
-        Dock::new(&base, "fedcba9876543210").operator(ticket),
-        Err(DockError::Status(403))
+        Dock::new(&base, TestKey::new()).unwrap().operator(ticket),
+        Err(DockError::Refused)
     ));
 }

@@ -2,12 +2,13 @@
 //! phones and gangways together (ADR 18). Game traffic never passes it.
 //!
 //! harbour keeps installations in its database (ADR 28): each one captain
-//! with its crew and gangway, which plays on one of several displays at a
-//! time. Each display has a QR code to `/d/NAME`; display names are unique
-//! across installations. A phone posts its WebRTC offer for its display and
-//! waits for the answer; the display's gangway fetches the offer with its
-//! installation's token, naming the captain's displays, and posts the
-//! answer back. HTTPS is done by a reverse proxy in front.
+//! with its crew, which plays on one of several displays at a time. Each
+//! display has a QR code to `/d/NAME`; display names are unique across
+//! installations. The captain logs in with its key (ADR 31, [`login`]). A
+//! phone posts its WebRTC offer for its display and waits for the answer;
+//! the display's captain, in its gangway, fetches the offer with its
+//! session, naming its displays, and posts the answer back. HTTPS is done
+//! by a reverse proxy in front.
 //!
 //! gangway also posts the sailors' statistics (ADR 21), which harbour shows
 //! on a public page, `/stats`, and as JSON at `/api/stats`.
@@ -18,6 +19,7 @@ pub mod admins;
 pub mod config;
 pub mod db;
 pub mod installations;
+pub mod login;
 pub mod office;
 pub mod tickets;
 
@@ -35,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db::Database;
-use crate::installations::Id;
+use crate::installations::{Id, Key};
 
 /// The page for phones.
 const PAGE: &str = include_str!("../web/index.html");
@@ -151,6 +153,8 @@ struct State {
     failures: office::Failures,
     /// Operator tickets given out.
     tickets: tickets::Tickets,
+    /// The captains' challenges and sessions.
+    login: login::Login,
 }
 
 impl State {
@@ -211,11 +215,12 @@ impl Harbour {
         }))
     }
 
-    /// harbour with a database in memory and one installation, whose token
-    /// is `token`: for tests, here and of gangway.
-    pub fn single(settings: Settings, token: &str) -> Arc<Harbour> {
+    /// harbour with a database in memory and one installation, `main`,
+    /// whose captain's key is `key`: for tests, here and of gangway.
+    pub fn single(settings: Settings, key: &Key) -> Arc<Harbour> {
         let db = Database::in_memory().expect("SQLite opens in memory");
-        installations::adopt(&db, token).expect("a new database takes an installation");
+        installations::add(&db, "main").expect("a new database takes an installation");
+        installations::register(&db, "main", key).expect("the installation was just made");
         Harbour::new(settings, db).expect("a new database has no displays to read wrong")
     }
 
@@ -364,6 +369,8 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
             Some(installation) => offer(harbour, request, installation, name),
             None => Reply::error(404, "no installation has this display"),
         },
+        (Method::Post, ["api", "challenge"]) => challenge(harbour),
+        (Method::Post, ["api", "login"]) => log_in(harbour, request),
         (Method::Get, ["api", "dock"]) => {
             let installation = match authorised(harbour, request) {
                 Ok(installation) => installation,
@@ -425,20 +432,98 @@ fn index(harbour: &Harbour) -> Reply {
     ))
 }
 
-/// The installation whose token the request carries; 403 for none.
+/// A new random token: 64 hex digits, for sessions and tickets.
+pub fn random_token() -> String {
+    pixelgischt::login::hex(&rand::random::<[u8; 32]>())
+}
+
+/// The installation whose captain's session the request carries; 403 for
+/// none, or a session whose key is no longer the installation's.
 fn authorised(harbour: &Harbour, request: &Request) -> Result<Id, Reply> {
     let given = header_value(request, "Authorization").unwrap_or("");
     let Some(token) = given.strip_prefix("Bearer ") else {
-        return Err(Reply::error(403, "token"));
+        return Err(Reply::error(403, "session"));
     };
-    // The database compares hashes: the time says nothing of the token.
-    match installations::by_token(&harbour.db, token) {
-        Ok(Some(installation)) => Ok(installation),
-        Ok(None) => Err(Reply::error(403, "token")),
+    let Some(session) = harbour.lock().login.session(token, Instant::now()) else {
+        return Err(Reply::error(403, "session"));
+    };
+    match installations::key_of(&harbour.db, session.installation) {
+        Ok(Some(key)) if key == session.key => Ok(session.installation),
+        Ok(_) => Err(Reply::error(403, "session")),
         Err(e) => {
-            eprintln!("harbour: looking up a token: {e}");
+            eprintln!("harbour: looking up a key: {e}");
             Err(Reply::error(500, "database"))
         }
+    }
+}
+
+/// A challenge for a captain to sign.
+fn challenge(harbour: &Harbour) -> Reply {
+    let challenge = harbour.lock().login.challenge(Instant::now());
+    Reply::json(
+        200,
+        &serde_json::json!({ "challenge": pixelgischt::login::hex(&challenge) }),
+    )
+}
+
+/// What a captain sends to log in.
+#[derive(Deserialize)]
+struct Signed {
+    /// Its public key, as `pixelgischt::login::write_key` writes it.
+    key: String,
+    /// The challenge, in hex.
+    challenge: String,
+    /// Its signature of the message, in hex.
+    signature: String,
+}
+
+/// A captain logs in with a challenge signed with its key: a session for
+/// its installation, or 403 for a key no installation has, a challenge
+/// that does not count or a wrong signature.
+fn log_in(harbour: &Harbour, request: &mut Request) -> Reply {
+    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+    use pixelgischt::login::{host_header, message, read_key, unhex};
+
+    let Some(host) = header_value(request, "Host").map(host_header) else {
+        return Reply::error(400, "no host");
+    };
+    let signed: Signed = match body(request) {
+        Ok(signed) => signed,
+        Err(reply) => return reply,
+    };
+    let (Ok(key), Some(challenge), Some(signature)) = (
+        read_key(&signed.key),
+        unhex(&signed.challenge),
+        unhex(&signed.signature),
+    ) else {
+        return Reply::error(400, "key, challenge or signature");
+    };
+    let refused = || Reply::error(403, "not logged in");
+    if !harbour.lock().login.valid(&challenge, Instant::now()) {
+        return refused();
+    }
+    let installation = match installations::by_key(&harbour.db, &key) {
+        Ok(Some(installation)) => installation,
+        Ok(None) => return refused(),
+        Err(e) => {
+            eprintln!("harbour: looking up a key: {e}");
+            return Reply::error(500, "database");
+        }
+    };
+    let signed_message = message(&host, &challenge);
+    if UnparsedPublicKey::new(&ED25519, key)
+        .verify(&signed_message, &signature)
+        .is_err()
+    {
+        return refused();
+    }
+    let opened = harbour
+        .lock()
+        .login
+        .open(&challenge, installation, key, Instant::now());
+    match opened {
+        Some(session) => Reply::json(200, &serde_json::json!({ "session": session })),
+        None => refused(),
     }
 }
 

@@ -13,6 +13,8 @@ thiserror.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
+# A captain's key for the tests' logins.
+aws-lc-rs.workspace = true
 harbour = { path = "../harbour" }
 tiny_http.workspace = true
 

@@ -18,27 +18,11 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Admin { command }) => return admin(&db, command),
         None => {}
     }
-    match &file.token {
-        Some(token) => {
-            if installations::adopt(&db, &token.read()?)? {
-                println!(
-                    "harbour: the configuration's token is now the token of installation {:?}",
-                    installations::FIRST
-                );
-            } else {
-                println!(
-                    "harbour: the configuration's token is ignored: the installations are in the \
-                     database"
-                );
-            }
-        }
-        None if installations::list(&db)?.is_empty() => {
-            println!(
-                "harbour: no installation yet; make one with `harbour --config FILE installation \
-                 add NAME`"
-            );
-        }
-        None => {}
+    if installations::list(&db)?.is_empty() {
+        println!(
+            "harbour: no installation yet; make one with `harbour --config FILE installation \
+             add NAME`"
+        );
     }
     if admins::list(&db)?.is_empty() {
         println!(
@@ -73,16 +57,24 @@ fn main() -> anyhow::Result<()> {
 fn installation(db: &Database, command: InstallationCommand) -> anyhow::Result<()> {
     match command {
         InstallationCommand::Add { name } => {
-            let (_, token) = installations::add(db, &name)?;
-            println!("installation {name:?} made; its token, shown only now:\n{token}");
+            installations::add(db, &name)?;
+            println!(
+                "installation {name:?} made; register its captain's key with `installation key \
+                 {name} KEY`, KEY as `captain key` prints it"
+            );
         }
-        InstallationCommand::Token { name } => {
-            let token = installations::renew(db, &name)?;
-            println!("installation {name:?} has a new token, shown only now:\n{token}");
+        InstallationCommand::Key { name, key } => {
+            let key = pixelgischt::login::read_key(&key).map_err(|e| anyhow!("the key: {e}"))?;
+            installations::register(db, &name, &key)?;
+            println!("installation {name:?} knows its captain by this key now");
         }
         InstallationCommand::List => {
-            for name in installations::list(db)?.values() {
-                println!("{name}");
+            let keys = installations::keys(db)?;
+            for (id, name) in installations::list(db)? {
+                match keys.get(&id) {
+                    Some(key) => println!("{name} {}", pixelgischt::login::write_key(key)),
+                    None => println!("{name}"),
+                }
             }
         }
     }

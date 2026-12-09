@@ -32,6 +32,25 @@ const MIGRATIONS: &[&str] = &[
         admin INTEGER NOT NULL REFERENCES admins (id) ON DELETE CASCADE,
         expires INTEGER NOT NULL
     );",
+    // 3: installations known by their captain's public key, not a token
+    // (ADR 31, plan 0008 part 6). SQLite drops no UNIQUE column, so both
+    // tables are made anew; the displays come along.
+    "CREATE TABLE installations_3 (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        public_key BLOB UNIQUE,
+        created INTEGER NOT NULL
+    );
+    INSERT INTO installations_3 (id, name, created) SELECT id, name, created FROM installations;
+    CREATE TABLE displays_3 (
+        name TEXT PRIMARY KEY,
+        installation INTEGER NOT NULL REFERENCES installations_3 (id) ON DELETE CASCADE
+    );
+    INSERT INTO displays_3 (name, installation) SELECT name, installation FROM displays;
+    DROP TABLE displays;
+    DROP TABLE installations;
+    ALTER TABLE installations_3 RENAME TO installations;
+    ALTER TABLE displays_3 RENAME TO displays;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +169,44 @@ mod tests {
     }
 
     #[test]
+    fn installations_and_displays_outlast_the_tokens_going() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        migrate(&mut connection, &MIGRATIONS[..2]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO installations (id, name, token_hash, created) VALUES (4, 'hall', x'01', 9);
+                 INSERT INTO displays (name, installation) VALUES ('a', 4);",
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let row: (i64, String, Option<Vec<u8>>, i64) = connection
+            .query_row(
+                "SELECT id, name, public_key, created FROM installations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (4, "hall".into(), None, 9));
+        let display: (String, i64) = connection
+            .query_row("SELECT name, installation FROM displays", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(display, ("a".into(), 4));
+        // The displays still go with their installation.
+        connection
+            .execute("DELETE FROM installations WHERE id = 4", [])
+            .unwrap();
+        let left: i64 = connection
+            .query_row("SELECT count(*) FROM displays", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
     fn a_database_newer_than_harbour_is_refused() {
         let path = temp("newer");
         let connection = Connection::open(&path).unwrap();
@@ -167,7 +224,7 @@ mod tests {
         let db = Database::open(&path).unwrap();
         db.lock()
             .execute(
-                "INSERT INTO installations (name, token_hash, created) VALUES ('hall', x'00', 0)",
+                "INSERT INTO installations (name, created) VALUES ('hall', 0)",
                 [],
             )
             .unwrap();

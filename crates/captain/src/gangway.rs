@@ -183,13 +183,12 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     }
 }
 
-/// Where gangway finds harbour and where the phones find gangway.
-#[derive(Clone, Debug)]
+/// harbour, logged in to with the captain's key, and where the phones
+/// find gangway.
+#[derive(Clone)]
 pub struct Harbour {
-    /// harbour's URL.
-    pub url: String,
-    /// The installation's token.
-    pub token: String,
+    /// harbour, as gangway talks to it; its clones share the session.
+    pub dock: Dock,
     /// The address the phones send to: the host candidate of each answer.
     pub phones: IpAddr,
 }
@@ -215,14 +214,14 @@ pub fn start(
             .spawn(move || mirror(&notice, &board, &stop))?;
     }
     {
-        let dock = Dock::new(&harbour.url, &harbour.token);
+        let dock = harbour.dock.clone();
         let (board, stop) = (Arc::clone(&board), Arc::clone(stop));
         thread::Builder::new()
             .name("report".into())
             .spawn(move || dock::report(&dock, &board, dock::STATS_INTERVAL, &stop))?;
     }
     {
-        let dock = Dock::new(&harbour.url, &harbour.token);
+        let dock = harbour.dock.clone();
         let (ip, deck, stop) = (harbour.phones, deck(calls), Arc::clone(stop));
         thread::Builder::new()
             .name("dock".into())
