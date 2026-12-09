@@ -32,15 +32,17 @@ fn a_press_reaches_the_captain() {
     // harbour, on the internet.
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
-    let harbour = Harbour::new(Settings {
-        token: TOKEN.to_string(),
-        forwarded: false,
-        timing: Timing {
-            answer: Duration::from_secs(10),
-            dock: Duration::from_secs(1),
+    let harbour = Harbour::single(
+        Settings {
+            forwarded: false,
+            timing: Timing {
+                answer: Duration::from_secs(10),
+                dock: Duration::from_secs(1),
+            },
+            limits: Limits::default(),
         },
-        limits: Limits::default(),
-    });
+        TOKEN,
+    );
     thread::spawn(move || harbour::serve(server, &harbour));
 
     // The captain's end of the gangway link, with two displays.

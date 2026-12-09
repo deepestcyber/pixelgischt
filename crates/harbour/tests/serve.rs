@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use harbour::db::Database;
+use harbour::installations;
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
 use serde_json::{Value, json};
 use tiny_http::Server;
@@ -23,12 +25,14 @@ fn start(timing: Timing) -> String {
 fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> String {
     let server = Server::http("127.0.0.1:0").expect("a free port");
     let addr = server.server_addr().to_ip().expect("an IP address");
-    let harbour = Harbour::new(Settings {
-        token: TOKEN.to_string(),
-        forwarded,
-        timing,
-        limits,
-    });
+    let harbour = Harbour::single(
+        Settings {
+            forwarded,
+            timing,
+            limits,
+        },
+        TOKEN,
+    );
     thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
     format!("http://{addr}")
 }
@@ -456,4 +460,113 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(post(&url, Some(TOKEN), &bad.to_string()).0, 400);
     assert_eq!(post(&url, Some(TOKEN), "{}").0, 400);
     assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");
+}
+
+/// harbour with two installations, hall and foyer; their tokens.
+fn start_two() -> (String, String, String) {
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let addr = server.server_addr().to_ip().expect("an IP address");
+    let db = Database::in_memory().expect("SQLite in memory");
+    let (_, hall) = installations::add(&db, "hall").expect("installation hall");
+    let (_, foyer) = installations::add(&db, "foyer").expect("installation foyer");
+    let harbour = Harbour::new(
+        Settings {
+            forwarded: false,
+            timing: quick(),
+            limits: Limits::default(),
+        },
+        db,
+    )
+    .expect("harbour on a new database");
+    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    (format!("http://{addr}"), hall, foyer)
+}
+
+#[test]
+fn each_installation_gets_the_phones_of_its_own_displays() {
+    let (base, hall, foyer) = start_two();
+    // Each names its displays; a name the other has is refused.
+    assert_eq!(
+        get(&format!("{base}/api/dock?display=a"), Some(&hall)).0,
+        204
+    );
+    assert_eq!(
+        get(&format!("{base}/api/dock?display=b"), Some(&foyer)).0,
+        204
+    );
+    let (status, body) = get(
+        &format!("{base}/api/dock?display=b&display=a"),
+        Some(&foyer),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains(r#"display \"a\" belongs"#), "{body}");
+    assert_eq!(get(&format!("{base}/d/a"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/b"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/c"), None).0, 404);
+    // A phone at display b: only foyer gets its offer, and only foyer may
+    // answer it.
+    let phone = {
+        let base = base.clone();
+        thread::spawn(move || post(&format!("{base}/api/offer/b"), None, r#"{"sdp":"offer"}"#))
+    };
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        get(&format!("{base}/api/dock?display=a"), Some(&hall)).0,
+        204
+    );
+    let (status, body) = get(&format!("{base}/api/dock?display=b"), Some(&foyer));
+    assert_eq!(status, 200);
+    let offer = json(&body);
+    assert_eq!(offer["display"], "b");
+    let id = offer["id"].as_str().unwrap();
+    let answer = |token: &str| {
+        post(
+            &format!("{base}/api/answer/{id}"),
+            Some(token),
+            r#"{"sdp":"answer"}"#,
+        )
+        .0
+    };
+    assert_eq!(answer(&hall), 404);
+    assert_eq!(answer(&foyer), 200);
+    assert_eq!(phone.join().unwrap().0, 200);
+    // A token of no installation is turned away.
+    assert_eq!(
+        get(&format!("{base}/api/dock?display=c"), Some(TOKEN)).0,
+        403
+    );
+    assert_eq!(get(&format!("{base}/api/dock?display=c"), None).0, 403);
+}
+
+#[test]
+fn the_displays_named_last_after_a_restart() {
+    let path = std::env::temp_dir().join(format!("harbour-serve-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let token = {
+        let db = Database::open(&path).unwrap();
+        let (hall, token) = installations::add(&db, "hall").unwrap();
+        installations::name_displays(&db, hall, &["a".to_string()]).unwrap();
+        token
+    };
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let addr = server.server_addr().to_ip().expect("an IP address");
+    let harbour = Harbour::new(
+        Settings {
+            forwarded: false,
+            timing: quick(),
+            limits: Limits::default(),
+        },
+        Database::open(&path).unwrap(),
+    )
+    .unwrap();
+    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    let base = format!("http://{addr}");
+    // Known before the gangway docks again.
+    assert_eq!(get(&format!("{base}/d/a"), None).0, 200);
+    assert_eq!(get(&format!("{base}/d/b"), None).0, 404);
+    assert_eq!(
+        get(&format!("{base}/api/dock?display=a"), Some(&token)).0,
+        204
+    );
+    std::fs::remove_file(&path).unwrap();
 }

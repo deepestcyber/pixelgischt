@@ -258,24 +258,32 @@ opened by the page, with JSON messages
 
 A phone more than 2 MiB behind on `ctl` is let go.
 
-harbour serves one installation and passes the offer and answer that set
-the channels up: the page, opened at `/d/DISPLAY` from the display's QR
-code, posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets the answer back;
-gangway fetches offers from `/api/dock?display=A&display=B...`, naming the
+harbour keeps the installations in its database
+([ADR 28](adr/0028-harbour-as-the-administration.md)) and passes the offer
+and answer that set the channels up: the page, opened at `/d/DISPLAY` from
+the display's QR code, posts `{"sdp":...}` to `/api/offer/DISPLAY` and gets
+the answer back; the gangway of the installation that named the display
+fetches offers from `/api/dock?display=A&display=B...`, naming the
 captain's displays, and posts answers to `/api/answer/ID`, both with
-`Authorization: Bearer TOKEN`, gangway's token. Until gangway has named the
-displays, harbour takes any proper name (lower-case letters, digits and
-`-`, at most 32); then only those named.
+`Authorization: Bearer TOKEN`, its installation's token. Display names are
+unique across installations; harbour keeps them in its database. Until a
+gangway has named any display, harbour takes any proper name (lower-case
+letters, digits and `-`, at most 32) for its only installation; then only
+those named.
 
 | Request | Answers |
 | --- | --- |
 | `GET /d/DISPLAY` | the page; 404 for a display not named |
 | `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display not named |
-| `GET /api/dock?display=NAME...` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, or when a newer request of gangway took over; 400 without displays, with a bad name or more than 64; 403 without the token |
-| `POST /api/answer/ID` | 200; 404 when the phone no longer waits; 403 without the token |
+| `GET /api/dock?display=NAME...` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, or when a newer request of the same installation's gangway took over; 400 without displays, with a bad name or more than 64; 409 when another installation has one of the displays; 403 without an installation's token |
+| `POST /api/answer/ID` | 200; 404 when the phone no longer waits, or its offer went to another installation; 403 without an installation's token |
 | `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s: 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without the token |
 | `GET /api/stats` | the `Stats` posted last, with `age` in seconds; `null` before any came |
 | `GET /stats` | the public page with the statistics; it reloads every 10 s and says so when they are a minute old |
+
+Admins work in harbour's office, the HTML pages under `/admin`, logged in
+with a session cookie; see plan
+[0008](development/0008-harbour-administration-active.md), part 3.
 
 Any request gets 503 while 256 others are being served. Behind a reverse
 proxy (`forwarded = true`), the address for the limit is the last entry of

@@ -1,0 +1,184 @@
+//! harbour's database (ADR 28): SQLite in one file, its schema brought up
+//! to date at start by numbered migrations.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::Connection;
+
+/// The schema, step by step: each migration runs once, in order, and the
+/// database's `user_version` counts those done. Only ever append.
+const MIGRATIONS: &[&str] = &[
+    // 1: installations and their displays (plan 0008, part 1).
+    "CREATE TABLE installations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        token_hash BLOB NOT NULL UNIQUE,
+        created INTEGER NOT NULL
+    );
+    CREATE TABLE displays (
+        name TEXT PRIMARY KEY,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE
+    );",
+    // 2: admins and their sessions (plan 0008, part 3).
+    "CREATE TABLE admins (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        password TEXT NOT NULL,
+        created INTEGER NOT NULL
+    );
+    CREATE TABLE sessions (
+        token_hash BLOB PRIMARY KEY,
+        admin INTEGER NOT NULL REFERENCES admins (id) ON DELETE CASCADE,
+        expires INTEGER NOT NULL
+    );",
+];
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("the database has schema version {found}, newer than this harbour's {known}")]
+    Newer { found: u32, known: u32 },
+}
+
+/// The database, shared by all requests.
+pub struct Database {
+    connection: Mutex<Connection>,
+}
+
+impl Database {
+    /// Opens the database at `path`, making it if there is none, and
+    /// brings its schema up to date.
+    pub fn open(path: &Path) -> Result<Database, DbError> {
+        Database::with(Connection::open(path)?)
+    }
+
+    /// A database in memory, for tests.
+    pub fn in_memory() -> Result<Database, DbError> {
+        Database::with(Connection::open_in_memory()?)
+    }
+
+    fn with(mut connection: Connection) -> Result<Database, DbError> {
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut connection, MIGRATIONS)?;
+        Ok(Database {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    /// The connection, for one request at a time.
+    pub fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A plain connection stays usable after a panic elsewhere.
+        self.connection.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The schema version of the database.
+    pub fn version(&self) -> Result<u32, DbError> {
+        version(&self.lock())
+    }
+}
+
+fn version(connection: &Connection) -> Result<u32, DbError> {
+    Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+/// Runs the migrations not yet done, each in a transaction of its own.
+fn migrate(connection: &mut Connection, migrations: &[&str]) -> Result<(), DbError> {
+    let known = migrations.len() as u32;
+    let found = version(connection)?;
+    if found > known {
+        return Err(DbError::Newer { found, known });
+    }
+    for (step, sql) in (found + 1..).zip(&migrations[found as usize..]) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(sql)?;
+        transaction.pragma_update(None, "user_version", step)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("harbour-db-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn a_new_database_gets_the_whole_schema() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(db.version().unwrap(), MIGRATIONS.len() as u32);
+        let tables: Vec<String> = db
+            .lock()
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tables, ["admins", "displays", "installations", "sessions"]);
+    }
+
+    #[test]
+    fn migrations_run_once_each_in_order_and_last() {
+        let path = temp("migrate");
+        let mut connection = Connection::open(&path).unwrap();
+        let first = ["CREATE TABLE a (x INTEGER)"];
+        migrate(&mut connection, &first).unwrap();
+        connection.execute("INSERT INTO a VALUES (1)", []).unwrap();
+        // Again with one more: only the new one runs, the data stays.
+        let second = [first[0], "ALTER TABLE a ADD COLUMN y INTEGER"];
+        migrate(&mut connection, &second).unwrap();
+        migrate(&mut connection, &second).unwrap();
+        assert_eq!(version(&connection).unwrap(), 2);
+        let row: (i64, Option<i64>) = connection
+            .query_row("SELECT x, y FROM a", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(row, (1, None));
+        // A failing migration leaves the version where it was.
+        let broken = [second[0], second[1], "NONSENSE"];
+        assert!(migrate(&mut connection, &broken).is_err());
+        assert_eq!(version(&connection).unwrap(), 2);
+        drop(connection);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_database_newer_than_harbour_is_refused() {
+        let path = temp("newer");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .pragma_update(None, "user_version", MIGRATIONS.len() as u32 + 1)
+            .unwrap();
+        drop(connection);
+        assert!(matches!(Database::open(&path), Err(DbError::Newer { .. })));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_database_lasts_in_its_file() {
+        let path = temp("file");
+        let db = Database::open(&path).unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO installations (name, token_hash, created) VALUES ('hall', x'00', 0)",
+                [],
+            )
+            .unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let count: i64 = db
+            .lock()
+            .query_row("SELECT count(*) FROM installations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(db);
+        std::fs::remove_file(&path).unwrap();
+    }
+}

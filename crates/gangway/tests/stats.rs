@@ -37,12 +37,14 @@ fn stats(pixels: u64) -> Stats {
 fn the_statistics_reach_harbours_page() {
     let server = Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
-    let harbour = Harbour::new(Settings {
-        token: TOKEN.to_string(),
-        forwarded: false,
-        timing: Timing::default(),
-        limits: Limits::default(),
-    });
+    let harbour = Harbour::single(
+        Settings {
+            forwarded: false,
+            timing: Timing::default(),
+            limits: Limits::default(),
+        },
+        TOKEN,
+    );
     thread::spawn(move || harbour::serve(server, &harbour));
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

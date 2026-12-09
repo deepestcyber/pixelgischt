@@ -1,21 +1,26 @@
 //! harbour: the server on the internet that serves the web app and brings
 //! phones and gangways together (ADR 18). Game traffic never passes it.
 //!
-//! harbour serves one installation: one captain with its crew and gangway,
-//! which plays on one of several displays at a time. Each display has a QR
-//! code to `/d/NAME`. A phone posts its WebRTC offer for its display and
-//! waits for the answer; gangway fetches the offer with its token, naming
-//! the captain's displays, and posts the answer back. HTTPS is done by a
-//! reverse proxy in front.
+//! harbour keeps installations in its database (ADR 28): each one captain
+//! with its crew and gangway, which plays on one of several displays at a
+//! time. Each display has a QR code to `/d/NAME`; display names are unique
+//! across installations. A phone posts its WebRTC offer for its display and
+//! waits for the answer; the display's gangway fetches the offer with its
+//! installation's token, naming the captain's displays, and posts the
+//! answer back. HTTPS is done by a reverse proxy in front.
 //!
 //! gangway also posts the sailors' statistics (ADR 21), which harbour shows
 //! on a public page, `/stats`, and as JSON at `/api/stats`.
 //!
 //! See `docs/development/0005-gangway-active.md`.
 
+pub mod admins;
 pub mod config;
+pub mod db;
+pub mod installations;
+pub mod office;
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +32,9 @@ use pixelgischt::display::check_name;
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
+
+use crate::db::Database;
+use crate::installations::Id;
 
 /// The page for phones.
 const PAGE: &str = include_str!("../web/index.html");
@@ -90,8 +98,6 @@ impl Default for Limits {
 /// What harbour serves.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// The token gangway logs in with.
-    pub token: String,
     /// Whether requests come through a reverse proxy, which appends the
     /// client's address to `X-Forwarded-For`; the last entry then counts.
     pub forwarded: bool,
@@ -113,31 +119,42 @@ pub struct Offer {
     pub display: String,
 }
 
+/// What harbour holds for one installation's gangway.
 #[derive(Default)]
-struct State {
-    /// The displays, as gangway named them last; none before it docked.
-    displays: BTreeSet<String>,
+struct Dock {
     /// Offers the gangway has not fetched yet, oldest first.
     pending: VecDeque<Offer>,
-    /// Offers whose phone still waits for the answer.
-    waiting: HashSet<String>,
-    /// Answers the phones have not picked up yet.
-    answers: HashMap<String, String>,
     /// Counts the gangway's requests for offers. Only the newest may take
     /// one: an older one may be left over from a gangway that went away,
     /// and would take an offer into a closed connection.
     docks: u64,
-    /// When each address made its recent offers.
-    offers: HashMap<IpAddr, VecDeque<Instant>>,
     /// The sailors' statistics as gangway posted them last, and when.
     stats: Option<(Arc<Stats>, Instant)>,
 }
 
+#[derive(Default)]
+struct State {
+    /// The displays the gangways named, with their installations, as the
+    /// database has them.
+    displays: BTreeMap<String, Id>,
+    /// By installation.
+    docks: HashMap<Id, Dock>,
+    /// Offers whose phone still waits for the answer, with the installation
+    /// that is to answer.
+    waiting: HashMap<String, Id>,
+    /// Answers the phones have not picked up yet.
+    answers: HashMap<String, String>,
+    /// When each address made its recent offers.
+    offers: HashMap<IpAddr, VecDeque<Instant>>,
+    /// Recent failed logins of admins.
+    failures: office::Failures,
+}
+
 impl State {
     /// Whether phones may come for display `name`: a proper name, and one
-    /// gangway named, once it has.
+    /// a gangway named, once any has.
     fn open(&self, name: &str) -> bool {
-        check_name(name).is_ok() && (self.displays.is_empty() || self.displays.contains(name))
+        check_name(name).is_ok() && (self.displays.is_empty() || self.displays.contains_key(name))
     }
 
     /// Counts an offer from `from`; false when it has made too many lately.
@@ -162,20 +179,58 @@ impl State {
 /// The state shared by all requests.
 pub struct Harbour {
     settings: Settings,
+    db: Database,
     state: Mutex<State>,
     changed: Condvar,
     /// Requests being served.
     active: AtomicUsize,
+    /// Logins being checked.
+    checking: AtomicUsize,
 }
 
 impl Harbour {
-    pub fn new(settings: Settings) -> Arc<Harbour> {
-        Arc::new(Harbour {
+    /// harbour with its database, the displays as named before.
+    pub fn new(
+        settings: Settings,
+        db: Database,
+    ) -> Result<Arc<Harbour>, installations::InstallationError> {
+        let state = State {
+            displays: installations::displays(&db)?,
+            ..State::default()
+        };
+        Ok(Arc::new(Harbour {
             settings,
-            state: Mutex::default(),
+            db,
+            state: Mutex::new(state),
             changed: Condvar::new(),
             active: AtomicUsize::new(0),
-        })
+            checking: AtomicUsize::new(0),
+        }))
+    }
+
+    /// harbour with a database in memory and one installation, whose token
+    /// is `token`: for tests, here and of gangway.
+    pub fn single(settings: Settings, token: &str) -> Arc<Harbour> {
+        let db = Database::in_memory().expect("SQLite opens in memory");
+        installations::adopt(&db, token).expect("a new database takes an installation");
+        Harbour::new(settings, db).expect("a new database has no displays to read wrong")
+    }
+
+    /// The installation that answers phones at display `name`: the one that
+    /// named it; before any gangway named a display, the only installation
+    /// there is.
+    fn home(&self, name: &str) -> Option<Id> {
+        if let Some(&id) = self.lock().displays.get(name) {
+            return Some(id);
+        }
+        if !self.lock().displays.is_empty() {
+            return None;
+        }
+        let all = installations::list(&self.db).ok()?;
+        match all.keys().collect::<Vec<_>>().as_slice() {
+            [only] => Some(**only),
+            _ => None,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -231,6 +286,7 @@ struct Reply {
     status: u16,
     kind: &'static str,
     body: String,
+    headers: Vec<(&'static str, String)>,
 }
 
 impl Reply {
@@ -239,6 +295,7 @@ impl Reply {
             status,
             kind: "application/json",
             body: serde_json::to_string(value).expect("plain structs encode"),
+            headers: Vec::new(),
         }
     }
 
@@ -251,6 +308,7 @@ impl Reply {
             status,
             kind: "text/plain",
             body: String::new(),
+            headers: Vec::new(),
         }
     }
 
@@ -259,15 +317,29 @@ impl Reply {
             status: 200,
             kind: "text/html; charset=utf-8",
             body,
+            headers: Vec::new(),
         }
+    }
+
+    /// 303 to `location`, after a form.
+    fn see_other(location: &str) -> Reply {
+        Reply::empty(303).with_header("Location", location.to_string())
+    }
+
+    fn with_header(mut self, name: &'static str, value: String) -> Reply {
+        self.headers.push((name, value));
+        self
     }
 }
 
 fn send(request: Request, reply: Reply) {
-    let response = Response::from_string(reply.body)
+    let mut response = Response::from_string(reply.body)
         .with_status_code(reply.status)
         .with_header(header("Content-Type", reply.kind))
         .with_header(header("Cache-Control", "no-store"));
+    for (name, value) in &reply.headers {
+        response.add_header(header(name, value));
+    }
     if let Err(e) = request.respond(response) {
         eprintln!("harbour: answering a request: {e}");
     }
@@ -285,30 +357,31 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
     match (request.method(), parts.as_slice()) {
         (Method::Get, [""]) => index(harbour),
         (Method::Get, ["d", name]) if open(name) => Reply::html(PAGE.to_string()),
-        (Method::Post, ["api", "offer", name]) if open(name) => offer(harbour, request, name),
+        (Method::Post, ["api", "offer", name]) if open(name) => match harbour.home(name) {
+            Some(installation) => offer(harbour, request, installation, name),
+            None => Reply::error(404, "no installation has this display"),
+        },
         (Method::Get, ["api", "dock"]) => {
-            if !authorised(harbour, request) {
-                return Reply::error(403, "token");
-            }
+            let installation = match authorised(harbour, request) {
+                Ok(installation) => installation,
+                Err(reply) => return reply,
+            };
             match displays(query) {
-                Ok(names) => dock(harbour, names),
+                Ok(names) => dock(harbour, installation, names),
                 Err(e) => Reply::error(400, &e),
             }
         }
-        (Method::Post, ["api", "answer", id]) => {
-            if !authorised(harbour, request) {
-                return Reply::error(403, "token");
-            }
-            answer(harbour, request, id)
-        }
-        (Method::Post, ["api", "stats"]) => {
-            if !authorised(harbour, request) {
-                return Reply::error(403, "token");
-            }
-            post_stats(harbour, request)
-        }
+        (Method::Post, ["api", "answer", id]) => match authorised(harbour, request) {
+            Ok(installation) => answer(harbour, request, installation, id),
+            Err(reply) => reply,
+        },
+        (Method::Post, ["api", "stats"]) => match authorised(harbour, request) {
+            Ok(installation) => post_stats(harbour, request, installation),
+            Err(reply) => reply,
+        },
         (Method::Get, ["api", "stats"]) => stats_json(harbour),
         (Method::Get, ["stats"]) => stats_page(harbour),
+        (_, ["admin", rest @ ..]) => office::route(harbour, request, rest),
         _ => Reply::error(404, "not found"),
     }
 }
@@ -336,7 +409,7 @@ fn displays(query: &str) -> Result<BTreeSet<String>, String> {
 fn index(harbour: &Harbour) -> Reply {
     let names = harbour.lock().displays.clone();
     let links: String = names
-        .iter()
+        .keys()
         .map(|name| format!("<li><a href=\"/d/{name}\">{name}</a></li>"))
         .collect();
     Reply::html(format!(
@@ -345,17 +418,21 @@ fn index(harbour: &Harbour) -> Reply {
     ))
 }
 
-/// Whether the request carries gangway's token.
-fn authorised(harbour: &Harbour, request: &Request) -> bool {
-    let expected = format!("Bearer {}", harbour.settings.token);
+/// The installation whose token the request carries; 403 for none.
+fn authorised(harbour: &Harbour, request: &Request) -> Result<Id, Reply> {
     let given = header_value(request, "Authorization").unwrap_or("");
-    // Same time for every wrong token of the same length.
-    given.len() == expected.len()
-        && given
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    let Some(token) = given.strip_prefix("Bearer ") else {
+        return Err(Reply::error(403, "token"));
+    };
+    // The database compares hashes: the time says nothing of the token.
+    match installations::by_token(&harbour.db, token) {
+        Ok(Some(installation)) => Ok(installation),
+        Ok(None) => Err(Reply::error(403, "token")),
+        Err(e) => {
+            eprintln!("harbour: looking up a token: {e}");
+            Err(Reply::error(500, "database"))
+        }
+    }
 }
 
 fn header_value<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
@@ -394,7 +471,7 @@ fn body<T: for<'de> Deserialize<'de>>(request: &mut Request) -> Result<T, Reply>
 
 /// A phone's offer: queued for the gangway, then the phone waits for the
 /// answer.
-fn offer(harbour: &Harbour, request: &mut Request, display: &str) -> Reply {
+fn offer(harbour: &Harbour, request: &mut Request, installation: Id, display: &str) -> Reply {
     let Some(from) = client(harbour, request) else {
         return Reply::error(400, "no client address");
     };
@@ -406,25 +483,37 @@ fn offer(harbour: &Harbour, request: &mut Request, display: &str) -> Reply {
     let id = format!("{:016x}", rand::random::<u64>());
     let deadline = Instant::now() + harbour.settings.timing.answer;
     let mut state = harbour.lock();
-    if state.pending.len() >= limits.pending {
+    if state
+        .docks
+        .get(&installation)
+        .map_or(0, |d| d.pending.len())
+        >= limits.pending
+    {
         return Reply::error(503, "too many phones at once");
     }
     if !state.count_offer(from, limits.offers, Instant::now()) {
         return Reply::error(429, "too many offers from this address");
     }
-    state.pending.push_back(Offer {
-        id: id.clone(),
-        sdp,
-        display: display.to_string(),
-    });
-    state.waiting.insert(id.clone());
+    state
+        .docks
+        .entry(installation)
+        .or_default()
+        .pending
+        .push_back(Offer {
+            id: id.clone(),
+            sdp,
+            display: display.to_string(),
+        });
+    state.waiting.insert(id.clone(), installation);
     harbour.changed.notify_all();
     loop {
         if let Some(answer) = state.answers.remove(&id) {
             return Reply::json(200, &Sdp { sdp: answer });
         }
         if Instant::now() >= deadline {
-            state.pending.retain(|o| o.id != id);
+            if let Some(dock) = state.docks.get_mut(&installation) {
+                dock.pending.retain(|o| o.id != id);
+            }
             state.waiting.remove(&id);
             return Reply::error(504, "no captain answered");
         }
@@ -433,19 +522,44 @@ fn offer(harbour: &Harbour, request: &mut Request, display: &str) -> Reply {
 }
 
 /// Gangway names the captain's displays and waits for the next offer.
-fn dock(harbour: &Harbour, displays: BTreeSet<String>) -> Reply {
+fn dock(harbour: &Harbour, installation: Id, displays: BTreeSet<String>) -> Reply {
     let deadline = Instant::now() + harbour.settings.timing.dock;
+    let named = harbour
+        .lock()
+        .displays
+        .iter()
+        .filter(|(_, i)| **i == installation)
+        .map(|(n, _)| n.clone())
+        .collect::<BTreeSet<_>>();
+    if named != displays {
+        match installations::name_displays(&harbour.db, installation, &displays)
+            .and_then(|()| installations::displays(&harbour.db))
+        {
+            Ok(all) => harbour.lock().displays = all,
+            Err(installations::InstallationError::Display(name)) => {
+                return Reply::error(
+                    409,
+                    &format!("display {name:?} belongs to another installation"),
+                );
+            }
+            Err(e) => {
+                eprintln!("harbour: naming displays: {e}");
+                return Reply::error(500, "database");
+            }
+        }
+    }
     let mut state = harbour.lock();
-    state.displays = displays;
-    state.docks += 1;
-    let mine = state.docks;
+    let dock = state.docks.entry(installation).or_default();
+    dock.docks += 1;
+    let mine = dock.docks;
     // Older requests waiting give up.
     harbour.changed.notify_all();
     loop {
-        if state.docks != mine {
+        let dock = state.docks.entry(installation).or_default();
+        if dock.docks != mine {
             return Reply::empty(204);
         }
-        if let Some(offer) = state.pending.pop_front() {
+        if let Some(offer) = dock.pending.pop_front() {
             return Reply::json(200, &offer);
         }
         if Instant::now() >= deadline {
@@ -455,23 +569,25 @@ fn dock(harbour: &Harbour, displays: BTreeSet<String>) -> Reply {
     }
 }
 
-/// Gangway's answer to offer `id`.
-fn answer(harbour: &Harbour, request: &mut Request, id: &str) -> Reply {
+/// Gangway's answer to offer `id`, which only the installation it went to
+/// may give.
+fn answer(harbour: &Harbour, request: &mut Request, installation: Id, id: &str) -> Reply {
     let Sdp { sdp } = match body(request) {
         Ok(sdp) => sdp,
         Err(reply) => return reply,
     };
     let mut state = harbour.lock();
-    if !state.waiting.remove(id) {
+    if state.waiting.get(id) != Some(&installation) {
         return Reply::error(404, "no phone waits for this answer");
     }
+    state.waiting.remove(id);
     state.answers.insert(id.to_string(), sdp);
     harbour.changed.notify_all();
     Reply::json(200, &serde_json::json!({}))
 }
 
 /// gangway posts the sailors' statistics.
-fn post_stats(harbour: &Harbour, request: &mut Request) -> Reply {
+fn post_stats(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
     let stats: Stats = match body(request) {
         Ok(stats) => stats,
         Err(reply) => return reply,
@@ -479,14 +595,20 @@ fn post_stats(harbour: &Harbour, request: &mut Request) -> Reply {
     if let Err(e) = stats.check() {
         return Reply::error(400, &e);
     }
-    harbour.lock().stats = Some((Arc::new(stats), Instant::now()));
+    harbour.lock().docks.entry(installation).or_default().stats =
+        Some((Arc::new(stats), Instant::now()));
     Reply::json(200, &serde_json::json!({}))
 }
 
-/// The statistics as posted last, if any yet, with how many seconds ago.
+/// The statistics as posted last, if any yet, with how many seconds ago:
+/// of any installation, while there is one.
 fn latest(harbour: &Harbour) -> Option<(Arc<Stats>, u64)> {
     let state = harbour.lock();
-    let (stats, at) = state.stats.as_ref()?;
+    let (stats, at) = state
+        .docks
+        .values()
+        .filter_map(|d| d.stats.as_ref())
+        .max_by_key(|(_, at)| *at)?;
     Some((Arc::clone(stats), at.elapsed().as_secs()))
 }
 
@@ -654,7 +776,7 @@ mod tests {
         let mut state = State::default();
         assert!(state.open("hall"));
         assert!(!state.open("Hall"));
-        state.displays = BTreeSet::from(["hall".to_string()]);
+        state.displays = BTreeMap::from([("hall".to_string(), 1)]);
         assert!(state.open("hall"));
         assert!(!state.open("foyer"));
     }

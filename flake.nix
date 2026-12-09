@@ -29,6 +29,9 @@
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
+          # nixpkgs links rusqlite against its own SQLite, not the bundled one.
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.sqlite ];
           cargoBuildFlags = [
             "-p"
             "harbour"
@@ -51,10 +54,15 @@
         let
           cfg = config.services.pixelgischt-harbour;
           unit = "pixelgischt-harbour";
-          settings = pkgs.writeText "harbour.toml" ''
-            forwarded = ${lib.boolToString cfg.forwarded}
-            token_file = "/run/credentials/${unit}.service/token"
-          '';
+          settings = pkgs.writeText "harbour.toml" (
+            ''
+              forwarded = ${lib.boolToString cfg.forwarded}
+              database = "/var/lib/${unit}/harbour.sqlite"
+            ''
+            + lib.optionalString (cfg.tokenFile != null) ''
+              token_file = "/run/credentials/${unit}.service/token"
+            ''
+          );
         in
         {
           options.services.pixelgischt-harbour = {
@@ -83,14 +91,20 @@
             };
 
             tokenFile = lib.mkOption {
-              type = lib.types.str;
+              type = lib.types.nullOr lib.types.str;
+              default = null;
               example = "/run/secrets/harbour-token";
               description = ''
-                File with the token gangway logs in with, at least 16
-                characters. A string, not a path, so the token stays out of
-                the Nix store. harbour serves one installation; its displays
-                are named by the captain, through gangway, and phones open
-                /d/NAME.
+                File with a token of at least 16 characters, taken only while
+                harbour's database has no installation: it becomes the token
+                of the first, "main", so a gangway set up before the
+                database docks as before. A string, not a path, so the token
+                stays out of the Nix store. The database is in
+                /var/lib/pixelgischt-harbour. Its admins and installations
+                are made with the command pixelgischt-harbour, as root, which
+                runs harbour as the service's user:
+                `echo PASSWORD | pixelgischt-harbour admin add NAME`, then at
+                /admin, or `pixelgischt-harbour installation add NAME`.
               '';
             };
 
@@ -106,13 +120,24 @@
           };
 
           config = lib.mkIf cfg.enable {
+            # harbour's commands, run as the service's dynamic user on its
+            # state directory, so the database stays the service's.
+            environment.systemPackages = [
+              (pkgs.writeShellScriptBin unit ''
+                exec ${pkgs.systemd}/bin/systemd-run --quiet --wait --pipe --collect \
+                  --property=DynamicUser=yes --property=User=${unit} \
+                  --property=StateDirectory=${unit} \
+                  ${lib.getExe cfg.package} --config ${settings} "$@"
+              '')
+            ];
             systemd.services.${unit} = {
               description = "pixelgischt harbour";
               wantedBy = [ "multi-user.target" ];
               after = [ "network.target" ];
               serviceConfig = {
                 ExecStart = "${lib.getExe cfg.package} --listen ${cfg.listen} --config ${settings}";
-                LoadCredential = "token:${cfg.tokenFile}";
+                LoadCredential = lib.mkIf (cfg.tokenFile != null) "token:${cfg.tokenFile}";
+                StateDirectory = unit;
                 DynamicUser = true;
                 Restart = "on-failure";
                 NoNewPrivileges = true;
@@ -171,6 +196,12 @@
             assert offer["sdp"] == "offer" and offer["display"] == "hall", offer
             machine.succeed(f"curl -sf {auth} -X POST -d '{{\"sdp\":\"answer\"}}' http://127.0.0.1:8787/api/answer/{offer['id']}")
             machine.wait_until_succeeds("grep -q '\"answer\"' /tmp/answer")
+            # The token became installation "main", kept in the database.
+            machine.succeed("test -s /var/lib/pixelgischt-harbour/harbour.sqlite")
+            machine.succeed("pixelgischt-harbour installation list | grep -qx main")
+            machine.succeed("echo 'a long password here' | pixelgischt-harbour admin add anna")
+            login = "curl -s -o /dev/null -w '%{http_code}' -d 'name=anna&password=a+long+password+here' http://127.0.0.1:8787/admin/login"
+            machine.succeed(f"test $({login}) = 303")
           '';
         };
       });

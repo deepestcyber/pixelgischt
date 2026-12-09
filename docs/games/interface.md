@@ -393,9 +393,11 @@ With phones, harbour and gangway join in. The phone has to reach this host in th
 LAN address:
 
 ```sh
-echo 'token = "0123456789abcdef"' > harbour.toml
+echo 'database = "harbour.sqlite"' > harbour.toml
+target/release/harbour --config harbour.toml installation add hall   # prints the token
+echo 'a long password' | target/release/harbour --config harbour.toml admin add me  # http://127.0.0.1:8787/admin
 target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/d/drydock
-GANGWAY_TOKEN=0123456789abcdef target/release/gangway \
+GANGWAY_TOKEN=TOKEN target/release/gangway \
     --harbour http://127.0.0.1:8787 --ip 192.168.1.20
 ```
 
