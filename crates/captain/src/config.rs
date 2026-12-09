@@ -18,9 +18,6 @@
 //! name = "foyer"
 //! address = "10.0.0.6:1337"
 //! ```
-//!
-//! The operator's token comes from the environment
-//! (`CAPTAIN_OPERATOR_TOKEN`), so that it stays out of process lists.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -109,29 +106,6 @@ pub enum ConfigError {
     Displays(String),
     #[error("{0}")]
     Games(String),
-    #[error("{OPERATOR_VARIABLE}: {OPERATOR_TOKEN:?} letters and digits")]
-    Operator,
-}
-
-/// The environment variable with the operator's token.
-pub const OPERATOR_VARIABLE: &str = "CAPTAIN_OPERATOR_TOKEN";
-
-/// How long the operator's token is, in letters and digits.
-pub const OPERATOR_TOKEN: std::ops::RangeInclusive<usize> = 16..=128;
-
-/// The operator's token from the environment's `value`: none when unset or
-/// empty; letters and digits of a length in [`OPERATOR_TOKEN`].
-pub fn operator(value: Option<String>) -> Result<Option<String>, ConfigError> {
-    match value.filter(|v| !v.is_empty()) {
-        None => Ok(None),
-        Some(token)
-            if OPERATOR_TOKEN.contains(&token.len())
-                && token.bytes().all(|b| b.is_ascii_alphanumeric()) =>
-        {
-            Ok(Some(token))
-        }
-        Some(_) => Err(ConfigError::Operator),
-    }
 }
 
 /// A display as the file gives it.
@@ -448,17 +422,6 @@ mod tests {
         assert!(matches!(twice.games(), Err(ConfigError::Games(_))));
         let nameless = parse(&["--game", "/"]).unwrap();
         assert!(matches!(nameless.games(), Err(ConfigError::Games(_))));
-    }
-
-    #[test]
-    fn the_operators_token() {
-        assert!(operator(None).unwrap().is_none());
-        assert!(operator(Some(String::new())).unwrap().is_none());
-        let token = "a1".repeat(8);
-        assert_eq!(operator(Some(token.clone())).unwrap(), Some(token));
-        assert!(operator(Some("short".into())).is_err());
-        assert!(operator(Some(format!("{}-", "a".repeat(16)))).is_err());
-        assert!(operator(Some("a".repeat(129))).is_err());
     }
 
     #[test]

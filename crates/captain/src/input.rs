@@ -7,7 +7,7 @@
 //! `open PLAYER GAME`, `join PLAYER`, `start PLAYER`, `leave PLAYER`,
 //! `queue PLAYER OPENER` (a seat in the waiting lobby of OPENER), `set
 //! PLAYER SETTING VALUE` (the opener's choice for a game setting), `end
-//! PLAYER TOKEN` (the operator's). A player here is called `Player N` and
+//! PLAYER` (as an operator: the port is for development, on this host). A player here is called `Player N` and
 //! is at the display the crew is at. The port answers `ok` or `error: ...`
 //! for each line it reads; whether a request is granted, the captain's log
 //! and the state of play tell. `nc 127.0.0.1 1341` is enough to play.
@@ -44,7 +44,7 @@ pub fn parse(line: &str) -> Result<Call, String> {
             "queue" => Request::Queue(
                 player(words.next()).map_err(|_| "expected queue PLAYER OPENER".to_string())?,
             ),
-            "end" => Request::End(words.next().ok_or("expected end PLAYER TOKEN")?.to_string()),
+            "end" => Request::End,
             "set" => match (words.next(), words.next()) {
                 (Some(setting), Some(value)) => Request::Set {
                     setting: setting.into(),
@@ -190,8 +190,8 @@ mod tests {
         assert_eq!(parse("queue 5 2"), request(5, Request::Queue(2)));
         assert!(parse("queue 5").is_err());
         assert!(parse("queue 5 x").is_err());
-        assert_eq!(parse("end 1 abc"), request(1, Request::End("abc".into())));
-        assert!(parse("end 1").is_err());
+        assert_eq!(parse("end 1"), request(1, Request::End));
+        assert!(parse("end 1 token").is_err());
         assert_eq!(
             parse("set 1 scale 2"),
             request(

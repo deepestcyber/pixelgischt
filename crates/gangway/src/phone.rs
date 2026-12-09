@@ -65,6 +65,9 @@ pub enum FromPhone {
     Name(String),
     /// The player asks to open, join, start or leave a game.
     Request(Request),
+    /// An admin ends the lobby or the game, with an operator ticket from
+    /// harbour (ADR 28).
+    End(String),
 }
 
 /// From gangway to phone, on `ctl`.
@@ -422,16 +425,22 @@ fn tell_motion(hails: &Sender<Hail>, player: u32, motion: bool) -> bool {
     hails.send(Hail::Input(input)).is_ok()
 }
 
+/// Has harbour redeem an operator ticket: the admin whose it is, if it
+/// counts.
+pub type Operator<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// Serves a phone opened at `display` until it goes, the captain is gone
 /// (`hails` closed) or `stop` is set. Its hello names its ticket, which
 /// makes it a player and brings it aboard; then, once per tick of the game
-/// on `board`, it is brought up to date and its controls become input.
+/// on `board`, it is brought up to date and its controls become input. An
+/// end comes to the captain only once `operator` redeemed its ticket.
 pub fn serve(
     mut link: Link,
     display: &str,
     board: &Board,
     tickets: &Tickets,
     hails: &Sender<Hail>,
+    operator: Operator,
     stop: &AtomicBool,
 ) -> Result<(), PhoneError> {
     let mut ctl: Option<ChannelId> = None;
@@ -498,8 +507,22 @@ pub fn serve(
                             return Ok(());
                         }
                     }
+                    // Only an operator ends, below.
+                    Ok(FromPhone::Request(Request::End)) => {}
                     Ok(FromPhone::Request(request)) if controls.is_some() => {
                         let player = controls.as_ref().expect("checked").player;
+                        if hails.send(Hail::Request { player, request }).is_err() {
+                            return Ok(());
+                        }
+                    }
+                    Ok(FromPhone::End(ticket)) if controls.is_some() => {
+                        let player = controls.as_ref().expect("checked").player;
+                        let Some(admin) = operator(&ticket) else {
+                            println!("gangway: player {player} tried to end, without a ticket");
+                            continue;
+                        };
+                        println!("gangway: admin {admin} ends, on player {player}'s phone");
+                        let request = Request::End;
                         if hails.send(Hail::Request { player, request }).is_err() {
                             return Ok(());
                         }

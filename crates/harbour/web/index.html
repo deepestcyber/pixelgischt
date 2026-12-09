@@ -638,14 +638,25 @@ function playing() {
   return !!(status && status.phase.running && seated(status.phase.running));
 }
 const ask = (request) => tell({ request });
-// The operator opens the page with #operator=TOKEN; the fragment never
-// reaches harbour.
-const fragment = () => new URLSearchParams(location.hash.slice(1)).get("operator") || "";
-let operator = fragment();
-addEventListener("hashchange", () => {
-  operator = fragment();
-  if (status) screen();
-});
+// An admin logged in to harbour on this phone may end the lobby or the
+// game (ADR 28): for each end the page gets a ticket from harbour, which
+// gangway has harbour redeem.
+let operator = false;
+fetch("/admin/me")
+  .then((r) => r.ok)
+  .then((admin) => {
+    operator = admin;
+    if (status) screen();
+  })
+  .catch(() => {});
+async function end() {
+  try {
+    const r = await fetch("/admin/ticket?display=" + encodeURIComponent(display), { method: "POST" });
+    if (!r.ok) return;
+    const { ticket } = await r.json();
+    tell({ end: ticket });
+  } catch (e) {}
+}
 $("leave").onclick = () => ask("leave");
 
 function el(tag, text, cls) {
@@ -781,7 +792,9 @@ function screen() {
     parts.push(el("h2", "Played"), people(o));
   }
   if (operator && (phase.lobby || phase.running)) {
-    parts.push(action("End (operator)", { end: operator }, true, true));
+    const b = el("button", "End (operator)", "quiet");
+    b.onclick = end;
+    parts.push(b);
   }
   // The lobbies waiting for the next game, and a new one.
   if (phase !== "free") {

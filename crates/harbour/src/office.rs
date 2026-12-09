@@ -120,7 +120,7 @@ impl Drop for Checking<'_> {
 }
 
 /// Answers a request under `/admin`; `rest` is the path after it.
-pub(crate) fn route(harbour: &Harbour, request: &mut Request, rest: &[&str]) -> Reply {
+pub(crate) fn route(harbour: &Harbour, request: &mut Request, rest: &[&str], query: &str) -> Reply {
     let token = cookie(request);
     let admin = match token.as_deref().map(|t| admins::session(&harbour.db, t)) {
         Some(Ok(admin)) => admin,
@@ -131,6 +131,14 @@ pub(crate) fn route(harbour: &Harbour, request: &mut Request, rest: &[&str]) -> 
         (Method::Get, [] | [""], None) => login_page(200, ""),
         (Method::Get, [] | [""], Some(admin)) => overview(harbour, &admin, ""),
         (Method::Post, ["login"], _) => login(harbour, request),
+        // For the phones' page: whether an admin is logged in, and an
+        // operator ticket for the installation of a display.
+        (Method::Get, ["me"], Some(admin)) => {
+            Reply::json(200, &serde_json::json!({ "admin": admin.name }))
+        }
+        (Method::Get, ["me"], None) => Reply::error(403, "not logged in"),
+        (Method::Post, ["ticket"], None) => Reply::error(403, "not logged in"),
+        (Method::Post, ["ticket"], Some(admin)) => ticket(harbour, &admin, query),
         (Method::Post, _, None) => login_page(403, "Log in first."),
         (Method::Post, ["logout"], Some(_)) => {
             if let Some(token) = token
@@ -148,6 +156,25 @@ pub(crate) fn route(harbour: &Harbour, request: &mut Request, rest: &[&str]) -> 
             act(harbour, &admin, what, &form)
         }
         _ => Reply::error(404, "not found"),
+    }
+}
+
+/// An operator ticket of `admin` for the installation of the display named
+/// in `query`, `display=NAME`.
+fn ticket(harbour: &Harbour, admin: &Admin, query: &str) -> Reply {
+    let display = parse_form(query)
+        .and_then(|mut q| q.remove("display"))
+        .unwrap_or_default();
+    let Some(installation) = harbour.home(&display) else {
+        return Reply::error(404, "no installation has this display");
+    };
+    let issued = harbour
+        .lock()
+        .tickets
+        .issue(installation, &admin.name, Instant::now());
+    match issued {
+        Some(ticket) => Reply::json(200, &serde_json::json!({ "ticket": ticket })),
+        None => Reply::error(503, "too many tickets"),
     }
 }
 

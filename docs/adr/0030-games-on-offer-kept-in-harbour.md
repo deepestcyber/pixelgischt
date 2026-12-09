@@ -6,6 +6,11 @@ Date: 2026-12-09
 
 Accepted
 
+Superseded in part by
+[ADR 32](0032-the-installations-settings-kept-in-harbour.md):
+with harbour, the captain offers only harbour's games, and the figurehead is
+one of them.
+
 ## Context
 
 The games on offer are directories the captain's configuration names

@@ -180,7 +180,7 @@ and the enums `Hail` (gangway to captain) and `Signal` (captain to gangway).
 | `Hello` | `version: u32` | First message. |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
 | `Aboard` | `player: u32`, `display: String`, `name: String` | A player's phone was greeted; it was opened at this display, and the player gave this name, made fit to show (no control characters, no spaces at the ends, at most 16 characters, `Player N` for none). Again when the player gives another name. |
-| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End(token)` the lobby or the game running, with the operator's token; `Set { setting, value }` a value, as the manifest writes it, for a setting of their lobby or waiting lobby (its opener only, [ADR 27](adr/0027-game-settings-chosen-in-the-lobby.md)). The captain grants what it can and tells the outcome in the next `Status`. |
+| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End` the lobby or the game running, as an operator: gangway sends it only once harbour redeemed the phone's operator ticket ([ADR 28](adr/0028-harbour-as-the-administration.md)); `Set { setting, value }` a value, as the manifest writes it, for a setting of their lobby or waiting lobby (its opener only, [ADR 27](adr/0027-game-settings-chosen-in-the-lobby.md)). The captain grants what it can and tells the outcome in the next `Status`. |
 
 | Signal | Fields | Meaning |
 | --- | --- | --- |
@@ -214,10 +214,13 @@ opened by the page, with JSON messages
   welcome of a connection brings the player aboard (`Aboard` to the
   captain). What the player asks for goes as `{"request":{"open":"tracer"}}`,
   `{"request":"join"}`, `{"request":{"queue":7}}`, `{"request":"start"}`,
-  `{"request":"leave"}`, `{"request":{"set":{"setting":"scale","value":"2"}}}`
-  or `{"request":{"end":"TOKEN"}}` (`Request` to the
-  captain); names and requests before the welcome are
-  ignored. Then, once per tick, gangway brings the phone up to date:
+  `{"request":"leave"}` or `{"request":{"set":{"setting":"scale","value":"2"}}}`
+  (`Request` to the captain); names and requests before the welcome are
+  ignored. An admin logged in to harbour ends the lobby or the game with
+  `{"end":"TICKET"}`, a ticket the page got from harbour
+  (`POST /admin/ticket?display=NAME`); gangway has harbour redeem it
+  (`POST /api/operator`) and only then sends `End` to the captain. A plain
+  `{"request":"end"}` is ignored. Then, once per tick, gangway brings the phone up to date:
   - `{"game":{"controller":{"layouts":[...]},"pictures":[{"name":"ship","frames":4,"size":1234}]}}`
     after the welcome and when a game starts; the controller as the
     manifest has it. Each picture follows in binary messages of up to
@@ -283,7 +286,14 @@ those named.
 
 Admins work in harbour's office, the HTML pages under `/admin`, logged in
 with a session cookie; see plan
-[0008](development/0008-harbour-administration-active.md), part 3.
+[0008](development/0008-harbour-administration-active.md), part 3. For the
+phones' page and gangway:
+
+| Request | Answers |
+| --- | --- |
+| `GET /admin/me` | 200 with `{"admin":NAME}` with a session; 403 without |
+| `POST /admin/ticket?display=NAME` | 200 with `{"ticket":...}`, an operator ticket for the installation of the display, counting once for a minute; 403 without a session; 404 for a display no installation has; 503 while 1024 are open |
+| `POST /api/operator` | gangway redeems `{"ticket":...}`: 200 with `{"admin":NAME}` when it counts for gangway's installation; 404 when not, or no longer; a ticket counts once either way; 403 without an installation's token |
 
 Any request gets 503 while 256 others are being served. Behind a reverse
 proxy (`forwarded = true`), the address for the limit is the last entry of

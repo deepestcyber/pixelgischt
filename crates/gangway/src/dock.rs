@@ -56,6 +56,7 @@ struct Answer<'a> {
 }
 
 /// Harbour, as gangway talks to it.
+#[derive(Clone)]
 pub struct Dock {
     agent: Agent,
     base: String,
@@ -119,6 +120,33 @@ impl Dock {
 }
 
 impl Dock {
+    /// Has harbour redeem an operator ticket a phone sent (ADR 28): the
+    /// admin whose it is, or none when it does not count for this
+    /// installation, or no longer.
+    pub fn operator(&self, ticket: &str) -> Result<Option<String>, DockError> {
+        #[derive(Deserialize)]
+        struct Redeemed {
+            admin: String,
+        }
+        let url = format!("{}/api/operator", self.base);
+        let body = serde_json::to_string(&serde_json::json!({ "ticket": ticket }))?;
+        let mut response = self
+            .agent
+            .post(&url)
+            .header("Authorization", &self.authorization())
+            .header("Content-Type", "application/json")
+            .send(&body)?;
+        match response.status().as_u16() {
+            200 => {
+                let redeemed: Redeemed =
+                    serde_json::from_str(&response.body_mut().read_to_string()?)?;
+                Ok(Some(redeemed.admin))
+            }
+            404 => Ok(None),
+            status => Err(DockError::Status(status)),
+        }
+    }
+
     /// Posts the sailors' statistics; false when harbour takes none, as an
     /// older one.
     pub fn stats(&self, stats: &Stats) -> Result<bool, DockError> {
@@ -218,20 +246,28 @@ pub fn run(
         let display = offer.display;
         let at = link.local();
         println!("gangway: a phone at display {display}, served at {at}");
-        let (board, tickets, hails, stop) = (
+        let (board, tickets, hails, stop, dock) = (
             Arc::clone(board),
             Arc::clone(&tickets),
             hails.clone(),
             Arc::clone(stop),
+            dock.clone(),
         );
+        let operator = move |ticket: &str| match dock.operator(ticket) {
+            Ok(admin) => admin,
+            Err(e) => {
+                eprintln!("gangway: redeeming an operator ticket: {e}");
+                None
+            }
+        };
         let spawned = thread::Builder::new()
             .name(format!("phone-{at}"))
-            .spawn(
-                move || match phone::serve(link, &display, &board, &tickets, &hails, &stop) {
+            .spawn(move || {
+                match phone::serve(link, &display, &board, &tickets, &hails, &operator, &stop) {
                     Ok(()) => println!("gangway: the phone served at {at} is gone"),
                     Err(e) => eprintln!("gangway: the phone served at {at}: {e}"),
-                },
-            );
+                }
+            });
         if let Err(e) = spawned {
             eprintln!("gangway: starting a player thread: {e}");
         }

@@ -357,3 +357,89 @@ fn failed_logins_from_elsewhere_do_not_lock_an_admin_out() {
     assert_eq!(login_from(&base, "2001:db8:1:2::ffff", PASSWORD), 429);
     assert_eq!(login_from(&base, "2001:db8:1:3::1", PASSWORD), 303);
 }
+
+/// gangway redeems `ticket` with `token`; status and body.
+fn redeem(base: &str, token: &str, ticket: &str) -> (u16, String) {
+    let mut response = agent()
+        .post(format!("{base}/api/operator"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(&format!(r#"{{"ticket":"{ticket}"}}"#))
+        .expect("harbour answers");
+    let status = response.status().as_u16();
+    (
+        status,
+        response.body_mut().read_to_string().unwrap_or_default(),
+    )
+}
+
+/// The ticket in a JSON answer.
+fn ticket_in(body: &str) -> String {
+    let value: serde_json::Value = serde_json::from_str(body).expect("JSON");
+    value["ticket"].as_str().expect("a ticket").to_string()
+}
+
+#[test]
+fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
+    let base = start();
+    // Not logged in: nobody, no ticket.
+    assert_eq!(get(&format!("{base}/admin/me"), None).status, 403);
+    assert_eq!(
+        post(&format!("{base}/admin/ticket?display=hall"), None, "").status,
+        403
+    );
+    let session = login(&base, "anna", PASSWORD);
+    let me = get(&format!("{base}/admin/me"), Some(&session));
+    assert_eq!(me.status, 200);
+    assert!(me.body.contains(r#""admin":"anna""#), "{}", me.body);
+    // Two installations, hall's gangway names its display.
+    let hall = token_on(
+        &post(
+            &format!("{base}/admin/installations"),
+            Some(&session),
+            "name=hall",
+        )
+        .body,
+    );
+    let foyer = token_on(
+        &post(
+            &format!("{base}/admin/installations"),
+            Some(&session),
+            "name=foyer",
+        )
+        .body,
+    );
+    assert_eq!(docks(&base, &hall), 204);
+    let issued = post(
+        &format!("{base}/admin/ticket?display=hall"),
+        Some(&session),
+        "",
+    );
+    assert_eq!(issued.status, 200, "{}", issued.body);
+    let ticket = ticket_in(&issued.body);
+    // Only hall's gangway, and only once.
+    assert_eq!(redeem(&base, &foyer, &ticket).0, 404);
+    let ticket = ticket_in(
+        &post(
+            &format!("{base}/admin/ticket?display=hall"),
+            Some(&session),
+            "",
+        )
+        .body,
+    );
+    let (status, body) = redeem(&base, &hall, &ticket);
+    assert_eq!(status, 200);
+    assert!(body.contains(r#""admin":"anna""#), "{body}");
+    assert_eq!(redeem(&base, &hall, &ticket).0, 404);
+    assert_eq!(redeem(&base, "no-installations-token", &ticket).0, 403);
+    // No ticket for a display nobody has.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/ticket?display=cellar"),
+            Some(&session),
+            ""
+        )
+        .status,
+        404
+    );
+}

@@ -6,6 +6,10 @@ Date: 2026-12-07
 
 Accepted
 
+Superseded in part by
+[ADR 32](0032-the-installations-settings-kept-in-harbour.md):
+harbour keeps the totals in its database, and the captain keeps no file.
+
 ## Context
 
 Sailors are run by people who lend their hosts' connections to a display.

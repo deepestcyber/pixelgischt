@@ -19,6 +19,7 @@ pub mod config;
 pub mod db;
 pub mod installations;
 pub mod office;
+pub mod tickets;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
@@ -148,6 +149,8 @@ struct State {
     offers: HashMap<IpAddr, VecDeque<Instant>>,
     /// Recent failed logins of admins.
     failures: office::Failures,
+    /// Operator tickets given out.
+    tickets: tickets::Tickets,
 }
 
 impl State {
@@ -381,7 +384,11 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
         },
         (Method::Get, ["api", "stats"]) => stats_json(harbour),
         (Method::Get, ["stats"]) => stats_page(harbour),
-        (_, ["admin", rest @ ..]) => office::route(harbour, request, rest),
+        (Method::Post, ["api", "operator"]) => match authorised(harbour, request) {
+            Ok(installation) => operator(harbour, request, installation),
+            Err(reply) => reply,
+        },
+        (_, ["admin", rest @ ..]) => office::route(harbour, request, rest, query),
         _ => Reply::error(404, "not found"),
     }
 }
@@ -584,6 +591,28 @@ fn answer(harbour: &Harbour, request: &mut Request, installation: Id, id: &str) 
     state.answers.insert(id.to_string(), sdp);
     harbour.changed.notify_all();
     Reply::json(200, &serde_json::json!({}))
+}
+
+#[derive(Deserialize)]
+struct Ticket {
+    ticket: String,
+}
+
+/// gangway redeems an operator ticket a phone sent; harbour says whose it
+/// is, if it counts for gangway's installation.
+fn operator(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
+    let Ticket { ticket } = match body(request) {
+        Ok(ticket) => ticket,
+        Err(reply) => return reply,
+    };
+    let redeemed = harbour
+        .lock()
+        .tickets
+        .redeem(&ticket, installation, Instant::now());
+    match redeemed {
+        Some(admin) => Reply::json(200, &serde_json::json!({ "admin": admin })),
+        None => Reply::error(404, "no such ticket"),
+    }
 }
 
 /// gangway posts the sailors' statistics.

@@ -6,6 +6,14 @@ Date: 2026-12-07
 
 Accepted
 
+Superseded in part by
+[ADR 31](0031-gangway-in-the-captain-known-to-harbour-by-its-key.md):
+gangway runs in the captain, and its TCP connection to the captain goes.
+
+Superseded in part by
+[ADR 32](0032-the-installations-settings-kept-in-harbour.md):
+admins keep the displays in harbour, and the captain gets them from there.
+
 Supersedes [ADR 15](0015-declarative-controllers.md): its
 declarative controllers stay, its transport (HTTP and WebSocket to a web app
 in the LAN) goes.

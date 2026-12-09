@@ -169,8 +169,6 @@ pub struct Quarters {
     rules: Rules,
     figurehead: PathBuf,
     games: Vec<Berth>,
-    /// The operator's token, if there is one.
-    operator: Option<String>,
     /// The names players gave, by number.
     names: BTreeMap<u32, String>,
     /// The display each player's phone was opened at.
@@ -190,7 +188,6 @@ impl Quarters {
             rules,
             figurehead,
             games,
-            operator: None,
             names: BTreeMap::new(),
             displays: BTreeMap::new(),
             active: String::new(),
@@ -199,12 +196,6 @@ impl Quarters {
             run: 0,
             events: Vec::new(),
         }
-    }
-
-    /// With the operator's `token`, which lets a phone end a game.
-    pub fn with_operator(mut self, token: Option<String>) -> Quarters {
-        self.operator = token;
-        self
     }
 
     /// The display the crew is to play on.
@@ -282,7 +273,7 @@ impl Quarters {
             Request::Queue(opener) => self.queue(player, opener),
             Request::Start => self.start_by(player, now),
             Request::Leave => self.leave(player, now),
-            Request::End(token) => self.end_by(&token, now),
+            Request::End => self.end_by_operator(now),
             Request::Set { setting, value } => self.set(player, &setting, &value),
         }
     }
@@ -515,13 +506,9 @@ impl Quarters {
         }
     }
 
-    fn end_by(&mut self, token: &str, now: Instant) -> Result<(), String> {
-        let Some(operator) = &self.operator else {
-            return Err("there is no operator".into());
-        };
-        if !same(operator.as_bytes(), token.as_bytes()) {
-            return Err("not the operator's token".into());
-        }
+    /// An operator ends the lobby or the game running. gangway checked
+    /// the operator (ADR 28).
+    fn end_by_operator(&mut self, now: Instant) -> Result<(), String> {
         match &self.state {
             State::Lobby(_) => {
                 self.free(now);
@@ -819,10 +806,6 @@ impl Quarters {
 
 /// Whether `a` and `b` are the same, in a time that depends only on their
 /// lengths.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1457,26 +1440,13 @@ mod tests {
     #[test]
     fn the_operator_ends_a_game() {
         let (mut q, t) = racing();
-        let end = |token: &str| Request::End(token.into());
-        assert_eq!(
-            q.request(9, end("secret0123456789"), t),
-            Err("there is no operator".into())
-        );
-        let mut q =
-            std::mem::replace(&mut q, quarters().0).with_operator(Some("secret0123456789".into()));
-        assert_eq!(
-            q.request(9, end("secret0123456780"), t),
-            Err("not the operator's token".into())
-        );
-        assert!(q.request(9, end("secret"), t).is_err());
-        q.request(9, end("secret0123456789"), t).unwrap();
+        q.request(9, Request::End, t).unwrap();
         assert!(matches!(phase(&q), Phase::Over { outcome: None, .. }));
-        assert!(q.request(9, end("secret0123456789"), t).is_err());
+        assert_eq!(q.request(9, Request::End, t), Err("no game to end".into()));
         // A lobby too.
-        let (q, t) = quarters();
-        let mut q = q.with_operator(Some("secret0123456789".into()));
+        let (mut q, t) = quarters();
         q.request(1, open("race"), t).unwrap();
-        q.request(9, end("secret0123456789"), t).unwrap();
+        q.request(9, Request::End, t).unwrap();
         assert_eq!(phase(&q), Phase::Free);
     }
 
@@ -1544,14 +1514,6 @@ mod tests {
     /// The settings of the first lobby waiting in the queue.
     fn status_queue(q: &Quarters) -> Chosen {
         q.status().queue[0].settings.clone()
-    }
-
-    #[test]
-    fn tokens_compare_whole() {
-        assert!(same(b"abc", b"abc"));
-        assert!(!same(b"abc", b"abd"));
-        assert!(!same(b"abc", b"ab"));
-        assert!(same(b"", b""));
     }
 
     #[test]

@@ -6,6 +6,15 @@ Date: 2026-12-09
 
 Accepted
 
+Superseded in part by
+[ADR 31](0031-gangway-in-the-captain-known-to-harbour-by-its-key.md):
+sailors pin the captain's key in place of its certificate's fingerprint, and
+harbour knows the key.
+
+Superseded in part by
+[ADR 32](0032-the-installations-settings-kept-in-harbour.md):
+the captain announces one address for sailors and one for phones.
+
 ## Context
 
 A sailor logs in to the captain at an address it is given,

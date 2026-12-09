@@ -8,16 +8,22 @@ admins with accounts, installations and their tokens made there, admins as
 the operators. Sailors find their captain through it and talk to it over
 TLS ([ADR 29](../adr/0029-sailors-find-the-captain-through-harbour.md)),
 and the games on offer are kept there
-([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md)). Background:
+([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md)). gangway moves
+into the captain, which harbour knows by its key in place of the token
+([ADR 31](../adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)),
+and the rest of the installation's settings move to harbour: displays,
+statistics, the figurehead
+([ADR 32](../adr/0032-the-installations-settings-kept-in-harbour.md)).
+Background:
 [ADR 18](../adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md)
 (harbour and gangway), [ADR 24](../adr/0024-player-names-and-the-operators-token.md)
 (the operator's token, which goes),
 [ADR 14](../adr/0014-games-loaded-from-github-by-anyone.md) (games from
 GitHub), the [protocol](../protocol.md).
 
-harbour runs on a server already: every part keeps a running harbour and
-its gangway working through the update, without steps by hand beyond what
-the part says.
+There are no installations to keep yet: a part may change harbour's
+schema, its API and the captain's options without a way over from the
+old ones.
 
 Status values: `open`, `in progress`, `done`.
 
@@ -26,9 +32,13 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Database: SQLite, schema and its migrations | done |
 | 2 | Installations: tokens from the database, display names unique | done |
 | 3 | Admins: accounts, login, sessions, the admin pages | done |
-| 4 | Admins as operators: tickets in place of the operator's token | open |
-| 5 | Sailors find the captain: address, certificate, TLS | open |
-| 6 | Games on offer: the GitHub loader, entries in harbour | open |
+| 4 | Admins as operators: tickets in place of the operator's token | done |
+| 5 | gangway in the captain, the phones bounded | open |
+| 6 | The captain's key: registered in harbour, login by challenge | open |
+| 7 | Displays in harbour: entered by admins, fetched by the captain | open |
+| 8 | Statistics in harbour, the tick rate in the game | open |
+| 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | open |
+| 10 | Games on offer: the GitHub loader, entries in harbour, figurehead | open |
 
 ## 1. Database
 
@@ -139,7 +149,7 @@ Built:
 
 ## 4. Admins as operators
 
-Status: open
+Status: done
 
 Goal: a logged-in admin ends or changes the game from the phone; the
 operator's token goes.
@@ -151,29 +161,150 @@ operator's token goes.
 - The captain's operator's token, `#operator=` in the URL and
   `CAPTAIN_OPERATOR_TOKEN` go.
 
-## 5. Sailors find the captain
+Built:
+
+- `harbour::tickets`: tickets of 64 hex digits, kept in memory only, each
+  for one installation and admin, counting once within a minute; at most
+  1024 open.
+- harbour: `GET /admin/me` (whether a session is there),
+  `POST /admin/ticket?display=NAME` (a ticket for the display's
+  installation, with the session cookie), `POST /api/operator` (gangway
+  redeems a ticket with its installation's token; a ticket of another
+  installation is used up all the same).
+- gangway: the phone sends `{"end":"TICKET"}`; `Dock::operator` has
+  harbour redeem it, and only then `End` goes to the captain, logged with
+  the admin's name. `{"request":"end"}` from a phone is dropped.
+- `Request::End` carries nothing: the captain trusts gangway, as with every
+  request. `CAPTAIN_OPERATOR_TOKEN`, the captain's check and `#operator=`
+  are gone; the dev port takes `end PLAYER`.
+- The page asks `/admin/me` once it loads and shows "End (operator)" to an
+  admin in a lobby or a running game; each press fetches a new ticket.
+- Tried in headless Chromium with harbour, gangway, captain and drydock:
+  logged in, a lobby opened, ended by the button; without a login no
+  button and 403 from `/admin/me`.
+
+## 5. gangway in the captain
+
+Status: open
+
+Goal: the captain holds the phones itself; port 1342 and the `gangway`
+binary go, and no phone can stop the game.
+
+- The captain starts gangway's dock and phone threads and talks to them
+  over channels in the process: hails, boards, the phones' state and the
+  statistics, as over the TCP connection today. The installation's token
+  goes to the captain (environment or file, as gangway's today) until
+  part 6.
+- Bounds, each with a test: at most 64 phones (further offers get no
+  answer), a size limit per message and a rate limit per phone (a phone
+  over either is dropped), bounded channels towards the game loop (input
+  dropped when full), a panic in a phone's thread ends only that phone,
+  no lock held across a call into str0m.
+- `captain::gangway` (the TCP side), the `gangway` binary, `--gangway`
+  and the postcard frames between them go; the operator ticket is
+  redeemed from the captain.
+- Docs: protocol, interface, the NixOS module and the README lose the
+  separate gangway; gangway's `--ip` becomes the captain's.
+
+## 6. The captain's key
+
+Status: open
+
+Goal: the captain logs in to harbour with a signed challenge; the
+installation's token goes.
+
+- `aws-lc-rs` as a direct dependency of captain and harbour.
+- The captain's key file: Ed25519 as PKCS#8, `--key PATH`,
+  `$XDG_STATE_HOME/pixelgischt/captain.key` by default;
+  made at first start with mode 0600 in a 0700 directory, written under
+  another name and renamed; refusing a file others may read.
+  `captain key` prints the public key.
+- harbour: migration 3, a public key per installation in place of the
+  token's hash, which goes with the token; the office and
+  `harbour installation` register or replace it, which ends the old key's
+  sessions. `POST /api/challenge` (32 random bytes, 60 s, once, kept in
+  memory, bounded) and `POST /api/login` (public key and signature over
+  context string, harbour's origin and the challenge) give a session
+  bearer token kept in memory; every call that took the token takes the
+  session.
+- The captain logs in at start and again when harbour refuses the
+  session.
+
+## 7. Displays in harbour
+
+Status: open
+
+Goal: admins enter the displays in harbour; the captain gets them from
+there and no longer from its options or file.
+
+- harbour: migration for displays with their address per installation;
+  the office adds, changes and removes them, checks `HOST:PORT` (IPv4,
+  `[IPv6]` or a name; link-local refused) and the name's uniqueness, and
+  warns before a rename that the display's QR code breaks.
+- The dock no longer sends display names; harbour knows them. The answer
+  to the long poll carries the list's version; `GET` of the list with
+  the captain's session.
+- The captain fetches the list after login and when the version changes;
+  it resolves the host at each connection to the display (an IP needs no
+  resolver), uses the first address that answers, and hands the sailors
+  that address. A running game plays to its end on its display.
+- `--display` stays for development without harbour; `displays` in the
+  TOML file goes.
+
+## 8. Statistics in harbour, the tick rate in the game
+
+Status: open
+
+Goal: harbour keeps the sailors' totals; each game says its tick rate.
+
+- harbour: migration for the totals per installation and sailor name
+  (pixels, bytes, first and last seen); `/api/stats` takes the captain's
+  totals since its start with a run id and adds what grew since the last
+  report of that run; tests for a repeated, a lost and a new run's
+  report. The statistics page reads the totals from the database.
+- The captain: a random run id at start; no totals file; `--stats` and
+  `stats` in the TOML file go.
+- The manifest's tick rate, within fixed bounds, 30 without it; the
+  captain plays each game, the figurehead too, at its rate;
+  `--tick-rate` goes. Docs: interface.
+
+## 9. Sailors find the captain
 
 Status: open
 
 Goal: a sailor is given harbour's URL, finds its captain and talks to it
-over TLS.
+over TLS, pinning the captain's key; IPv6 works everywhere.
 
-- The captain makes and keeps its certificate; its address for sailors
-  from `--announce` or from its route to harbour; it tells gangway both.
-- gangway tells harbour; harbour answers `/api/crew/INSTALLATION`.
-- `sailor --harbour URL`: asks, connects over TLS checking the
-  fingerprint, asks again when the connection goes. `--captain` stays.
-- gangway's address for phones from the same place, in place of `--ip`.
+- The captain makes a self-signed certificate from its key at each start
+  (rcgen, aws-lc-rs) and serves the sailors over rustls.
+- `--announce HOST:PORT` for sailors; without it, the address of the
+  route to harbour (IPv6 first, then IPv4) with the port of `--listen`.
+  `--announce-phones IP` for the phones' host candidate; without it, the
+  host of `--announce`. Link-local refused. The captain checks its
+  addresses and announces anew when they change.
+- harbour answers `/api/crew/INSTALLATION` with the address and the
+  SHA-256 of the registered key (SubjectPublicKeyInfo).
+- `sailor --harbour URL`: asks, connects over TLS taking only a
+  certificate whose key has that hash, asks again when the connection
+  goes. `--captain` stays, with the hash given or plain when chosen
+  explicitly.
+- IPv6 tested end to end: `--listen [::]:1339`, a sailor over IPv6, a
+  display at an IPv6 address, and str0m giving an IPv6 host candidate
+  that a browser connects to.
+- The dev input port stays plain; the captain warns when it listens on
+  anything but loopback.
 
-## 6. Games on offer
+## 10. Games on offer
 
 Status: open
 
-Goal: admins enter games from GitHub in harbour; the captain offers them.
+Goal: admins enter games from GitHub in harbour; the captain offers them,
+and one of them is the figurehead.
 
 - The loader of ADR 14 in the captain: archive by reference, limits, kept
   by commit.
 - Entries in harbour, pinned or following; checked by their manifest;
-  hidden or shown.
-- The captain fetches the list through gangway and offers it next to its
-  own directories.
+  hidden or shown; one marked as the installation's figurehead.
+- The captain fetches the list from harbour and offers only those games
+  while it has harbour; `--game` and `--figurehead` stay for development
+  without it. The TOML file goes with its last entries.

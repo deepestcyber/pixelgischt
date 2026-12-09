@@ -12,7 +12,7 @@ use crate::settings::{Chosen, Setting};
 pub const MAX_PLAYER_NAME: usize = 16;
 
 /// What a player asks for.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Request {
     /// Opens a lobby for the game of this id at the player's display; while
@@ -29,31 +29,14 @@ pub enum Request {
     Leave,
     /// Takes a seat in the waiting lobby of the player with this number.
     Queue(u32),
-    /// Ends the lobby or the game running: only with the operator's token.
-    End(String),
+    /// Ends the lobby or the game running: only an operator (ADR 28).
+    /// gangway sends it once harbour has redeemed the operator ticket the
+    /// phone gave; it never passes it on from a phone itself.
+    End,
     /// Chooses `value`, as the manifest writes it, for the setting
     /// `setting` of the player's lobby or waiting lobby; only its opener
     /// (ADR 27).
     Set { setting: String, value: String },
-}
-
-/// Without the operator's token, which goes into no log.
-impl std::fmt::Debug for Request {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Request::Open(id) => f.debug_tuple("Open").field(id).finish(),
-            Request::Join => f.write_str("Join"),
-            Request::Start => f.write_str("Start"),
-            Request::Leave => f.write_str("Leave"),
-            Request::Queue(opener) => f.debug_tuple("Queue").field(opener).finish(),
-            Request::End(_) => f.write_str("End(…)"),
-            Request::Set { setting, value } => f
-                .debug_struct("Set")
-                .field("setting", setting)
-                .field("value", value)
-                .finish(),
-        }
-    }
 }
 
 /// A lobby that waits in the queue for the game open to end.
@@ -249,8 +232,8 @@ mod tests {
             Request::Queue(3)
         );
         assert_eq!(
-            serde_json::from_str::<Request>(r#"{"end":"secret"}"#).unwrap(),
-            Request::End("secret".into())
+            serde_json::from_str::<Request>(r#""end""#).unwrap(),
+            Request::End
         );
         let set = Request::Set {
             setting: "scale".into(),
@@ -263,16 +246,5 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, &set).unwrap();
         assert_eq!(read_frame::<Request>(&mut &wire[..]).unwrap(), Some(set));
-    }
-
-    #[test]
-    fn the_operators_token_goes_into_no_log() {
-        let logged = format!("{:?}", Request::End("secret".into()));
-        assert!(!logged.contains("secret"), "{logged}");
-        assert_eq!(format!("{:?}", Request::Queue(3)), "Queue(3)");
-        assert_eq!(
-            format!("{:?}", Request::Open("race".into())),
-            "Open(\"race\")"
-        );
     }
 }

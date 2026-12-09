@@ -6,6 +6,11 @@ Date: 2026-12-09
 
 Accepted
 
+Superseded in part by
+[ADR 31](0031-gangway-in-the-captain-known-to-harbour-by-its-key.md):
+the processes in the LAN log in with the captain's key in place of the
+installation's token.
+
 ## Context
 
 An installation is set up in files today: harbour's configuration holds

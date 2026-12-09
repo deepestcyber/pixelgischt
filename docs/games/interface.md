@@ -360,14 +360,13 @@ Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
 What phones ask for works there too: `open PLAYER GAME`, `join PLAYER`,
 `queue PLAYER OPENER`, `set PLAYER SETTING VALUE`, `start PLAYER`,
-`leave PLAYER`, `end PLAYER TOKEN`, such as `open 1 pirates`,
+`leave PLAYER`, `end PLAYER`, such as `open 1 pirates`,
 `set 1 scale 2` and `start 1`; a player there is called `Player N`
 and is at the display the crew is at.
 
-The operator's token comes from the environment, `CAPTAIN_OPERATOR_TOKEN`
-(16 to 128 letters and digits); without it nobody can end a game. The
-operator opens the display's page with `#operator=TOKEN` at the end of its
-address and gets a button to end the lobby or the game running.
+An admin logged in to harbour (at `/admin`, in the same browser) gets a
+button on the display's page to end the lobby or the game running
+([ADR 28](../adr/0028-harbour-as-the-administration.md)).
 
 The captain may have several displays, `--display NAME=HOST:PORT` each, the
 first `drydock=127.0.0.1:1337` by default; the crew draws on one at a time,

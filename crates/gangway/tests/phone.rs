@@ -27,6 +27,9 @@ use pixelgischt::quarters::{Phase, Request, Status};
 
 const TICKET: &str = "ticket0123456789";
 
+/// The operator ticket harbour redeems, for admin anna.
+const GOOD: &str = "operator-ticket";
+
 fn control(name: &str, kind: Kind) -> Control {
     Control {
         name: name.into(),
@@ -106,7 +109,8 @@ impl Gangway {
                 Arc::clone(&self.stop),
             );
             thread::spawn(move || {
-                phone::serve(link, "hall", &board, &tickets, &hails, &stop).unwrap()
+                let operator = |ticket: &str| (ticket == GOOD).then(|| "anna".to_string());
+                phone::serve(link, "hall", &board, &tickets, &hails, &operator, &stop).unwrap()
             })
         };
         phone.accept(&answer);
@@ -471,4 +475,26 @@ fn ends_when_the_captain_is_gone() {
 #[test]
 fn a_bad_offer_is_an_error() {
     assert!(Link::answer(LOCAL, "not an offer").is_err());
+}
+
+#[test]
+fn only_an_operator_ticket_harbour_redeems_ends_the_game() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    phone.game();
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    // A plain end, or a ticket harbour does not know: nothing.
+    phone.say(r#"{"request":"end"}"#);
+    phone.say(r#"{"end":"made-up"}"#);
+    quiet(&mut phone, &input);
+    phone.say(&format!(r#"{{"end":"{GOOD}"}}"#));
+    assert_eq!(
+        next(&mut phone, &input),
+        Hail::Request {
+            player: 1,
+            request: Request::End
+        }
+    );
+    gangway.stop(served);
 }
