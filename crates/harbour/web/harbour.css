@@ -170,8 +170,13 @@ details summary {
 }
 details[open] summary {
   background: var(--pg-primary);
-  color: var(--pg-dark);
   margin-bottom: 0;
+}
+/* As specific as Pico's own rules for an open summary, to win. */
+details[open] > summary:not([role]),
+details[open] > summary:not([role]):not(:focus),
+details[open] > summary:not([role]):focus {
+  color: var(--pg-dark);
 }
 details[open] summary::after {
   filter: brightness(0);
@@ -180,7 +185,7 @@ details > :not(summary) {
   padding-inline: 0.75rem;
 }
 details > form {
-  padding-top: 0.75rem;
+  padding-block: 0.75rem;
 }
 
 /* Buttons: square, a line around; pressed, they turn. */
@@ -220,4 +225,67 @@ code {
 
 small {
   color: var(--pg-sage);
+}
+
+/* A card: one thing of a list, a line around, its name on top. */
+article.card {
+  border: var(--pg-line) solid var(--pg-forest);
+  background: none;
+  box-shadow: none;
+  padding: 0.75rem;
+  margin-block: 0.75rem;
+}
+article.card > header {
+  margin: -0.75rem -0.75rem 0.75rem;
+  padding: 0.4rem 0.75rem;
+  background: var(--pg-forest);
+  border: 0;
+  font-family: "Jersey 10", "Hack", monospace;
+  font-size: 1.4rem;
+  line-height: 1.1;
+}
+article.card > header a {
+  color: var(--pg-neutral);
+}
+article.card > :last-child {
+  margin-bottom: 0;
+}
+article.card details {
+  margin-bottom: 0;
+}
+/* A card in one line: a name and a button. */
+article.card.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+article.card.row form,
+article.card.row button {
+  margin: 0;
+  width: auto;
+}
+
+.warn {
+  color: var(--pg-yellow);
+}
+
+/* Buttons side by side, the width of the phone shared. */
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.links > * {
+  flex: 1 1 10rem;
+  margin: 0;
+}
+
+/* The button under a form stands apart from what follows. */
+form > button:last-child {
+  margin-bottom: 0;
+}
+details + details,
+form + details {
+  margin-top: 1rem;
 }

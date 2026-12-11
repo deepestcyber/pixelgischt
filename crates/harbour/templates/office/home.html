@@ -1,0 +1,29 @@
+{% extends "office/base.html" %}
+{% block account %}{% include "office/account.html" %}{% endblock %}
+{% block page %}
+<p>Logged in as <b>{{ admin }}</b>.</p>
+<h2>Installations</h2>
+{%- for i in installations %}
+<article class="card">
+<header><a href="/admin/installations/{{ i.name|urlencode }}">{{ i.name }}</a></header>
+<p>
+{%- if i.keyed %}Captain's key registered{% else %}<span class="warn">No captain's key yet</span>{% endif %};
+{% match i.displays %}{% when 0 %}no display{% when 1 %}1 display{% when n %}{{ n }} displays{% endmatch %}.</p>
+</article>
+{%- else %}
+<p>None yet.</p>
+{%- endfor %}
+<details{% if !name.is_empty() %} open{% endif %}>
+<summary>New installation</summary>
+<form method="post" action="/admin/installations">
+<label>Name <input name="name" value="{{ name }}" placeholder="hall" pattern="[a-z0-9\-]{1,32}" required>
+<small>lower-case letters, digits and -</small></label>
+<button>Make</button>
+</form>
+</details>
+<h2>You and the others</h2>
+<nav class="links">
+<a href="/admin/admins" role="button" class="secondary">Admins</a>
+<a href="/admin/password" role="button" class="secondary">Your password</a>
+</nav>
+{% endblock %}

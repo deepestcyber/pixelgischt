@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | axum: harbour served by axum, behaviour unchanged | done |
 | 2 | Templates: askama, Pico, one base for every page | done |
 | 3 | Design: pixel fonts, colours, elements; 40c3 | done |
-| 4 | The office, new, on the phone | open |
+| 4 | The office, new, on the phone | done |
 | 5 | The public pages, new | open |
 | 6 | The phones' controller, new | open |
 
@@ -143,7 +143,7 @@ index.
 
 ## 4. The office
 
-Status: open
+Status: done
 
 Goal: an admin does everything on the phone: log in, installations and
 keys, displays, admins, the own password.
@@ -151,6 +151,28 @@ keys, displays, admins, the own password.
 - Forms and lists made for a phone's width and touch; desktop works too.
 - Shows the sailors' URL of an installation (left open by plan 0008,
   part 9).
+
+Built, and looked at by the user in a browser on 2026-12-11: one page per
+thing, lists as cards instead of tables, which do not fit a phone.
+
+- `GET /admin`: the installations as cards (key registered or not, how
+  many displays), a form for a new one, the way to the admins and to the
+  own password.
+- `GET /admin/installations/NAME`: the captain's key, and a form to
+  register it (open while there is none); what sailors follow the captain
+  with, `sailor --harbour ORIGIN/api/crew/NAME`, the origin as the browser
+  reached harbour (HTTPS behind the proxy), and where the captain said it
+  takes them; the displays as cards and a form for a new one.
+- `GET /admin/displays/NAME`: the form to change it, and to remove it
+  behind a box to tick.
+- `GET /admin/admins`, `GET /admin/password`: their own pages.
+- Forms post to what they change (`POST /admin/installations/NAME/key`,
+  `/admin/installations/NAME/displays`, `/admin/displays/NAME`,
+  `/admin/displays/NAME/remove`, `/admin/admins/NAME/remove`) and send the
+  browser on to the page of the installation or list. A form that fails
+  comes back open, with the message and what was entered.
+- An unknown installation or display is a 404 page.
+- `/admin/me` and `/admin/ticket` for the phones' page stay as they were.
 
 ## 5. The public pages
 

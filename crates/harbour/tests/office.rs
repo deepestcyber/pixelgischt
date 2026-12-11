@@ -137,11 +137,13 @@ fn display_form(name: &str, address: &str, title: &str, description: &str) -> St
 /// Adds display `name` to installation `installation`, as admin `session`;
 /// the status.
 fn add_display(base: &str, session: &str, installation: &str, name: &str) -> u16 {
-    let form = format!(
-        "installation={installation}&{}",
-        display_form(name, "10.0.0.5:1337", "Hall", "")
-    );
-    post(&format!("{base}/admin/displays"), Some(session), &form).status
+    let form = display_form(name, "10.0.0.5:1337", "Hall", "");
+    post(
+        &format!("{base}/admin/installations/{installation}/displays"),
+        Some(session),
+        &form,
+    )
+    .status
 }
 
 /// Makes installation `name` and registers `captain`'s key with it, as
@@ -159,9 +161,9 @@ fn install(base: &str, session: &str, name: &str, captain: &Captain) -> u16 {
 /// Registers `key` with installation `name`, as admin `session`; the
 /// status.
 fn register(base: &str, session: &str, name: &str, key: &str) -> u16 {
-    let form = format!("name={name}&key={}", key.replace(':', "%3A"));
+    let form = format!("key={}", key.replace(':', "%3A"));
     post(
-        &format!("{base}/admin/installations/key"),
+        &format!("{base}/admin/installations/{name}/key"),
         Some(session),
         &form,
     )
@@ -221,17 +223,22 @@ fn nothing_is_done_without_a_session() {
     let base = start();
     for path in [
         "installations",
-        "installations/key",
-        "displays",
-        "displays/change",
-        "displays/remove",
+        "installations/hall/key",
+        "installations/hall/displays",
+        "displays/foyer",
+        "displays/foyer/remove",
         "admins",
-        "admins/remove",
+        "admins/anna/remove",
         "password",
         "logout",
     ] {
         let answer = post(&format!("{base}/admin/{path}"), None, "name=x");
         assert_eq!(answer.status, 403, "{path}");
+    }
+    for path in ["installations/hall", "displays/foyer", "admins", "password"] {
+        let answer = get(&format!("{base}/admin/{path}"), None);
+        assert_eq!(answer.status, 403, "{path}");
+        assert!(answer.body.contains("action=\"/admin/login\""), "{path}");
     }
     let session = login(&base, "anna", PASSWORD);
     assert_eq!(
@@ -254,9 +261,26 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
         "name=hall",
     );
     assert_eq!(made.status, 303);
-    let overview = get(&format!("{base}/admin"), Some(&session)).body;
-    assert!(overview.contains("<td>hall</td>"), "{overview}");
-    assert!(overview.contains("none yet"), "{overview}");
+    assert_eq!(made.location.as_deref(), Some("/admin/installations/hall"));
+    let home = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(
+        home.contains("href=\"/admin/installations/hall\">hall</a>"),
+        "{home}"
+    );
+    assert!(home.contains("No captain's key yet"), "{home}");
+    assert!(home.contains("no display"), "{home}");
+    let page = || get(&format!("{base}/admin/installations/hall"), Some(&session));
+    assert_eq!(page().status, 200);
+    assert!(page().body.contains("None yet: no captain logs in"));
+    // Sailors follow the captain with harbour's URL, as the browser has it.
+    assert!(
+        page().body.contains(&format!(
+            "<code>sailor --harbour {base}/api/crew/hall</code>"
+        )),
+        "{}",
+        page().body
+    );
+    assert!(page().body.contains("has not said where it takes them"));
     // No key yet: no captain logs in for it.
     let first = Captain::new();
     assert_eq!(first.try_log_in_as(&base, &base[7..]).0, 403);
@@ -273,10 +297,14 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     let crew = || get(&format!("{base}/api/crew/hall"), None).body;
     assert!(crew().contains("10.0.0.9:1339"), "{}", crew());
     assert_eq!(add_display(&base, &session, "hall", "hall"), 303);
-    // Listed with its key and its display.
-    let overview = get(&format!("{base}/admin"), Some(&session)).body;
-    assert!(overview.contains(&first.written()), "{overview}");
-    assert!(overview.contains("href=\"/d/hall\""), "{overview}");
+    // Shown with its key, where it takes sailors, and its display.
+    let shown = page().body;
+    assert!(shown.contains(&first.written()), "{shown}");
+    assert!(shown.contains("<code>10.0.0.9:1339</code>"), "{shown}");
+    assert!(shown.contains("href=\"/d/hall\""), "{shown}");
+    let home = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(home.contains("Captain's key registered"), "{home}");
+    assert!(home.contains("1 display"), "{home}");
     // Another key ends the old one and its sessions.
     let second = Captain::new();
     assert_eq!(register(&base, &session, "hall", &second.written()), 303);
@@ -289,9 +317,9 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert_eq!(docks(&base, &second.log_in(&base)), 204);
     // A key that is none, another installation's, or no installation's.
     let bad = |name: &str, key: &str| {
-        let form = format!("name={name}&key={}", key.replace(':', "%3A"));
+        let form = format!("key={}", key.replace(':', "%3A"));
         post(
-            &format!("{base}/admin/installations/key"),
+            &format!("{base}/admin/installations/{name}/key"),
             Some(&session),
             &form,
         )
@@ -299,6 +327,12 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     let nonsense = bad("hall", "nonsense");
     assert_eq!(nonsense.status, 400);
     assert!(nonsense.body.contains("The key"), "{}", nonsense.body);
+    // The form stays open to try again.
+    assert!(
+        nonsense.body.contains("<details open>"),
+        "{}",
+        nonsense.body
+    );
     post(
         &format!("{base}/admin/installations"),
         Some(&session),
@@ -311,7 +345,15 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
         "{}",
         taken.body
     );
-    assert_eq!(bad("cellar", &Captain::new().written()).status, 400);
+    assert_eq!(bad("cellar", &Captain::new().written()).status, 404);
+    assert_eq!(
+        get(
+            &format!("{base}/admin/installations/cellar"),
+            Some(&session)
+        )
+        .status,
+        404
+    );
     // Taken and bad names are shown, not made.
     let again = post(
         &format!("{base}/admin/installations"),
@@ -328,6 +370,8 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert_eq!(bad.status, 400);
     assert!(bad.body.contains("&#60;b&#62;"), "{}", bad.body);
     assert!(!bad.body.contains("\"<b>\""));
+    // What was entered stays in the form, open.
+    assert!(bad.body.contains("<details open>"), "{}", bad.body);
 }
 
 #[test]
@@ -340,13 +384,25 @@ fn admins_make_and_remove_admins_and_change_their_password() {
         "name=bert&password=bert+has+a+password",
     );
     assert_eq!(made.status, 303);
+    assert_eq!(made.location.as_deref(), Some("/admin/admins"));
+    let listed = get(&format!("{base}/admin/admins"), Some(&anna)).body;
+    assert!(listed.contains("anna <small>(you)</small>"), "{listed}");
+    assert!(
+        listed.contains("action=\"/admin/admins/bert/remove\""),
+        "{listed}"
+    );
     let short = post(
         &format!("{base}/admin/admins"),
         Some(&anna),
         "name=cleo&password=short",
     );
     assert_eq!(short.status, 400);
+    assert!(short.body.contains("value=\"cleo\""), "{}", short.body);
     let bert = login(&base, "bert", "bert has a password");
+    assert_eq!(
+        get(&format!("{base}/admin/password"), Some(&bert)).status,
+        200
+    );
     // bert changes his password: a wrong current one does nothing.
     let wrong = post(
         &format!("{base}/admin/password"),
@@ -375,22 +431,14 @@ fn admins_make_and_remove_admins_and_change_their_password() {
     );
     login(&base, "bert", "a new long password");
     // anna removes bert; his sessions end. The last admin stays.
-    let removed = post(
-        &format!("{base}/admin/admins/remove"),
-        Some(&anna),
-        "name=bert",
-    );
+    let removed = post(&format!("{base}/admin/admins/bert/remove"), Some(&anna), "");
     assert_eq!(removed.status, 303);
     assert!(
         get(&format!("{base}/admin"), Some(&fresh))
             .body
             .contains("Log in")
     );
-    let last = post(
-        &format!("{base}/admin/admins/remove"),
-        Some(&anna),
-        "name=anna",
-    );
+    let last = post(&format!("{base}/admin/admins/anna/remove"), Some(&anna), "");
     assert_eq!(last.status, 400);
     assert!(last.body.contains("last admin"));
 }
@@ -527,35 +575,34 @@ fn an_admin_gets_operator_tickets_that_gangway_redeems_once() {
 fn an_admin_adds_changes_renames_and_removes_displays() {
     let base = start();
     let session = login(&base, "anna", PASSWORD);
-    // No installation, no form for a display.
-    let empty = get(&format!("{base}/admin"), Some(&session)).body;
-    assert!(!empty.contains("action=\"/admin/displays\""), "{empty}");
     post(
         &format!("{base}/admin/installations"),
         Some(&session),
         "name=hall",
     );
-    let add = |form: String| post(&format!("{base}/admin/displays"), Some(&session), &form);
-    let added = add(format!(
-        "installation=hall&{}",
+    let add = |installation: &str, form: String| {
+        post(
+            &format!("{base}/admin/installations/{installation}/displays"),
+            Some(&session),
+            &form,
+        )
+    };
+    let added = add(
+        "hall",
         display_form(
             "foyer",
             "[fd00::5]:1337",
             "Foyer im 1. OG",
-            "Left <b>of</b> the stairs."
-        )
-    ));
+            "Left <b>of</b> the stairs.",
+        ),
+    );
     assert_eq!(added.status, 303, "{}", added.body);
-    let overview = get(&format!("{base}/admin"), Some(&session)).body;
-    assert!(overview.contains("<td>Foyer im 1. OG</td>"), "{overview}");
-    assert!(
-        overview.contains("<code>[fd00::5]:1337</code>"),
-        "{overview}"
-    );
-    assert!(
-        overview.contains("href=\"/admin/display?name=foyer\""),
-        "{overview}"
-    );
+    assert_eq!(added.location.as_deref(), Some("/admin/installations/hall"));
+    let hall = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    let shown = hall();
+    assert!(shown.contains(">Foyer im 1. OG</a>"), "{shown}");
+    assert!(shown.contains("<code>[fd00::5]:1337</code>"), "{shown}");
+    assert!(shown.contains("href=\"/admin/displays/foyer\""), "{shown}");
     // The phones see title and description, as text.
     let info = get(&format!("{base}/api/display/foyer"), None).body;
     assert!(info.contains("Left <b>of</b> the stairs."), "{info}");
@@ -578,17 +625,15 @@ fn an_admin_adds_changes_renames_and_removes_displays() {
             "lower-case",
         ),
     ] {
-        let refused = add(format!("installation=hall&{form}"));
+        let refused = add("hall", form.clone());
         assert_eq!(refused.status, 400, "{form}");
         assert!(refused.body.contains(says), "{says}: {}", refused.body);
+        assert!(refused.body.contains("<details open>"), "{form}");
     }
-    let nowhere = add(format!(
-        "installation=cellar&{}",
-        display_form("wall", "10.0.0.6:1337", "Wall", "")
-    ));
-    assert_eq!(nowhere.status, 400);
+    let nowhere = add("cellar", display_form("wall", "10.0.0.6:1337", "Wall", ""));
+    assert_eq!(nowhere.status, 404);
     // The page to change it, filled in and escaped.
-    let page = get(&format!("{base}/admin/display?name=foyer"), Some(&session));
+    let page = get(&format!("{base}/admin/displays/foyer"), Some(&session));
     assert_eq!(page.status, 200);
     assert!(
         page.body.contains("value=\"Foyer im 1. OG\""),
@@ -599,33 +644,31 @@ fn an_admin_adds_changes_renames_and_removes_displays() {
         page.body
             .contains("Left &#60;b&#62;of&#60;/b&#62; the stairs.</textarea>")
     );
+    assert!(
+        page.body
+            .contains("href=\"/admin/installations/hall\">Back to hall</a>")
+    );
     assert_eq!(
-        get(&format!("{base}/admin/display?name=cellar"), Some(&session)).status,
+        get(&format!("{base}/admin/displays/cellar"), Some(&session)).status,
         404
     );
-    let change = |form: String| {
+    let change = |old: &str, form: String| {
         post(
-            &format!("{base}/admin/displays/change"),
+            &format!("{base}/admin/displays/{old}"),
             Some(&session),
             &form,
         )
     };
     // Changed in place.
-    let changed = change(format!(
-        "old=foyer&{}",
-        display_form("foyer", "wall.lan:1234", "Foyer", "")
-    ));
+    let changed = change("foyer", display_form("foyer", "wall.lan:1234", "Foyer", ""));
     assert_eq!(changed.status, 303, "{}", changed.body);
-    assert!(
-        get(&format!("{base}/admin"), Some(&session))
-            .body
-            .contains("<code>wall.lan:1234</code>")
+    assert_eq!(
+        changed.location.as_deref(),
+        Some("/admin/installations/hall")
     );
+    assert!(hall().contains("<code>wall.lan:1234</code>"));
     // A rename asks first, and keeps what was entered.
-    let asked = change(format!(
-        "old=foyer&{}",
-        display_form("lobby", "wall.lan:1234", "Lobby", "")
-    ));
+    let asked = change("foyer", display_form("lobby", "wall.lan:1234", "Lobby", ""));
     assert_eq!(asked.status, 400);
     assert!(
         asked.body.contains("QR code: /d/foyer stops working"),
@@ -634,29 +677,67 @@ fn an_admin_adds_changes_renames_and_removes_displays() {
     );
     assert!(asked.body.contains("value=\"lobby\"") && asked.body.contains("name=\"confirm\""));
     assert_eq!(get(&format!("{base}/d/foyer"), None).status, 200);
-    let renamed = change(format!(
-        "old=foyer&{}&confirm=yes",
-        display_form("lobby", "wall.lan:1234", "Lobby", "")
-    ));
+    let renamed = change(
+        "foyer",
+        format!(
+            "{}&confirm=yes",
+            display_form("lobby", "wall.lan:1234", "Lobby", "")
+        ),
+    );
     assert_eq!(renamed.status, 303, "{}", renamed.body);
     assert_eq!(get(&format!("{base}/d/foyer"), None).status, 404);
     assert_eq!(get(&format!("{base}/d/lobby"), None).status, 200);
     // A bad change is shown on the display's page.
-    let bad = change(format!(
-        "old=lobby&{}",
-        display_form("lobby", "nonsense", "Lobby", "")
-    ));
+    let bad = change("lobby", display_form("lobby", "nonsense", "Lobby", ""));
     assert_eq!(bad.status, 400);
     assert!(bad.body.contains("HOST:PORT") && bad.body.contains("value=\"nonsense\""));
     // Removed.
     let remove = |name: &str| {
         post(
-            &format!("{base}/admin/displays/remove"),
+            &format!("{base}/admin/displays/{name}/remove"),
             Some(&session),
-            &format!("name={name}"),
+            "",
         )
     };
-    assert_eq!(remove("lobby").status, 303);
+    let removed = remove("lobby");
+    assert_eq!(removed.status, 303);
+    assert_eq!(
+        removed.location.as_deref(),
+        Some("/admin/installations/hall")
+    );
     assert_eq!(get(&format!("{base}/d/lobby"), None).status, 404);
-    assert_eq!(remove("lobby").status, 400);
+    assert_eq!(remove("lobby").status, 404);
+}
+
+#[test]
+fn behind_the_proxy_sailors_follow_harbour_over_https() {
+    let base = start_with(true);
+    let response = agent()
+        .post(format!("{base}/admin/login"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("X-Forwarded-For", "198.51.100.7")
+        .send("name=anna&password=correct+horse+battery")
+        .expect("harbour answers");
+    let session = session_of(
+        answer(response)
+            .cookie
+            .as_deref()
+            .expect("a session cookie"),
+    );
+    post(
+        &format!("{base}/admin/installations"),
+        Some(&session),
+        "name=hall",
+    );
+    let page = agent()
+        .get(format!("{base}/admin/installations/hall"))
+        .header("Cookie", &format!("harbour_session={session}"))
+        .header("Host", "harbour.example.org")
+        .call()
+        .expect("harbour answers");
+    let body = answer(page).body;
+    assert!(
+        body.contains("sailor --harbour https://harbour.example.org/api/crew/hall"),
+        "{body}"
+    );
 }

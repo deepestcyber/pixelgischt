@@ -230,9 +230,9 @@
                 " | grep -i '^set-cookie' | sed 's/.*harbour_session=\\([^;]*\\).*/\\1/'"
             ).strip()
             added = (
-                f"{status} -H 'Cookie: harbour_session={cookie}' -d installation=hall -d name=hall"
+                f"{status} -H 'Cookie: harbour_session={cookie}' -d name=hall"
                 " --data-urlencode 'address=[fd00::5]:1337' --data-urlencode 'title=Foyer im 1. OG'"
-                f" {base}/admin/displays"
+                f" {base}/admin/installations/hall/displays"
             )
             machine.succeed(f"test $({added}) = 303")
             machine.succeed(f"curl -sf {base}/d/hall | grep -q RTCPeerConnection")

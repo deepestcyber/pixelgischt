@@ -1,0 +1,51 @@
+{% extends "office/base.html" %}
+{% block account %}{% include "office/account.html" %}{% endblock %}
+{% block page %}
+<p><a href="/admin">Back</a></p>
+<h2>Captain</h2>
+<article class="card">
+<header>Key</header>
+{%- match key %}
+{%- when Some(key) %}
+<p><code>{{ key }}</code></p>
+{%- when None %}
+<p class="warn">None yet: no captain logs in for {{ name }}. On the captain's computer, <code>captain key</code> prints it.</p>
+{%- endmatch %}
+<details{% if key.is_none() || key_failed %} open{% endif %}>
+<summary>{% if key.is_some() %}Another key{% else %}Register the key{% endif %}</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/key">
+<label>Key <input name="key" placeholder="ed25519:…" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+{%- if key.is_some() %}
+<small>The old key's captain is logged out.</small>
+{%- endif %}
+<button>Register</button>
+</form>
+</details>
+</article>
+<article class="card">
+<header>Sailors</header>
+<p>Sailors follow the captain with</p>
+<p><code>sailor --harbour {{ sailors }}</code></p>
+<p>{% match address %}{% when Some(address) %}It takes them at <code>{{ address }}</code>.{% when None %}The captain has not said where it takes them yet.{% endmatch %}</p>
+</article>
+<h2>Displays</h2>
+{%- for d in displays %}
+<article class="card">
+<header><a href="/admin/displays/{{ d.name|urlencode }}">{{ d.title }}</a></header>
+<p><code>{{ d.name }}</code> at <code>{{ d.address }}</code></p>
+<p><a href="/d/{{ d.name|urlencode }}">The players' page</a> · <a href="/admin/displays/{{ d.name|urlencode }}">Change</a></p>
+</article>
+{%- else %}
+<p>None yet.</p>
+{%- endfor %}
+{%- if displays.len() > 1 %}
+<p><small>The first display is where the crew starts.</small></p>
+{%- endif %}
+<details{% if display_failed %} open{% endif %}>
+<summary>New display</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/displays">
+{% include "office/display_fields.html" %}
+<button>Add</button>
+</form>
+</details>
+{% endblock %}
