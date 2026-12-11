@@ -79,7 +79,7 @@ fn the_statistics_reach_harbours_page() {
     wait_for(2500);
     let mut response = agent.get(&format!("{base}/stats")).call().unwrap();
     let page = response.body_mut().read_to_string().unwrap();
-    assert!(page.contains("Pixel Pirates") && page.contains("<td>anna</td>"));
+    assert!(page.contains("Pixel Pirates") && page.contains("<header>anna</header>"));
     stop.store(true, Ordering::Relaxed);
 }
 

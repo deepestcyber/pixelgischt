@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Templates: askama, Pico, one base for every page | done |
 | 3 | Design: pixel fonts, colours, elements; 40c3 | done |
 | 4 | The office, new, on the phone | done |
-| 5 | The public pages, new | open |
+| 5 | The public pages, new | done |
 | 6 | The phones' controller, new | open |
 
 ## 1. axum
@@ -176,10 +176,21 @@ thing, lists as cards instead of tables, which do not fit a phone.
 
 ## 5. The public pages
 
-Status: open
+Status: done
 
 Goal: the list of displays, the display's page and the statistics in the
 new design, phone first.
+
+Built, and looked at by the user in a browser on 2026-12-11; the display's
+page is the controller, part 6.
+
+- `/`: a line on what pixelgischt is, then each display as a card: its
+  title, its description as plain text with its line breaks, a button to
+  play. No address of a display on the public page.
+- `/stats`: a card with display and game, then a card per sailor aboard
+  and per sailor of all time, the numbers as pairs (name left, value
+  right) instead of tables, which do not fit a phone. It still renews
+  every 10 s.
 
 ## 6. The phones' controller
 

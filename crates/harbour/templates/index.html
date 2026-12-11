@@ -1,11 +1,19 @@
 {% extends "layout.html" %}
-{% block title %}pixelgischt harbour{% endblock %}
+{% block title %}pixelgischt{% endblock %}
 {% block content %}
 <h1>pixelgischt</h1>
-<ul>
+<p>Games on a Pixelflut display, through the fog of everyone else's pixels. Scan a display's QR code, or pick it here, to play.</p>
+<h2>Displays</h2>
 {%- for d in displays %}
-<li><a href="/d/{{ d.name }}">{{ d.title }}</a> ({{ d.name }})</li>
+<article class="card">
+<header><a href="/d/{{ d.name|urlencode }}">{{ d.title }}</a></header>
+{%- if !d.description.is_empty() %}
+<p class="description">{{ d.description }}</p>
+{%- endif %}
+<a href="/d/{{ d.name|urlencode }}" role="button">Play</a>
+</article>
+{%- else %}
+<p>No display yet.</p>
 {%- endfor %}
-</ul>
-<p><a href="/stats">Sailors</a></p>
+<p><a href="/stats">The sailors at work</a></p>
 {% endblock %}

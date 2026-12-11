@@ -2,38 +2,51 @@
 {% block head %}
 <meta http-equiv="refresh" content="10">
 {%- endblock %}
-{% block title %}pixelgischt sailors{% endblock %}
+{% block title %}pixelgischt: sailors{% endblock %}
 {% block content %}
 <h1>Sailors</h1>
 {%- match news %}
 {%- when None %}
 <p>No news from the captain yet.</p>
 {%- when Some(news) %}
-<p>Display <b>{{ news.display }}</b>, playing <b>{{ news.game }}</b>.
-{%- if let Some(silence) = news.silence %} <span class="stale">No news for {{ silence }}.</span>{% endif -%}
-</p>
+<article class="card">
+<header>Now</header>
+<dl class="facts">
+<dt>Display</dt><dd>{{ news.display }}</dd>
+<dt>Game</dt><dd>{{ news.game }}</dd>
+</dl>
+{%- if let Some(silence) = news.silence %}
+<p class="stale">No news for {{ silence }}.</p>
+{%- endif %}
+</article>
 <h2>Aboard</h2>
-{%- if news.aboard.is_empty() %}
-<p>No sailor is logged in.</p>
-{%- else %}
-<div class="overflow-auto"><table>
-<tr><th>Name</th><th>For</th><th>Pixels/s</th><th>Bytes/s</th><th>Sprites</th></tr>
 {%- for s in news.aboard %}
-<tr><td>{{ s.name }}</td><td>{{ s.since }}</td><td>{{ s.pixels }}</td><td>{{ s.bytes }}</td><td>{{ s.sprites }}</td></tr>
-{%- endfor %}
-</table></div>
-{%- endif %}
-<h2>All time</h2>
-{%- if news.totals.is_empty() %}
-<p>Nothing sent yet.</p>
+<article class="card">
+<header>{{ s.name }}</header>
+<dl class="facts">
+<dt>For</dt><dd>{{ s.since }}</dd>
+<dt>Pixels/s</dt><dd>{{ s.pixels }}</dd>
+<dt>Bytes/s</dt><dd>{{ s.bytes }}</dd>
+<dt>Sprites</dt><dd>{{ s.sprites }}</dd>
+</dl>
+</article>
 {%- else %}
-<div class="overflow-auto"><table>
-<tr><th>Name</th><th>Pixels</th><th>Bytes</th><th>First seen</th><th>Last seen</th></tr>
-{%- for t in news.totals %}
-<tr><td>{{ t.name }}</td><td>{{ t.pixels }}</td><td>{{ t.bytes }}</td><td>{{ t.first }} ago</td><td>{{ t.last }} ago</td></tr>
+<p>No sailor is logged in.</p>
 {%- endfor %}
-</table></div>
-{%- endif %}
-<p>The numbers are what the sailors say.</p>
+<h2>All time</h2>
+{%- for t in news.totals %}
+<article class="card">
+<header>{{ t.name }}</header>
+<dl class="facts">
+<dt>Pixels</dt><dd>{{ t.pixels }}</dd>
+<dt>Bytes</dt><dd>{{ t.bytes }}</dd>
+<dt>First seen</dt><dd>{{ t.first }} ago</dd>
+<dt>Last seen</dt><dd>{{ t.last }} ago</dd>
+</dl>
+</article>
+{%- else %}
+<p>Nothing sent yet.</p>
+{%- endfor %}
+<p><small>The numbers are what the sailors say. The page renews every 10 s.</small></p>
 {%- endmatch %}
 {% endblock %}

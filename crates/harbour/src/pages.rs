@@ -214,20 +214,56 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("<Pirates"));
-        assert!(
-            page.contains(
-                "<td>anna</td><td>1 h 2 min</td><td>12.3 k</td><td>250.0 k</td><td>3</td>"
-            ),
-            "{page}"
-        );
-        assert!(page.contains("<td>4.56 M</td><td>91.20 M</td>"));
+        assert!(page.contains("<header>anna</header>"), "{page}");
+        for fact in [
+            "<dt>For</dt><dd>1 h 2 min</dd>",
+            "<dt>Pixels/s</dt><dd>12.3 k</dd>",
+            "<dt>Bytes/s</dt><dd>250.0 k</dd>",
+            "<dt>Sprites</dt><dd>3</dd>",
+            "<dt>Pixels</dt><dd>4.56 M</dd>",
+            "<dt>Bytes</dt><dd>91.20 M</dd>",
+        ] {
+            assert!(page.contains(fact), "{fact}: {page}");
+        }
         assert!(!page.contains("No news for"));
         let stale = render(Some((Arc::new(stats), 90)), 0);
         assert!(stale.contains("No news for 1 min."));
         let idle = render(Some((Arc::new(Stats::default()), 0)), 0);
-        assert!(idle.contains("playing <b>nothing</b>"));
+        assert!(idle.contains("<dt>Game</dt><dd>nothing</dd>"));
         assert!(idle.contains("No sailor is logged in."));
         assert!(idle.contains("Nothing sent yet."));
+    }
+
+    #[test]
+    fn the_index_shows_each_display_with_its_description_as_text() {
+        let display = |name: &str, title: &str, description: &str| Display {
+            name: name.into(),
+            installation: 1,
+            address: "10.0.0.5:1337".into(),
+            title: title.into(),
+            description: description.into(),
+        };
+        let page = IndexPage {
+            displays: vec![
+                display("foyer", "Foyer", "Left <b>of</b>\nthe stairs."),
+                display("hall", "Hall", ""),
+            ],
+        }
+        .render()
+        .unwrap();
+        assert!(page.contains("<a href=\"/d/foyer\">Foyer</a>"), "{page}");
+        assert!(page.contains("<a href=\"/d/hall\" role=\"button\">Play</a>"));
+        assert!(
+            page.contains(
+                "<p class=\"description\">Left &#60;b&#62;of&#60;/b&#62;\nthe stairs.</p>"
+            ),
+            "{page}"
+        );
+        // No description, no empty paragraph; the address is not shown.
+        assert_eq!(page.matches("class=\"description\"").count(), 1);
+        assert!(!page.contains("10.0.0.5"));
+        let empty = IndexPage { displays: vec![] }.render().unwrap();
+        assert!(empty.contains("No display yet."));
     }
 
     #[test]
