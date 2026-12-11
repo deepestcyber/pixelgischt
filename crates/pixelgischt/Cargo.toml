@@ -7,10 +7,18 @@ edition.workspace = true
 png.workspace = true
 postcard.workspace = true
 rand.workspace = true
+rustls = { workspace = true, optional = true }
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
+[features]
+# The connection between captain and sailors, over TLS or plain: only
+# where it is used, so harbour builds without rustls.
+link = ["dep:rustls"]
+
 [dev-dependencies]
+rcgen.workspace = true
 serde_json.workspace = true
 
 [lints]

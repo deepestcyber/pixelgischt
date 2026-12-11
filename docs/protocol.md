@@ -11,6 +11,19 @@ to captain) in `pixelgischt`, each sent as a frame: a 4-byte little-endian
 length, then the message in postcard, at most 64 MiB. The variants and their
 fields below are in wire order; new ones go at the end.
 
+The frames go over TLS 1.3
+([ADR 31](adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)):
+the captain makes a certificate at each start, self-signed with its
+Ed25519 key, and a sailor takes it only when the SHA-256 of its
+SubjectPublicKeyInfo is the captain's pin, written `sha256:` and 64 hex
+digits. Name and dates in the certificate do not count. The sailor gets the
+pin from harbour (`sailor --harbour URL`, below) or on the command line
+(`--pin`); the captain logs it at its start. A sailor may connect without
+TLS when chosen explicitly (`--plain`); the captain takes both on one port
+and tells them apart by the first two bytes, `16 03` for TLS, which a plain
+`Hello` of less than 256 bytes never starts with. A captain working with
+harbour takes no plain sailor: it answers its `Hello` with `Refused`.
+
 ## Terms
 
 - **Image**: a picture with one or more frames of the same size, sent once
@@ -318,6 +331,8 @@ when its display is gone, to the first that answers.
 | `GET /api/dock?displays=VERSION` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, when a newer request of the same installation's gangway took over, when the displays changed while it waited, or at once when `VERSION`, if given, is not the list's; either with the header `Displays-Version`; 403 without a session |
 | `GET /api/displays` | the installation's list of displays with its version, as above; 403 without a session |
 | `POST /api/answer/ID` | 200; 404 when the phone no longer waits, or its offer went to another installation; 403 without a session |
+| `POST /api/crew` | the captain posts `{"address":"HOST:PORT"}`, where sailors reach it, written as a display's address: 200; 400 for a bad address; 403 without a session. harbour keeps it while it runs, so the captain posts it every minute, and at once when it changed |
+| `GET /api/crew/INSTALLATION` | for anyone, as sailors run by anyone ask: 200 with `{"address":...,"pin":"sha256:..."}`, the address `null` while the captain has not posted it, the pin that of the installation's key; 404 for an installation that is not there or has no key |
 | `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s: 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without a session |
 | `GET /api/stats` | the `Stats` posted last, with `age` in seconds; `null` before any came |
 | `GET /stats` | the public page with the statistics; it reloads every 10 s and says so when they are a minute old |

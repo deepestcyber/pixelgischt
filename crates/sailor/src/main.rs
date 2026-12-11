@@ -1,5 +1,5 @@
 use std::io::{BufReader, BufWriter};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::Parser;
+use pixelgischt::link::Link;
+use pixelgischt::login::PIN;
 use pixelgischt::protocol::SILENCE;
 use pixelgischt::{Color, display};
 use rand::SeedableRng;
@@ -14,6 +16,7 @@ use rand::rngs::Xoshiro256PlusPlus;
 
 use pixelgischt::load;
 use sailor::battery::{Battery, Painter};
+use sailor::bearing::Harbour;
 use sailor::captain::{self, Leave, Orders, Pace, Station};
 use sailor::clock::Clock;
 use sailor::config::Config;
@@ -23,9 +26,42 @@ use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF, Tally};
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
+    if let Some(url) = &config.harbour {
+        return follow(&config, &Course::Harbour(Harbour::new(url)));
+    }
     match config.captain.clone() {
-        Some(captain) => follow(&config, &captain),
+        Some(address) => follow(
+            &config,
+            &Course::Captain {
+                address,
+                pin: config.pin,
+            },
+        ),
         None => standalone(&config),
+    }
+}
+
+/// How the sailor finds its captain.
+enum Course {
+    /// At this address, over TLS with this pin, or plain without.
+    Captain {
+        address: String,
+        pin: Option<[u8; PIN]>,
+    },
+    /// Where harbour says, before each login (ADR 29).
+    Harbour(Harbour),
+}
+
+impl Course {
+    /// Where the captain is now, and its pin.
+    fn bearing(&self) -> anyhow::Result<(String, Option<[u8; PIN]>)> {
+        match self {
+            Course::Captain { address, pin } => Ok((address.clone(), *pin)),
+            Course::Harbour(harbour) => {
+                let bearing = harbour.ask().map_err(anyhow::Error::msg)?;
+                Ok((bearing.address, Some(bearing.pin)))
+            }
+        }
     }
 }
 
@@ -79,14 +115,14 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
 /// Logs in to the captain and draws what it orders. When the captain goes,
 /// takes its sprites off the display and logs in again. When the crew
 /// moves, does the same at once, on the new display.
-fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
+fn follow(config: &Config, course: &Course) -> anyhow::Result<()> {
     let seed = config.seed.unwrap_or_else(rand::random);
     // What the sailor wrote, over all displays and stays.
     let tally = Arc::new(Tally::new());
     let mut crew: Option<Crew> = None;
     loop {
         let clock = Instant::now();
-        let (stream, station) = log_in(captain, seed, &config.name);
+        let (link, captain, station) = log_in(course, seed, &config.name);
         // The connections to the display stay while it stays the same, so
         // they can still clear what an earlier captain had drawn.
         if crew.as_ref().is_none_or(|crew| crew.station != station) {
@@ -96,8 +132,9 @@ fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
             crew = Some(Crew::muster(config, station, seed, &tally)?);
         }
         let crew = crew.as_mut().expect("mustered above");
+        let tls = if link.is_tls() { "TLS" } else { "plain" };
         println!(
-            "sailor: following captain {captain} as {}; display {} is {}x{}; \
+            "sailor: following captain {captain} ({tls}) as {}; display {} is {}x{}; \
              {} connection(s), seed {seed}",
             config.name,
             crew.station.display,
@@ -105,7 +142,7 @@ fn follow(config: &Config, captain: &str) -> anyhow::Result<()> {
             crew.station.size.1,
             config.connections
         );
-        let left = crew.serve(&stream, clock);
+        let left = crew.serve(&link, clock);
         crew.orders.abandon(&mut crew.battery);
         crew.battery.publish(&crew.fleet);
         match left {
@@ -161,11 +198,11 @@ impl Crew {
         })
     }
 
-    /// One stay with the captain on `stream`: pings it and carries out its
+    /// One stay with the captain on `link`: pings it and carries out its
     /// orders until it closes the connection or falls silent.
-    fn serve(&mut self, stream: &TcpStream, clock: Instant) -> anyhow::Result<Leave> {
+    fn serve(&mut self, link: &Link, clock: Instant) -> anyhow::Result<Leave> {
         let stop = Arc::new(AtomicBool::new(false));
-        let mut out = BufWriter::new(stream.try_clone().context("cloning the connection")?);
+        let mut out = BufWriter::new(link.writer().context("cloning the connection")?);
         let (pinging, tally) = (Arc::clone(&stop), Arc::clone(&self.tally));
         let pinger = thread::Builder::new()
             .name("ping".into())
@@ -175,7 +212,7 @@ impl Crew {
                 }
             })
             .context("starting the ping thread")?;
-        stream
+        link.socket()
             .set_read_timeout(Some(SILENCE))
             .context("setting a read timeout")?;
         let pace = Pace {
@@ -183,11 +220,9 @@ impl Crew {
             frame: Duration::from_secs(1) / self.frame_rate,
         };
         let obeyed = captain::obey(
-            &mut BufReader::new(stream),
+            &mut BufReader::new(link.reader().context("cloning the connection")?),
             // Ends the reading of orders, and the ping thread's writes too.
-            || {
-                let _ = stream.shutdown(Shutdown::Both);
-            },
+            || link.shutdown(),
             &mut self.orders,
             &mut self.battery,
             &self.fleet,
@@ -265,15 +300,30 @@ fn connect_and_query(addr: &str) -> (TcpStream, (u32, u32)) {
     })
 }
 
-/// Connects to the captain and logs in as `name`, retrying until it works.
-fn log_in(addr: &str, seed: u64, name: &str) -> (TcpStream, Station) {
-    retry(addr, "logging in", |addr| {
-        let stream = TcpStream::connect(addr)?;
+/// Finds the captain on `course`, connects and logs in as `name`, retrying
+/// until it works: over TLS, taking the captain only with the key its pin
+/// names, or plain without a pin. With the captain's address.
+fn log_in(course: &Course, seed: u64, name: &str) -> (Link, String, Station) {
+    let label = match course {
+        Course::Captain { address, .. } => address.clone(),
+        Course::Harbour(harbour) => harbour.url().to_string(),
+    };
+    retry(&label, "logging in", |_| {
+        let (addr, pin) = course.bearing()?;
+        let at = || format!("captain {addr}");
+        let stream = TcpStream::connect(&addr).with_context(at)?;
         stream.set_read_timeout(Some(SILENCE))?;
+        // The handshake, too, may not take longer than silence.
+        stream.set_write_timeout(Some(SILENCE))?;
         // Pings and orders go out at once, not held back to fill a packet.
         stream.set_nodelay(true)?;
-        let station = captain::login(&mut &stream, &mut &stream, seed, name)?;
-        Ok((stream, station))
+        let link = match pin {
+            Some(pin) => Link::to_captain(stream, pin).with_context(at)?,
+            None => Link::plain(stream),
+        };
+        let station = captain::login(&mut link.reader()?, &mut link.writer()?, seed, name)
+            .with_context(at)?;
+        Ok((link, addr, station))
     })
 }
 

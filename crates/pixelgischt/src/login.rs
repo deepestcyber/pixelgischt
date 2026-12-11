@@ -1,6 +1,7 @@
 //! The captain's login to harbour (ADR 31): what the captain signs with its
-//! Ed25519 key, and how its public key is written. The captain signs, harbour
-//! checks; both build the message here, so they cannot drift apart.
+//! Ed25519 key, how its public key is written, and the pin sailors take its
+//! certificate by. The captain signs, harbour checks; both build the
+//! message here, so they cannot drift apart.
 
 /// The length of an Ed25519 public key, in bytes.
 pub const PUBLIC_KEY: usize = 32;
@@ -79,6 +80,48 @@ pub fn read_key(text: &str) -> Result<[u8; PUBLIC_KEY], String> {
         .map_err(|_| format!("a key has {} hex digits", PUBLIC_KEY * 2))
 }
 
+/// How a pin is written: this prefix, then the hash in hex.
+pub const PIN_PREFIX: &str = "sha256:";
+
+/// The length of a pin, a SHA-256 hash, in bytes.
+pub const PIN: usize = 32;
+
+/// The DER of an Ed25519 SubjectPublicKeyInfo up to the key's 32 bytes.
+const SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// The captain's pin, which sailors take its certificate by (ADR 31): the
+/// SHA-256 of the SubjectPublicKeyInfo of its public key.
+pub fn pin(key: &[u8; PUBLIC_KEY]) -> [u8; PIN] {
+    let mut spki = SPKI_PREFIX.to_vec();
+    spki.extend_from_slice(key);
+    pin_of(&spki)
+}
+
+/// The SHA-256 of a SubjectPublicKeyInfo in DER, as in a certificate.
+pub fn pin_of(spki: &[u8]) -> [u8; PIN] {
+    use sha2::Digest;
+    sha2::Sha256::digest(spki).into()
+}
+
+/// A pin as written: [`PIN_PREFIX`] and hex.
+pub fn write_pin(pin: &[u8; PIN]) -> String {
+    format!("{PIN_PREFIX}{}", hex(pin))
+}
+
+/// Reads a pin as [`write_pin`] writes it; spaces around it are fine.
+pub fn read_pin(text: &str) -> Result<[u8; PIN], String> {
+    let hex_digits = text
+        .trim()
+        .strip_prefix(PIN_PREFIX)
+        .ok_or_else(|| format!("a pin starts with {PIN_PREFIX}"))?;
+    let bytes = unhex(hex_digits).ok_or("a pin is hex digits after its prefix")?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("a pin has {} hex digits", PIN * 2))
+}
+
 /// `bytes` in lower-case hex.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -101,6 +144,29 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_are_the_hash_of_the_keys_spki() {
+        let key = [7; PUBLIC_KEY];
+        let pin = pin(&key);
+        let mut spki = SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(&key);
+        assert_eq!(spki.len(), 44);
+        assert_eq!(pin, pin_of(&spki));
+        assert_ne!(pin, super::pin(&[8; PUBLIC_KEY]));
+        let written = write_pin(&pin);
+        assert!(written.starts_with("sha256:") && written.len() == 7 + 64);
+        assert_eq!(
+            read_pin(&format!(
+                " {} ",
+                written.to_uppercase().replace("SHA256", "sha256")
+            )),
+            Ok(pin)
+        );
+        assert!(read_pin(&written[7..]).is_err());
+        assert!(read_pin(&written[..70]).is_err());
+        assert!(read_pin("sha256:zz").is_err());
+    }
 
     #[test]
     fn the_message_holds_context_host_and_challenge() {

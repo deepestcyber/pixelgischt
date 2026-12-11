@@ -313,6 +313,16 @@ impl Dock {
         }
     }
 
+    /// Tells harbour where sailors reach the captain, `HOST:PORT` (ADR 29).
+    pub fn announce(&self, address: &str) -> Result<(), DockError> {
+        let body = serde_json::to_string(&serde_json::json!({ "address": address }))?;
+        let response = self.post("/api/crew", &body)?;
+        match response.status().as_u16() {
+            200 => Ok(()),
+            status => Err(DockError::Status(status)),
+        }
+    }
+
     /// Posts the sailors' statistics; false when harbour takes none, as an
     /// older one.
     pub fn stats(&self, stats: &Stats) -> Result<bool, DockError> {
@@ -360,13 +370,14 @@ pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool)
 }
 
 /// Fetches offers for the installation's displays until `stop` is set,
-/// and serves each phone in a thread of its own, on a socket at `ip`, at
-/// most [`MAX_PHONES`] at once. A phone becomes a player by its ticket,
+/// and serves each phone in a thread of its own, on a socket at the address
+/// `ip` gives, at most [`MAX_PHONES`] at once; while it gives none, offers
+/// go unanswered. A phone becomes a player by its ticket,
 /// when it says hello, and hands what it does to `deck`. The list of
 /// displays goes to `listed` first and whenever harbour says it changed.
 pub fn run(
     dock: &Dock,
-    ip: IpAddr,
+    ip: &dyn Fn() -> Option<IpAddr>,
     board: &Arc<Board>,
     deck: &Deck,
     listed: &dyn Fn(Listing),
@@ -412,6 +423,10 @@ pub fn run(
             continue;
         };
         full = false;
+        let Some(ip) = ip() else {
+            eprintln!("gangway: offer {}: no address for phones yet", offer.id);
+            continue;
+        };
         let (link, answer) = match Link::answer(ip, &offer.sdp) {
             Ok(answered) => answered,
             Err(e) => {

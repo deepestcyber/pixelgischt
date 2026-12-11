@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use gangway::dock::Signer;
+use pixelgischt::link::Captain;
 use pixelgischt::login::PUBLIC_KEY;
 
 /// The key file's name in its directory, by default.
@@ -31,14 +32,35 @@ pub enum KeyError {
     Make,
     #[error("no place for the key: set XDG_STATE_HOME or HOME, or give --key")]
     NoPlace,
+    #[error("making the certificate for the sailors: {0}")]
+    Certificate(String),
 }
 
 /// The captain's key pair.
 pub struct Key {
     pair: Ed25519KeyPair,
+    pkcs8: Vec<u8>,
 }
 
 impl Key {
+    /// The captain's side of the sailors' TLS: a certificate made now,
+    /// self-signed with the key (ADR 31). Sailors pin the key, so nothing
+    /// else in it counts.
+    pub fn sailors(&self) -> Result<Captain, KeyError> {
+        let pair = rcgen::KeyPair::try_from(self.pkcs8.as_slice())
+            .map_err(|e| KeyError::Certificate(e.to_string()))?;
+        let mut params = rcgen::CertificateParams::new(vec!["captain".to_string()])
+            .map_err(|e| KeyError::Certificate(e.to_string()))?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "pixelgischt captain");
+        let certificate = params
+            .self_signed(&pair)
+            .map_err(|e| KeyError::Certificate(e.to_string()))?;
+        Captain::new(certificate.der().to_vec(), self.pkcs8.clone())
+            .map_err(|e| KeyError::Certificate(e.to_string()))
+    }
+
     /// The public key, which an admin registers in harbour.
     pub fn public(&self) -> [u8; PUBLIC_KEY] {
         self.pair
@@ -94,7 +116,7 @@ pub fn load_or_make(path: &Path) -> Result<(Key, bool), KeyError> {
             let pkcs8 = fs::read(path).map_err(io)?;
             let pair =
                 Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| KeyError::Bad(path.into()))?;
-            Ok((Key { pair }, false))
+            Ok((Key { pair, pkcs8 }, false))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((make(path)?, true)),
         Err(e) => Err(io(e)),
@@ -133,7 +155,10 @@ fn make(path: &Path) -> Result<Key, KeyError> {
         let _ = fs::remove_file(&temporary);
         return Err(io(e));
     }
-    Ok(Key { pair })
+    Ok(Key {
+        pair,
+        pkcs8: pkcs8.as_ref().to_vec(),
+    })
 }
 
 #[cfg(test)]
@@ -168,6 +193,25 @@ mod tests {
         UnparsedPublicKey::new(&ED25519, key.public())
             .verify(b"ahoy", &signature)
             .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sailors_take_the_certificate_by_the_keys_pin() {
+        use pixelgischt::link::Link;
+        use pixelgischt::login::pin;
+        use std::net::{TcpListener, TcpStream};
+
+        let dir = temp("certificate");
+        let (key, _) = load_or_make(&dir.join("captain.key")).unwrap();
+        let captain = key.sailors().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sailor = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let accepted = std::thread::spawn(move || Link::from_sailor(socket, &captain));
+        let link = Link::to_captain(sailor, pin(&key.public())).unwrap();
+        assert!(link.is_tls());
+        assert!(accepted.join().unwrap().unwrap().is_tls());
         fs::remove_dir_all(&dir).unwrap();
     }
 

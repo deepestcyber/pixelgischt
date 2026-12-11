@@ -6,12 +6,17 @@ edition.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-pixelgischt.workspace = true
+pixelgischt = { workspace = true, features = ["link"] }
 rand.workspace = true
+serde.workspace = true
+# Where the captain is, asked of harbour (ADR 29).
+serde_json.workspace = true
 thiserror.workspace = true
+ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
 drydock = { path = "../drydock" }
+tiny_http.workspace = true
 
 [lints]
 workspace = true

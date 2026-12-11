@@ -46,9 +46,11 @@ pub struct Config {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
-    /// Where sailors log in, as HOST:PORT.
-    #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1339")]
-    pub listen: String,
+    /// Where sailors log in, as HOST:PORT. By default [::]:1339 with
+    /// harbour, which sends sailors from the LAN, and 127.0.0.1:1339
+    /// without.
+    #[arg(long = "listen", value_name = "HOST:PORT")]
+    pub given_listen: Option<String>,
 
     /// A game on offer: a directory with a `pixelgischt.toml`; repeat for
     /// several. Its id is the directory's name. By default games/tracer,
@@ -77,11 +79,18 @@ pub struct Config {
     /// captain holds the players' phones, which find it through harbour,
     /// and logs in there with its key. Without it, players play only
     /// through the input port.
-    #[arg(long, value_name = "URL", requires = "announce_phones")]
+    #[arg(long, value_name = "URL")]
     pub harbour: Option<String>,
 
-    /// The captain's address in the LAN where phones reach it.
-    #[arg(long, value_name = "IP", requires = "harbour")]
+    /// Where sailors reach the captain in the LAN, as HOST:PORT, which
+    /// harbour tells them. By default the address of the route to harbour,
+    /// IPv6 first, with the port of --listen.
+    #[arg(long, value_name = "HOST:PORT", value_parser = announced, requires = "harbour")]
+    pub announce: Option<String>,
+
+    /// Where phones reach the captain in the LAN. By default the host of
+    /// --announce.
+    #[arg(long, value_name = "IP", value_parser = phones, requires = "harbour")]
     pub announce_phones: Option<IpAddr>,
 
     /// A file to keep the sailors' totals in, so that they outlast the
@@ -105,6 +114,22 @@ pub enum Command {
     /// Prints the captain's public key, for an admin to register with the
     /// installation in harbour; makes the key first if there is none.
     Key,
+}
+
+/// Reads `HOST:PORT` for sailors.
+fn announced(value: &str) -> Result<String, String> {
+    check_address(value)?;
+    Ok(value.to_string())
+}
+
+/// Reads the phones' address: no link-local one, which phones reach only
+/// with the interface named.
+fn phones(value: &str) -> Result<IpAddr, String> {
+    let ip: IpAddr = value.parse().map_err(|_| "not an IP address".to_string())?;
+    if crate::position::link_local(ip) {
+        return Err("a link-local address: phones do not reach it".into());
+    }
+    Ok(ip)
 }
 
 /// Reads `NAME=HOST:PORT`.
@@ -155,6 +180,16 @@ const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
 impl Config {
+    /// Where sailors log in: as given, or by default all addresses with
+    /// harbour and this host only without.
+    pub fn listen(&self) -> String {
+        match (&self.given_listen, &self.harbour) {
+            (Some(listen), _) => listen.clone(),
+            (None, Some(_)) => "[::]:1339".into(),
+            (None, None) => "127.0.0.1:1339".into(),
+        }
+    }
+
     /// The displays from `--display` as NAME and HOST:PORT, the first
     /// active at start. Checked: proper names, none twice.
     pub fn displays(&self) -> Result<Vec<(String, String)>, ConfigError> {
@@ -257,7 +292,7 @@ mod tests {
             config.displays,
             [("drydock".to_string(), "127.0.0.1:1337".to_string())]
         );
-        assert_eq!(config.listen, "127.0.0.1:1339");
+        assert_eq!(config.listen(), "127.0.0.1:1339");
         assert_eq!(
             config.games().unwrap(),
             Games {
@@ -312,7 +347,7 @@ mod tests {
                     ("wall".into(), "wall:1".into()),
                     ("hall-2".into(), "10.0.0.2:1234".into()),
                 ],
-                listen: "0.0.0.0:2".into(),
+                given_listen: Some("0.0.0.0:2".into()),
                 games: vec!["pirates".into()],
                 figurehead: Some("games/bow".into()),
                 helm: Some("/opt/helm".into()),
@@ -320,6 +355,7 @@ mod tests {
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
                 harbour: None,
+                announce: None,
                 announce_phones: None,
                 stats: Some("/var/totals".into()),
                 key: Some("/etc/captain.key".into()),
@@ -341,10 +377,44 @@ mod tests {
         .unwrap();
         assert_eq!(harboured.harbour.as_deref(), Some("https://h.example"));
         assert_eq!(harboured.announce_phones, Some("fd00::5".parse().unwrap()));
-        // harbour and the address for phones go together.
-        assert!(parse(&["--harbour", "https://h.example"]).is_err());
+        assert_eq!(harboured.announce, None);
+    }
+
+    #[test]
+    fn with_harbour_sailors_log_in_from_the_lan() {
+        assert_eq!(parse(&["--harbour", "h"]).unwrap().listen(), "[::]:1339");
+        assert_eq!(
+            parse(&["--harbour", "h", "--listen", "10.0.0.5:2"])
+                .unwrap()
+                .listen(),
+            "10.0.0.5:2"
+        );
+        assert_eq!(parse(&["--listen", "[::]:2"]).unwrap().listen(), "[::]:2");
+    }
+
+    #[test]
+    fn where_sailors_and_phones_reach_the_captain() {
+        // Found from the route to harbour when not given.
+        let config = parse(&["--harbour", "https://h.example"]).unwrap();
+        assert_eq!((config.announce, config.announce_phones), (None, None));
+        let config = parse(&["--harbour", "h", "--announce", "[fd00::5]:1339"]).unwrap();
+        assert_eq!(config.announce.as_deref(), Some("[fd00::5]:1339"));
+        assert!(parse(&["--harbour", "h", "--announce", "captain.lan:1339"]).is_ok());
+        for bad in ["10.0.0.5", "[fe80::1]:1339", "10.0.0.5:0"] {
+            assert!(
+                parse(&["--harbour", "h", "--announce", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in ["nonsense", "fe80::1", "169.254.0.1", "10.0.0.5:1"] {
+            assert!(
+                parse(&["--harbour", "h", "--announce-phones", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        // Only with harbour, which tells them.
+        assert!(parse(&["--announce", "10.0.0.5:1339"]).is_err());
         assert!(parse(&["--announce-phones", "10.0.0.5"]).is_err());
-        assert!(parse(&["--harbour", "h", "--announce-phones", "nonsense"]).is_err());
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {

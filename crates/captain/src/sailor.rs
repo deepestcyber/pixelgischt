@@ -3,13 +3,13 @@
 //! (`docs/protocol.md`).
 
 use std::io::{self, BufReader, BufWriter, Write};
-use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use pixelgischt::link::Link;
 use pixelgischt::protocol::{
     Order, ProtocolError, Report, VERSION, check_sailor_name, read_frame, write_frame,
 };
@@ -33,6 +33,8 @@ pub enum SailorError {
     HelloAgain,
     #[error("the sailor fell silent")]
     Silent,
+    #[error("the sailor came without TLS, which is not taken with harbour")]
+    Plain,
 }
 
 impl From<io::Error> for SailorError {
@@ -41,21 +43,21 @@ impl From<io::Error> for SailorError {
     }
 }
 
-/// Serves the sailor on `stream` until `stop` is set, the sailor closes the
+/// Serves the sailor on `link` until `stop` is set, the sailor closes the
 /// connection, or it falls `silent` that long:
 /// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests. The sailor
 /// draws on the crew's display, and is told when the crew moves.
 pub fn serve(
-    stream: TcpStream,
+    link: Link,
     crew: &Crew,
     silent: Duration,
     stop: &AtomicBool,
 ) -> Result<(), SailorError> {
-    stream.set_read_timeout(Some(silent))?;
+    link.socket().set_read_timeout(Some(silent))?;
     // Pongs and batches go out at once, not held back to fill a packet.
-    stream.set_nodelay(true)?;
-    let mut input = BufReader::new(stream.try_clone()?);
-    let out = Mutex::new(BufWriter::new(stream.try_clone()?));
+    link.socket().set_nodelay(true)?;
+    let mut input = BufReader::new(link.reader()?);
+    let out = Mutex::new(BufWriter::new(link.writer()?));
     let refuse = |reason: String| -> Result<(), SailorError> {
         let mut out = lock(&out);
         write_frame(&mut *out, &Order::Refused { reason })?;
@@ -111,7 +113,7 @@ pub fn serve(
         });
         let sailed = sail(&out, joined, stop, &gone);
         // Ends the listener's read, should the sailor still be there.
-        let _ = stream.shutdown(Shutdown::Both);
+        link.shutdown();
         let heard = listener.join().expect("the listener does not panic");
         sailed?;
         match heard {
@@ -122,6 +124,32 @@ pub fn serve(
     });
     crew.leave(id);
     served
+}
+
+/// Turns away a sailor that came without TLS while the captain works with
+/// harbour, which hands every sailor the captain's pin: answers its Hello
+/// with `Refused`, so that it learns why.
+pub fn refuse_plain(link: Link, silent: Duration) -> Result<(), SailorError> {
+    link.socket().set_read_timeout(Some(silent))?;
+    let mut input = BufReader::new(link.reader()?);
+    // Read first: closing on an unread Hello may reset the connection
+    // before the sailor reads the reason.
+    if !matches!(
+        read_frame::<Report>(&mut input).map_err(silence)?,
+        Some(Report::Hello { .. })
+    ) {
+        return Err(SailorError::NoHello);
+    }
+    let mut out = BufWriter::new(link.writer()?);
+    write_frame(
+        &mut out,
+        &Order::Refused {
+            reason: "the captain takes sailors only with TLS; follow harbour, or give --pin".into(),
+        },
+    )?;
+    out.flush()?;
+    link.shutdown();
+    Err(SailorError::Plain)
 }
 
 /// Answers the pings of sailor `id` and takes its tallies, until it closes
@@ -207,7 +235,7 @@ fn silence(e: ProtocolError) -> SailorError {
 mod tests {
     use super::*;
     use crate::crew::Station;
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -232,7 +260,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve(stream, &crew, Duration::from_millis(200), &stop)
+            serve(
+                Link::plain(stream),
+                &crew,
+                Duration::from_millis(200),
+                &stop,
+            )
         });
         let sailor = TcpStream::connect(addr).unwrap();
         sailor
@@ -331,6 +364,38 @@ mod tests {
         assert_eq!(pong, 77);
         drop(sailor);
         handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn refuses_plain_sailors_with_a_reason() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            refuse_plain(Link::plain(stream), Duration::from_millis(200))
+        });
+        let mut sailor = TcpStream::connect(addr).unwrap();
+        sailor
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        hello(&mut sailor, VERSION);
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Refused { reason } if reason.contains("TLS")
+        ));
+        assert!(matches!(handle.join().unwrap(), Err(SailorError::Plain)));
+    }
+
+    #[test]
+    fn refusing_a_plain_sailor_waits_for_its_hello_no_longer_than_silence() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            refuse_plain(Link::plain(stream), Duration::from_millis(100))
+        });
+        let _sailor = TcpStream::connect(addr).unwrap();
+        assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
     }
 
     #[test]

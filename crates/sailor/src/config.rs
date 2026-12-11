@@ -3,20 +3,21 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::Parser;
+use clap::{ArgGroup, Parser};
+use pixelgischt::login::{PIN, read_pin};
 use pixelgischt::protocol::check_sailor_name;
 
 /// Writes sprites to a Pixelflut display.
 #[derive(Debug, PartialEq, Parser)]
-#[command(version)]
+#[command(version, group(ArgGroup::new("trust").args(["pin", "plain"])))]
 pub struct Config {
     /// Place a sprite from a PNG file at X,Y on the display (top-left corner;
     /// may be negative or reach beyond the display). Repeatable.
     #[arg(
         long = "sprite",
         value_name = "FILE@X,Y",
-        required_unless_present = "captain",
-        conflicts_with = "captain"
+        required_unless_present_any = ["captain", "harbour"],
+        conflicts_with_all = ["captain", "harbour"]
     )]
     pub sprites: Vec<Placement>,
 
@@ -24,15 +25,49 @@ pub struct Config {
     #[arg(
         long,
         value_name = "HOST:PORT",
-        required_unless_present = "captain",
-        conflicts_with = "captain"
+        required_unless_present_any = ["captain", "harbour"],
+        conflicts_with_all = ["captain", "harbour"]
     )]
     pub display: Option<String>,
 
+    /// Follow the captain that harbour names at this URL, such as
+    /// `https://harbour.example.org/api/crew/hall`: harbour says where the
+    /// captain is and the pin of its key, before each login, so the sailor
+    /// follows the captain wherever it goes. Talks to the captain over TLS.
+    #[arg(
+        long,
+        value_name = "URL",
+        conflicts_with_all = ["captain", "velocity"]
+    )]
+    pub harbour: Option<String>,
+
     /// Follow the captain at HOST:PORT instead: it says where the display is
-    /// and what to draw.
-    #[arg(long, value_name = "HOST:PORT", conflicts_with = "velocity")]
+    /// and what to draw. Needs --pin, or --plain.
+    #[arg(
+        long,
+        value_name = "HOST:PORT",
+        conflicts_with = "velocity",
+        requires = "trust"
+    )]
     pub captain: Option<String>,
+
+    /// The captain's pin, which it logs at its start: the sailor talks to it
+    /// over TLS and takes it only with the key the pin names.
+    #[arg(
+        long,
+        value_name = "sha256:HEX",
+        value_parser = read_pin,
+        requires = "captain",
+        conflicts_with_all = ["display", "sprites", "harbour"]
+    )]
+    pub pin: Option<[u8; PIN]>,
+
+    /// Talk to the captain without TLS, for development: anyone in between
+    /// could pose as the captain.
+    // clap does not hold `requires` up against what conflicts with the
+    // required option, so the conflicts are named too, here and for --pin.
+    #[arg(long, requires = "captain", conflicts_with_all = ["display", "sprites", "harbour"])]
+    pub plain: bool,
 
     /// The sailor's name, which the captain counts its pixels under and
     /// shows in public: letters, digits, -, _ and ., at most 24. Only for
@@ -193,23 +228,56 @@ mod tests {
 
     #[test]
     fn the_captain_replaces_sprites_and_display() {
-        let config = parse(&["--captain", "ship:1339", "--connections", "2"]).unwrap();
+        let config = parse(&["--captain", "ship:1339", "--plain", "--connections", "2"]).unwrap();
         assert_eq!(config.captain.as_deref(), Some("ship:1339"));
         assert_eq!((config.display, config.sprites), (None, vec![]));
         assert_eq!(config.name, "anonymous");
-        assert!(parse(&["--captain", "c:1", "--display", "d:1"]).is_err());
-        assert!(parse(&["--captain", "c:1", "--sprite", "a.png@0,0"]).is_err());
-        assert!(parse(&["--captain", "c:1", "--velocity", "1,1"]).is_err());
+        assert!(config.plain && config.pin.is_none());
+        assert!(parse(&["--captain", "c:1", "--plain", "--display", "d:1"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--plain", "--sprite", "a.png@0,0"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--plain", "--velocity", "1,1"]).is_err());
+    }
+
+    #[test]
+    fn harbour_names_the_captain() {
+        let url = "https://h.example/api/crew/hall";
+        let config = parse(&["--harbour", url, "--name", "deck"]).unwrap();
+        assert_eq!(config.harbour.as_deref(), Some(url));
+        assert_eq!(
+            (config.captain, config.pin, config.plain),
+            (None, None, false)
+        );
+        assert!(parse(&["--harbour", url, "--captain", "c:1", "--plain"]).is_err());
+        assert!(parse(&["--harbour", url, "--plain"]).is_err());
+        assert!(parse(&["--harbour", url, "--display", "d:1"]).is_err());
+        assert!(parse(&["--harbour", url, "--sprite", "a.png@0,0"]).is_err());
+        assert!(parse(&["--harbour", url, "--velocity", "1,1"]).is_err());
+    }
+
+    #[test]
+    fn the_captain_is_pinned_or_plain_by_choice() {
+        let pin = format!("sha256:{}", "ab".repeat(32));
+        let config = parse(&["--captain", "c:1", "--pin", &pin]).unwrap();
+        assert_eq!(config.pin, Some([0xab; 32]));
+        assert!(!config.plain);
+        // One or the other, and only with a captain.
+        assert!(parse(&["--captain", "c:1"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--pin", &pin, "--plain"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--pin", "sha256:ab"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--pin", &"ab".repeat(32)]).is_err());
+        let drawing = ["--sprite", "a.png@0,0", "--display", "d:1"];
+        assert!(parse(&[&drawing[..], &["--plain"]].concat()).is_err());
+        assert!(parse(&[&drawing[..], &["--pin", &pin]].concat()).is_err());
     }
 
     #[test]
     fn names_are_checked() {
-        let config = parse(&["--captain", "c:1", "--name", "deck-7"]).unwrap();
+        let config = parse(&["--captain", "c:1", "--plain", "--name", "deck-7"]).unwrap();
         assert_eq!(config.name, "deck-7");
-        assert!(parse(&["--captain", "c:1", "--name", "two words"]).is_err());
-        assert!(parse(&["--captain", "c:1", "--name", ""]).is_err());
+        assert!(parse(&["--captain", "c:1", "--plain", "--name", "two words"]).is_err());
+        assert!(parse(&["--captain", "c:1", "--plain", "--name", ""]).is_err());
         let long = "n".repeat(25);
-        assert!(parse(&["--captain", "c:1", "--name", &long]).is_err());
+        assert!(parse(&["--captain", "c:1", "--plain", "--name", &long]).is_err());
     }
 
     #[test]

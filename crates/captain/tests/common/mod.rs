@@ -23,6 +23,7 @@ use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::{Report, Stats};
 use pixelgischt::Color;
+use pixelgischt::link::Link;
 use pixelgischt::protocol::{ProtocolError, SILENCE};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
@@ -172,7 +173,7 @@ impl Captain {
                     let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
                     let handle = thread::spawn(move || {
                         // A sailor shut down by the test ends with an error.
-                        let _ = serve(stream, &crew, SILENCE, &stop);
+                        let _ = serve(Link::plain(stream), &crew, SILENCE, &stop);
                     });
                     serving.lock().unwrap().push(handle);
                 }
@@ -231,7 +232,7 @@ impl Captain {
                     let stream = stream.unwrap();
                     let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
                     let handle = thread::spawn(move || {
-                        let _ = serve(stream, &crew, SILENCE, &stop);
+                        let _ = serve(Link::plain(stream), &crew, SILENCE, &stop);
                     });
                     serving.lock().unwrap().push(handle);
                 }

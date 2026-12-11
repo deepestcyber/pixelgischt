@@ -348,8 +348,12 @@ An error raised in the script fails the game too.
 cargo build --release
 cargo run --release -p drydock -- --headless   # the display
 target/release/captain --game games/tracer     # runs target/release/helm
-target/release/sailor --captain 127.0.0.1:1339
+target/release/sailor --captain 127.0.0.1:1339 --plain
 ```
+
+`--plain` skips TLS, which is fine on one host. Otherwise a sailor gives
+the captain's pin, which the captain logs at its start, with
+`--pin sha256:...`.
 
 The captain offers the games given with `--game DIR` (repeat for several,
 `games/tracer`, `games/pirates` and `games/irrpixel` by default) by the name of their directory, and shows the
@@ -386,9 +390,14 @@ an admin enters them in the office, with a title and a description the
 phones' page shows, and the captain follows each change.
 
 With phones, harbour joins in, and the captain, started as below in place
-of the one above, holds the phones itself (gangway runs inside it). The
-phone has to reach this host in the LAN, and `--announce-phones` is that
-address; Chromium on the same host works too, through the LAN address:
+of the one above, holds the phones itself (gangway runs inside it). Sailors
+and phones reach the captain at the address of its route to harbour; with
+harbour on the same host that is the loopback address, and for phones and
+sailors elsewhere in the LAN the captain is given its LAN address with
+`--announce HOST:PORT` (sailors) and `--announce-phones IP` (phones, by
+default the host of `--announce`). With harbour the captain listens for
+sailors on all addresses, `[::]:1339`, and takes them only over TLS, with
+the pin harbour hands them. Chromium on the same host works too:
 
 ```sh
 echo 'database = "harbour.sqlite"' > harbour.toml
@@ -397,9 +406,13 @@ target/release/harbour --config harbour.toml installation key hall \
     "$(target/release/captain key)"   # the captain's key, made at the first call
 echo 'a long password' | target/release/harbour --config harbour.toml admin add me  # http://127.0.0.1:8787/admin
 target/release/harbour --config harbour.toml          # http://127.0.0.1:8787/admin
-target/release/captain \
-    --harbour http://127.0.0.1:8787 --announce-phones 192.168.1.20
+target/release/captain --harbour http://127.0.0.1:8787
+target/release/sailor --harbour http://127.0.0.1:8787/api/crew/hall
 ```
+
+The sailor asks harbour where the captain is and the pin of its key, and
+asks again whenever it loses the captain, so it follows the captain to a
+new address.
 
 The captain waits for a display: in the office, add `drydock` at
 `127.0.0.1:1337` to installation `hall`; its page is then

@@ -213,8 +213,11 @@ fn act(harbour: &Harbour, admin: &Admin, what: &[&str], form: &HashMap<String, S
             };
             match installations::register(db, field("name"), &key) {
                 Ok(id) => {
-                    // The old key's sessions end now.
-                    harbour.lock().login.end(id);
+                    // The old key's sessions end now, and the address its
+                    // captain told with them.
+                    let mut state = harbour.lock();
+                    state.login.end(id);
+                    state.crews.remove(&id);
                     Reply::see_other("/admin")
                 }
                 Err(e) => overview_or(harbour, admin, installation_error(e)),

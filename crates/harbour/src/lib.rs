@@ -159,6 +159,8 @@ struct State {
     tickets: tickets::Tickets,
     /// The captains' challenges and sessions.
     login: login::Login,
+    /// Where each installation's captain takes sailors, as it said last.
+    crews: HashMap<Id, String>,
 }
 
 impl State {
@@ -418,6 +420,11 @@ fn route(harbour: &Harbour, request: &mut Request) -> Reply {
             Ok(installation) => post_stats(harbour, request, installation),
             Err(reply) => reply,
         },
+        (Method::Post, ["api", "crew"]) => match authorised(harbour, request) {
+            Ok(installation) => announce(harbour, request, installation),
+            Err(reply) => reply,
+        },
+        (Method::Get, ["api", "crew", name]) => crew(harbour, name),
         (Method::Get, ["api", "stats"]) => stats_json(harbour),
         (Method::Get, ["stats"]) => stats_page(harbour),
         (Method::Post, ["api", "operator"]) => match authorised(harbour, request) {
@@ -757,6 +764,44 @@ fn post_stats(harbour: &Harbour, request: &mut Request, installation: Id) -> Rep
     harbour.lock().docks.entry(installation).or_default().stats =
         Some((Arc::new(stats), Instant::now()));
     Reply::json(200, &serde_json::json!({}))
+}
+
+/// The captain tells where it takes sailors (ADR 29): `HOST:PORT`, as a
+/// display's address is written.
+fn announce(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
+    #[derive(Deserialize)]
+    struct Announced {
+        address: String,
+    }
+    let announced: Announced = match body(request) {
+        Ok(announced) => announced,
+        Err(reply) => return reply,
+    };
+    if let Err(e) = pixelgischt::display::check_address(&announced.address) {
+        return Reply::error(400, &e);
+    }
+    harbour.lock().crews.insert(installation, announced.address);
+    Reply::json(200, &serde_json::json!({}))
+}
+
+/// Where installation `name`'s captain takes sailors, for anyone to ask
+/// (ADR 29): its address, `null` while it has not said, and the pin of the
+/// key registered, which its certificate has.
+fn crew(harbour: &Harbour, name: &str) -> Reply {
+    let (installation, key) = match installations::by_name(&harbour.db, name) {
+        Ok(Some((installation, Some(key)))) => (installation, key),
+        Ok(Some((_, None))) => return Reply::error(404, "no captain's key registered"),
+        Ok(None) => return Reply::error(404, "no such installation"),
+        Err(e) => return database_trouble(&e),
+    };
+    let address = harbour.lock().crews.get(&installation).cloned();
+    Reply::json(
+        200,
+        &serde_json::json!({
+            "address": address,
+            "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
+        }),
+    )
 }
 
 /// The statistics as posted last, if any yet, with how many seconds ago:

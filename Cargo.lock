@@ -293,6 +293,7 @@ dependencies = [
  "helm",
  "pixelgischt",
  "rand 0.10.4",
+ "rcgen",
  "sailor",
  "serde",
  "thiserror",
@@ -1566,8 +1567,11 @@ dependencies = [
  "png",
  "postcard",
  "rand 0.10.4",
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 
@@ -1917,7 +1921,11 @@ dependencies = [
  "drydock",
  "pixelgischt",
  "rand 0.10.4",
+ "serde",
+ "serde_json",
  "thiserror",
+ "tiny_http",
+ "ureq",
 ]
 
 [[package]]

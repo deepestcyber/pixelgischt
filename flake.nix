@@ -211,6 +211,13 @@
             assert len(session) == 64, session
             auth = f"-H 'Authorization: Bearer {session}'"
             machine.succeed(f"test $({status} {auth} '{dock}') = 204")
+            # Sailors ask where the captain is: the pin of its key, then the
+            # address it tells.
+            crew = f"{base}/api/crew/hall"
+            machine.succeed(f"curl -sf {crew} | jq -e '.address == null and (.pin | startswith(\"sha256:\"))'")
+            told = f"curl -sf {auth} -d '{{\"address\":\"[fd00::9]:1339\"}}' {base}/api/crew"
+            machine.succeed(told)
+            machine.succeed(f"curl -sf {crew} | jq -e '.address == \"[fd00::9]:1339\"'")
             machine.succeed("test -s /var/lib/pixelgischt-harbour/harbour.sqlite")
             # An admin enters display hall; the page and the captain's list have it.
             machine.succeed("echo 'a long password here' | pixelgischt-harbour admin add anna")

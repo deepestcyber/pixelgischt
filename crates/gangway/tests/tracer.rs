@@ -98,7 +98,7 @@ fn a_press_reaches_the_captain() {
             let listed = move |listing| {
                 let _ = to_captain.send(listing);
             };
-            dock::run(&dock, LOCAL, &board, &deck, &listed, &stop);
+            dock::run(&dock, &|| Some(LOCAL), &board, &deck, &listed, &stop);
         });
     }
     let listing: Listing = listings.recv_timeout(Duration::from_secs(10)).unwrap();

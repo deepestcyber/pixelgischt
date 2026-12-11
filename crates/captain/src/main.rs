@@ -1,4 +1,4 @@
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -17,11 +17,13 @@ use captain::crew::{Crew, Station};
 use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
 use captain::key;
+use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
 use captain::stats;
 use helm::manifest::Manifest;
-use pixelgischt::login::write_key;
+use pixelgischt::link::{Captain, Link, LinkError};
+use pixelgischt::login::{pin, write_key, write_pin};
 use pixelgischt::quarters::Offering;
 
 /// Waits between attempts to reach the display.
@@ -47,6 +49,19 @@ fn main() -> anyhow::Result<()> {
             .context("finding the captain's own path, to find the helm")?
             .with_file_name("helm"),
     };
+    // The key, made at the first start, signs the login to harbour and the
+    // certificate sailors take by its pin (ADR 31).
+    let (key, made) = key::load_or_make(&key_path)?;
+    if made {
+        println!("captain: made a key in {}", key_path.display());
+    }
+    let public = write_key(&key.public());
+    let sailors = key.sailors()?;
+    println!(
+        "captain: our key {public}; sailors pin {}",
+        write_pin(&pin(&key.public()))
+    );
+    let key = Arc::new(key);
     // With harbour, the displays come from there (ADR 32).
     let list = if config.harbour.is_some() {
         Vec::new()
@@ -83,8 +98,9 @@ fn main() -> anyhow::Result<()> {
         });
     }
     let mut quarters = Quarters::new(games.figurehead, berths, Rules::default());
-    let muster = TcpListener::bind(&config.listen)
-        .with_context(|| format!("listening for sailors on {}", config.listen))?;
+    let listen = config.listen();
+    let muster =
+        TcpListener::bind(&listen).with_context(|| format!("listening for sailors on {listen}"))?;
     let players = TcpListener::bind(&config.input)
         .with_context(|| format!("listening for input on {}", config.input))?;
     // Stopping the process stops the captain: SIGINT or SIGTERM, below.
@@ -98,14 +114,20 @@ fn main() -> anyhow::Result<()> {
             .context("starting the input thread")?;
     }
     let notice = Arc::new(Notice::new());
-    if let (Some(url), Some(phones)) = (config.harbour.clone(), config.announce_phones) {
-        let (key, made) = key::load_or_make(&key_path)?;
-        let public = write_key(&key.public());
-        if made {
-            println!("captain: made a key in {}", key_path.display());
-        }
-        println!("captain: harbour at {url}; phones reach us at {phones}; our key {public}");
-        let dock = Dock::new(&url, Arc::new(key))?;
+    if !config
+        .input
+        .parse::<SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback())
+    {
+        eprintln!(
+            "captain: the input port {} is plain and takes anyone's input; it is meant for \
+             this host only",
+            config.input
+        );
+    }
+    if let Some(url) = config.harbour.clone() {
+        println!("captain: harbour at {url}");
+        let dock = Dock::new(&url, key)?;
         match dock.log_in() {
             Ok(_) => println!("captain: logged in to harbour"),
             Err(DockError::Refused) => eprintln!(
@@ -115,7 +137,27 @@ fn main() -> anyhow::Result<()> {
             // The dock tries again with every request.
             Err(e) => eprintln!("captain: logging in to harbour: {e}"),
         }
-        let harbour = Harbour { dock, phones };
+        let position = Arc::new(Position::new());
+        {
+            let target = position::harbour_address(&url)
+                .with_context(|| format!("harbour's URL {url}: not HTTP or HTTPS"))?;
+            let given = Given {
+                sailors: config.announce.clone(),
+                phones: config.announce_phones,
+            };
+            let port = listen
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse::<u16>().ok())
+                .with_context(|| format!("no port in --listen {listen}"))?;
+            let look = move || position::find(&given, &target, port);
+            let (position, dock, stop) = (Arc::clone(&position), dock.clone(), Arc::clone(&stop));
+            let listen = listen.clone();
+            thread::Builder::new()
+                .name("position".into())
+                .spawn(move || position::keep(&position, &look, &listen, &dock, &stop))
+                .context("starting the position thread")?;
+        }
+        let harbour = Harbour { dock, position };
         gangway::start(&harbour, &displays, config.tick_rate, &notice, send, &stop)
             .context("starting gangway")?;
     } else {
@@ -124,15 +166,17 @@ fn main() -> anyhow::Result<()> {
     let station = first_station(&displays);
     println!(
         "captain: display {} at {} is {}x{}; sailors log in at {}; input at {}",
-        station.name, station.display, station.size.0, station.size.1, config.listen, config.input
+        station.name, station.display, station.size.0, station.size.1, listen, config.input
     );
     let crew = Arc::new(Crew::new(Instant::now(), station));
     crew.restore(totals);
     {
         let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
+        // With harbour, every sailor gets the pin from there.
+        let tls_only = config.harbour.is_some();
         thread::Builder::new()
             .name("muster".into())
-            .spawn(move || welcome(muster, &crew, &stop))
+            .spawn(move || welcome(muster, &sailors, tls_only, &crew, &stop))
             .context("starting the muster thread")?;
     }
     {
@@ -170,8 +214,15 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Serves every sailor that logs in, each in a thread of its own.
-fn welcome(muster: TcpListener, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
+/// Serves every sailor that logs in, each in a thread of its own; turns
+/// away those without TLS when `tls_only`.
+fn welcome(
+    muster: TcpListener,
+    sailors: &Captain,
+    tls_only: bool,
+    crew: &Arc<Crew>,
+    stop: &Arc<AtomicBool>,
+) {
     for stream in muster.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -183,13 +234,34 @@ fn welcome(muster: TcpListener, crew: &Arc<Crew>, stop: &Arc<AtomicBool>) {
         let peer = stream
             .peer_addr()
             .map_or_else(|_| "?".to_string(), |a| a.to_string());
-        println!("captain: sailor {peer} logs in");
-        let (crew, stop) = (Arc::clone(crew), Arc::clone(stop));
+        let (crew, stop, sailors) = (Arc::clone(crew), Arc::clone(stop), sailors.clone());
         let spawned = thread::Builder::new()
             .name(format!("sailor-{peer}"))
-            .spawn(move || match sailor::serve(stream, &crew, SILENCE, &stop) {
-                Ok(()) => println!("captain: sailor {peer} done"),
-                Err(e) => eprintln!("captain: sailor {peer}: {e}"),
+            .spawn(move || {
+                // The handshake, too, may not take longer than silence.
+                let link = stream
+                    .set_read_timeout(Some(SILENCE))
+                    .and_then(|()| stream.set_write_timeout(Some(SILENCE)))
+                    .map_err(LinkError::from)
+                    .and_then(|()| Link::from_sailor(stream, &sailors));
+                let link = match link {
+                    Ok(link) => link,
+                    Err(e) => return eprintln!("captain: sailor {peer}: {e}"),
+                };
+                if tls_only && !link.is_tls() {
+                    if let Err(e) = sailor::refuse_plain(link, SILENCE) {
+                        eprintln!("captain: sailor {peer}: {e}");
+                    }
+                    return;
+                }
+                // Batches may take longer to go out than a sailor's silence.
+                let _ = link.socket().set_write_timeout(None);
+                let plain = if link.is_tls() { "" } else { ", without TLS" };
+                println!("captain: sailor {peer} logs in{plain}");
+                match sailor::serve(link, &crew, SILENCE, &stop) {
+                    Ok(()) => println!("captain: sailor {peer} done"),
+                    Err(e) => eprintln!("captain: sailor {peer}: {e}"),
+                }
             });
         if let Err(e) = spawned {
             eprintln!("captain: starting a sailor thread: {e}");

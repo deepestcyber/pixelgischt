@@ -262,6 +262,15 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert_eq!(register(&base, &session, "hall", &first.written()), 303);
     let old = first.log_in(&base);
     assert_eq!(docks(&base, &old), 204);
+    // The captain tells where sailors reach it.
+    let told = agent()
+        .post(format!("{base}/api/crew"))
+        .header("Authorization", &format!("Bearer {old}"))
+        .send(r#"{"address":"10.0.0.9:1339"}"#)
+        .expect("harbour answers");
+    assert_eq!(told.status().as_u16(), 200);
+    let crew = || get(&format!("{base}/api/crew/hall"), None).body;
+    assert!(crew().contains("10.0.0.9:1339"), "{}", crew());
     assert_eq!(add_display(&base, &session, "hall", "hall"), 303);
     // Listed with its key and its display.
     let overview = get(&format!("{base}/admin"), Some(&session)).body;
@@ -271,6 +280,10 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     let second = Captain::new();
     assert_eq!(register(&base, &session, "hall", &second.written()), 303);
     assert_eq!(docks(&base, &old), 403);
+    // Where the old captain was is no longer told, its pin gone with it.
+    assert!(crew().contains("\"address\":null"), "{}", crew());
+    let pin = pixelgischt::login::write_pin(&pixelgischt::login::pin(&second.public()));
+    assert!(crew().contains(&pin), "{}", crew());
     assert_eq!(first.try_log_in_as(&base, &base[7..]).0, 403);
     assert_eq!(docks(&base, &second.log_in(&base)), 204);
     // A key that is none, another installation's, or no installation's.

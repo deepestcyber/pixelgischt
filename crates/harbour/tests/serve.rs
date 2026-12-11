@@ -12,6 +12,7 @@ use harbour::db::Database;
 use harbour::displays::{self, Fields};
 use harbour::installations;
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
+use pixelgischt::login::{pin, write_pin};
 use serde_json::{Value, json};
 use tiny_http::Server;
 use ureq::Agent;
@@ -748,4 +749,55 @@ fn the_displays_last_after_a_restart() {
     let session = captain.log_in(&base);
     assert_eq!(get(&format!("{base}/api/dock"), Some(&session)).0, 204);
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn sailors_ask_where_their_captain_is() {
+    let server = Server::http("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let db = Database::in_memory().unwrap();
+    let captain = Captain::new();
+    installations::add(&db, "hall").unwrap();
+    installations::register(&db, "hall", &captain.public()).unwrap();
+    installations::add(&db, "cellar").unwrap();
+    let harbour = Harbour::new(
+        Settings {
+            forwarded: false,
+            timing: quick(),
+            limits: Limits::default(),
+        },
+        db,
+    )
+    .unwrap();
+    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    let crew = format!("{base}/api/crew/hall");
+    let pin = write_pin(&pin(&captain.public()));
+    // The pin before the captain said where it is.
+    let (status, body) = get(&crew, None);
+    assert_eq!(status, 200);
+    assert_eq!(json(&body), json!({ "address": null, "pin": pin }));
+    // Only the captain says where, with its session.
+    let announce = format!("{base}/api/crew");
+    assert_eq!(
+        post(&announce, None, r#"{"address":"10.0.0.9:1339"}"#).0,
+        403
+    );
+    let session = captain.log_in(&base);
+    for bad in [
+        r#"{"address":"10.0.0.9"}"#,
+        r#"{"address":"[fe80::1]:1339"}"#,
+        r#"{"address":"10.0.0.9:0"}"#,
+        r#"{"place":"x"}"#,
+    ] {
+        assert_eq!(post(&announce, Some(&session), bad).0, 400, "{bad}");
+    }
+    for address in ["10.0.0.9:1339", "[fd00::9]:1339", "captain.lan:1339"] {
+        let body = format!(r#"{{"address":"{address}"}}"#);
+        assert_eq!(post(&announce, Some(&session), &body).0, 200);
+        let (_, body) = get(&crew, None);
+        assert_eq!(json(&body), json!({ "address": address, "pin": pin }));
+    }
+    // An installation without a key has no captain; none is no installation.
+    assert_eq!(get(&format!("{base}/api/crew/cellar"), None).0, 404);
+    assert_eq!(get(&format!("{base}/api/crew/attic"), None).0, 404);
 }

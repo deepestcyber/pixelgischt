@@ -52,7 +52,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
             let board = Arc::new(Board::new());
             dock::run(
                 &dock,
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                &|| Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
                 &board,
                 &deck,
                 &listed,

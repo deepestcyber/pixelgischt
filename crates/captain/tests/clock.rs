@@ -15,6 +15,7 @@ use captain::crew::Crew;
 use captain::crew::Station;
 use captain::sailor::serve;
 use pixelgischt::Color;
+use pixelgischt::link::Link;
 use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
@@ -46,7 +47,7 @@ fn the_sailor_knows_the_captains_clock() {
     let stop = Arc::clone(&stop_captain);
     let captain_thread = thread::spawn(move || {
         let (stream, _) = muster.accept().unwrap();
-        serve(stream, &crew, SILENCE, &stop).unwrap();
+        serve(Link::plain(stream), &crew, SILENCE, &stop).unwrap();
     });
 
     // The sailor starts later: the captain's clock is ahead.

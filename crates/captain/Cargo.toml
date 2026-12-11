@@ -12,7 +12,9 @@ ctrlc.workspace = true
 # Holds the players' phones, in the captain (ADR 31).
 gangway = { path = "../gangway" }
 helm = { path = "../helm" }
-pixelgischt.workspace = true
+pixelgischt = { workspace = true, features = ["link"] }
+# Its certificate for the sailors' TLS, made at each start (ADR 31).
+rcgen.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true

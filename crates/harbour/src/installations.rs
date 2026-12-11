@@ -109,6 +109,19 @@ pub fn key_of(db: &Database, installation: Id) -> Result<Option<Key>, Installati
     Ok(key.flatten().and_then(|k| k.try_into().ok()))
 }
 
+/// The installation named `name`, with its key if one is registered.
+pub fn by_name(db: &Database, name: &str) -> Result<Option<(Id, Option<Key>)>, InstallationError> {
+    let found: Option<(Id, Option<Vec<u8>>)> = db
+        .lock()
+        .query_row(
+            "SELECT id, public_key FROM installations WHERE name = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.map(|(id, key)| (id, key.and_then(|k| k.try_into().ok()))))
+}
+
 /// The names of all installations, by id.
 pub fn list(db: &Database) -> Result<BTreeMap<Id, String>, InstallationError> {
     let connection = db.lock();

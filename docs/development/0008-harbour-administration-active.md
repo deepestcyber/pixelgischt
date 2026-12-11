@@ -37,7 +37,7 @@ Status values: `open`, `in progress`, `done`.
 | 6 | The captain's key: registered in harbour, login by challenge | done |
 | 7 | Displays in harbour: entered by admins, fetched by the captain | done |
 | 8 | Statistics in harbour, the tick rate in the game | open |
-| 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | open |
+| 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
 | 10 | Games on offer: the GitHub loader, entries in harbour, figurehead | open |
 
 ## 1. Database
@@ -348,6 +348,18 @@ Goal: harbour keeps the sailors' totals; each game says its tick rate.
   report of that run; tests for a repeated, a lost and a new run's
   report. The statistics page reads the totals from the database and
   shows the display's title, not its name (part 7).
+- Wanted, put back for now (2026-12-09): the totals per sailor, per
+  display and per hour. Sketch: the captain counts per sailor name and
+  display, as each sailor draws on one display, and reports the totals
+  since its start with the run id every few seconds; harbour adds what
+  grew since the run's last report to the hour, in UTC, in which the
+  report came, per installation, display name and sailor name. The run's
+  last report is kept in the database, so that nothing counts twice after
+  harbour starts again. The display is kept by name, so its numbers
+  outlast its removal; a rename starts new rows. Open: what the page shows
+  (a table of the last 24 hours per display, the totals, a CSV or JSON
+  download of all hours?) and whether the hours are public like the page
+  today or for admins only.
 - The captain: a random run id at start; no totals file; `--stats` and
   `stats` in the TOML file go.
 - The manifest's tick rate, within fixed bounds, 30 without it; the
@@ -356,7 +368,7 @@ Goal: harbour keeps the sailors' totals; each game says its tick rate.
 
 ## 9. Sailors find the captain
 
-Status: open
+Status: done
 
 Goal: a sailor is given harbour's URL, finds its captain and talks to it
 over TLS, pinning the captain's key; IPv6 works everywhere.
@@ -379,6 +391,42 @@ over TLS, pinning the captain's key; IPv6 works everywhere.
   that a browser connects to.
 - The dev input port stays plain; the captain warns when it listens on
   anything but loopback.
+
+Built: `pixelgischt::link` (feature `link`, so harbour builds without
+rustls): a `Link` over TLS 1.3 or plain, one `LinkReader` at a time and
+any number of `LinkWriter`s; the TLS state sits behind a lock that is
+never held while waiting for the network. The pin is the SHA-256 of the
+key's SubjectPublicKeyInfo, written `sha256:HEX` (`pixelgischt::login`).
+The captain's `Key::sailors` makes the certificate with rcgen. harbour:
+`POST /api/crew` with the session, the address kept in memory; `GET
+/api/crew/INSTALLATION` for anyone; a new key drops the old captain's
+address. The captain's `position` module finds where it is every 10 s and
+posts it at once when it changed and every minute, as harbour forgets it
+when it starts again. gangway's dock takes the phones' address from a
+function, so it follows; an offer before there is one goes unanswered.
+`sailor::bearing` asks harbour. Beyond the plan:
+
+- The captain takes TLS and plain sailors on one port and tells them apart
+  by the first two bytes (`16 03` for TLS); it logs a plain one. With
+  harbour it takes no plain sailor: harbour hands every sailor the pin, so
+  it answers a plain Hello with `Refused`. A sailor given `--captain` needs
+  `--pin` or `--plain`; the captain logs its pin at start, so it loads its
+  key at every start, with harbour or without.
+- TLS 1.3 only, no session tickets, no SNI; name and dates in the
+  certificate do not count.
+- `sailor --harbour` takes the installation's whole URL,
+  `https://harbour.example.org/api/crew/hall`, as ADR 29 has it.
+- The phones' address without `--announce-phones` is the host of the
+  sailors' address, resolved if a name, IPv6 first, never link-local.
+- `--listen` defaults to `[::]:1339` with harbour, which sends sailors
+  from the LAN, and stays `127.0.0.1:1339` without. The captain warns when
+  a `--listen` given does not take sailors where they are sent.
+- IPv6 end to end was tried by hand: harbour at `[::1]:8899`, drydock at
+  `[::]:1337` with the display entered at `[::1]:1337`, the captain with
+  `--listen [::]:1339` finding `[::1]:1339`, a sailor through harbour over
+  TLS, and a phone in headless Chromium served at `[::1]`. The tests cover
+  the route to `[::1]`; the links are tested over IPv4.
+- The office does not show the sailors' URL yet.
 
 ## 10. Games on offer
 

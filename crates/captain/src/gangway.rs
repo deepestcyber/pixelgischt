@@ -5,7 +5,6 @@
 //! channel.
 
 use std::io;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -21,6 +20,7 @@ use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
 
 use crate::bridge::{Call, Displays};
+use crate::position::Position;
 
 /// How often the mirror looks whether it is to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -211,8 +211,9 @@ pub fn chart(displays: &Displays, listing: Listing) {
 pub struct Harbour {
     /// harbour, as gangway talks to it; its clones share the session.
     pub dock: Dock,
-    /// The address the phones send to: the host candidate of each answer.
-    pub phones: IpAddr,
+    /// Where the captain is: the phones send to its address for them, the
+    /// host candidate of each answer.
+    pub position: Arc<Position>,
 }
 
 /// Starts gangway in the captain: the mirror of `notice`, the statistics
@@ -246,12 +247,13 @@ pub fn start(
     }
     {
         let dock = harbour.dock.clone();
-        let (ip, deck, stop) = (harbour.phones, deck(calls), Arc::clone(stop));
+        let (position, deck, stop) = (Arc::clone(&harbour.position), deck(calls), Arc::clone(stop));
         let displays = Arc::clone(displays);
         let listed = move |listing: Listing| chart(&displays, listing);
+        let ip = move || position.phones();
         thread::Builder::new()
             .name("dock".into())
-            .spawn(move || dock::run(&dock, ip, &board, &deck, &listed, &stop))?;
+            .spawn(move || dock::run(&dock, &ip, &board, &deck, &listed, &stop))?;
     }
     Ok(())
 }
