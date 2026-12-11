@@ -1,0 +1,9 @@
+/* harbour's own styles, on top of Pico (ADR 33). The design comes with
+   plan 0010, part 3. */
+.message,
+.stale {
+  color: var(--pico-del-color);
+}
+code {
+  overflow-wrap: anywhere;
+}

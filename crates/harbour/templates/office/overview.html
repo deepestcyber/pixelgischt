@@ -1,0 +1,82 @@
+{% extends "office/base.html" %}
+{% block page %}
+<p>Logged in as <b>{{ admin }}</b>.</p>
+<form method="post" action="/admin/logout"><button class="secondary">Log out</button></form>
+
+<h2>Installations</h2>
+{%- if installations.is_empty() %}
+<p>None yet.</p>
+{%- else %}
+<div class="overflow-auto"><table>
+<tr><th>Name</th><th>Displays</th><th>Captain's key</th></tr>
+{%- for i in installations %}
+<tr><td>{{ i.name }}</td><td>
+{%- for d in i.displays %}<a href="/d/{{ d }}">{{ d }}</a> {% endfor -%}
+</td><td>
+{%- match i.key %}{% when Some(key) %}<code>{{ key }}</code>{% when None %}none yet{% endmatch %}
+<form method="post" action="/admin/installations/key">
+<input type="hidden" name="name" value="{{ i.name }}">
+<input name="key" placeholder="ed25519:…, from captain key" required>
+<button>Register</button>
+</form></td></tr>
+{%- endfor %}
+</table></div>
+{%- endif %}
+<details>
+<summary>New installation</summary>
+<form method="post" action="/admin/installations">
+<input name="name" placeholder="name" required>
+<button>Make</button>
+</form>
+</details>
+
+<h2>Displays</h2>
+{%- if displays.is_empty() %}
+<p>None yet. The first of an installation is where its crew starts.</p>
+{%- else %}
+<div class="overflow-auto"><table>
+<tr><th>Name</th><th>Title</th><th>Address</th><th>Installation</th><th></th></tr>
+{%- for d in displays %}
+<tr><td><a href="/d/{{ d.name }}">{{ d.name }}</a></td><td>{{ d.title }}</td><td><code>{{ d.address }}</code></td><td>{{ d.installation }}</td><td><a href="/admin/display?name={{ d.name|urlencode }}">Change</a></td></tr>
+{%- endfor %}
+</table></div>
+<p>The first display of each installation is where its crew starts.</p>
+{%- endif %}
+{%- if !installations.is_empty() %}
+<details>
+<summary>New display</summary>
+<form method="post" action="/admin/displays">
+<label>Installation <select name="installation">
+{%- for i in installations %}<option>{{ i.name }}</option>{% endfor -%}
+</select></label>
+{% include "office/display_fields.html" %}
+<button>Add</button>
+</form>
+</details>
+{%- endif %}
+
+<h2>Admins</h2>
+<div class="overflow-auto"><table>
+{%- for name in admins %}
+<tr><td>{{ name }}</td><td><form method="post" action="/admin/admins/remove">
+<input type="hidden" name="name" value="{{ name }}"><button class="secondary">Remove</button>
+</form></td></tr>
+{%- endfor %}
+</table></div>
+<details>
+<summary>New admin</summary>
+<form method="post" action="/admin/admins">
+<input name="name" placeholder="name" required>
+<input name="password" type="password" placeholder="password" autocomplete="new-password" minlength="{{ crate::admins::MIN_PASSWORD }}" required>
+<button>Make</button>
+</form>
+</details>
+<details>
+<summary>Your password</summary>
+<form method="post" action="/admin/password">
+<input name="current" type="password" placeholder="current" autocomplete="current-password" required>
+<input name="new" type="password" placeholder="new" autocomplete="new-password" minlength="{{ crate::admins::MIN_PASSWORD }}" required>
+<button>Change</button>
+</form>
+</details>
+{% endblock %}

@@ -1,0 +1,225 @@
+//! harbour's public pages and the assets of every page (ADR 33): askama
+//! templates in `templates/`, Pico and harbour's own stylesheet in `web/`,
+//! all served by harbour itself.
+
+use std::sync::Arc;
+
+use askama::Template;
+use axum::Router;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use pixelgischt::stats::Stats;
+
+use crate::Harbour;
+use crate::displays::Display;
+
+/// Pico, unchanged; its version is in its name.
+const PICO: &str = include_str!("../web/pico-2.1.1.min.css");
+
+/// harbour's own styles, on top of Pico.
+const HARBOUR_CSS: &str = include_str!("../web/harbour.css");
+
+/// A hash of [`HARBOUR_CSS`], in its URL, so that browsers may keep it
+/// until it changes.
+pub const HARBOUR_CSS_VERSION: u64 = fnv1a(HARBOUR_CSS.as_bytes());
+
+/// FNV-1a, 64 bits: enough to tell versions of a file apart.
+const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        hash ^= bytes[i] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    hash
+}
+
+/// The assets' routes.
+pub(crate) fn routes() -> Router<Arc<Harbour>> {
+    Router::new()
+        .route("/static/pico-2.1.1.min.css", get(|| async { css(PICO) }))
+        .route("/static/harbour.css", get(|| async { css(HARBOUR_CSS) }))
+}
+
+/// A stylesheet that does not change under its URL.
+fn css(text: &'static str) -> impl IntoResponse {
+    (
+        [
+            (CONTENT_TYPE, "text/css; charset=utf-8"),
+            (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        text,
+    )
+}
+
+/// The list of displays, with their titles.
+#[derive(Template)]
+#[template(path = "index.html")]
+pub(crate) struct IndexPage {
+    pub(crate) displays: Vec<Display>,
+}
+
+/// The sailors' statistics.
+#[derive(Template)]
+#[template(path = "stats.html")]
+pub(crate) struct StatsPage {
+    news: Option<News>,
+}
+
+/// What the captain said last, ready to show.
+struct News {
+    display: String,
+    game: String,
+    /// How long it has said nothing, when that is too long.
+    silence: Option<String>,
+    aboard: Vec<Aboard>,
+    totals: Vec<Total>,
+}
+
+struct Aboard {
+    name: String,
+    since: String,
+    pixels: String,
+    bytes: String,
+    sprites: u32,
+}
+
+struct Total {
+    name: String,
+    pixels: String,
+    bytes: String,
+    first: String,
+    last: String,
+}
+
+/// The statistics page for `latest`, the statistics and their age in
+/// seconds, at `now` in seconds since the Unix epoch.
+pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPage {
+    let news = latest.map(|(stats, age)| News {
+        display: stats.display.clone(),
+        game: stats.game.clone().unwrap_or_else(|| "nothing".into()),
+        silence: (age >= crate::STALE.as_secs()).then(|| span(age)),
+        aboard: stats
+            .sailors
+            .iter()
+            .map(|s| Aboard {
+                name: s.name.clone(),
+                since: span(now.saturating_sub(s.since)),
+                pixels: count(s.pixels_per_second),
+                bytes: count(s.bytes_per_second),
+                sprites: s.sprites,
+            })
+            .collect(),
+        totals: stats
+            .totals
+            .iter()
+            .map(|t| Total {
+                name: t.name.clone(),
+                pixels: count(t.pixels),
+                bytes: count(t.bytes),
+                first: span(now.saturating_sub(t.first)),
+                last: span(now.saturating_sub(t.last)),
+            })
+            .collect(),
+    });
+    StatsPage { news }
+}
+
+/// A count, short: 950, 12.3 k, 4.56 M, 7.89 G.
+fn count(n: u64) -> String {
+    let n = n as f64;
+    match n {
+        n if n < 1e3 => format!("{n}"),
+        n if n < 1e6 => format!("{:.1} k", n / 1e3),
+        n if n < 1e9 => format!("{:.2} M", n / 1e6),
+        n if n < 1e12 => format!("{:.2} G", n / 1e9),
+        n => format!("{:.2} T", n / 1e12),
+    }
+}
+
+/// A span of `seconds`, roughly: 42 s, 5 min, 3 h 20 min, 2 d 4 h.
+fn span(seconds: u64) -> String {
+    let (m, h, d) = (seconds / 60, seconds / 3600, seconds / 86400);
+    match seconds {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{m} min"),
+        s if s < 86400 => format!("{h} h {} min", m % 60),
+        _ => format!("{d} d {} h", h % 24),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pixelgischt::stats::{Sailor, Total as Totals};
+
+    fn render(latest: Option<(Arc<Stats>, u64)>, now: u64) -> String {
+        stats_page(latest, now).render().unwrap()
+    }
+
+    #[test]
+    fn the_stats_page_shows_what_came_and_escapes_it() {
+        let empty = render(None, 0);
+        assert!(empty.contains("No news from the captain yet."));
+        let stats = Stats {
+            display: "hall".into(),
+            game: Some("<Pirates & co>".into()),
+            sailors: vec![Sailor {
+                name: "anna".into(),
+                since: 1000,
+                pixels_per_second: 12_345,
+                bytes_per_second: 250_000,
+                sprites: 3,
+            }],
+            totals: vec![Totals {
+                name: "anna".into(),
+                pixels: 4_560_000,
+                bytes: 91_200_000,
+                first: 0,
+                last: 1000,
+            }],
+        };
+        let page = render(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
+        assert!(
+            page.contains("&#60;Pirates &#38; co&#62;")
+                || page.contains("&lt;Pirates &amp; co&gt;"),
+            "{page}"
+        );
+        assert!(!page.contains("<Pirates"));
+        assert!(
+            page.contains(
+                "<td>anna</td><td>1 h 2 min</td><td>12.3 k</td><td>250.0 k</td><td>3</td>"
+            ),
+            "{page}"
+        );
+        assert!(page.contains("<td>4.56 M</td><td>91.20 M</td>"));
+        assert!(!page.contains("No news for"));
+        let stale = render(Some((Arc::new(stats), 90)), 0);
+        assert!(stale.contains("No news for 1 min."));
+        let idle = render(Some((Arc::new(Stats::default()), 0)), 0);
+        assert!(idle.contains("playing <b>nothing</b>"));
+        assert!(idle.contains("No sailor is logged in."));
+        assert!(idle.contains("Nothing sent yet."));
+    }
+
+    #[test]
+    fn counts_and_spans_read_short() {
+        assert_eq!(count(950), "950");
+        assert_eq!(count(12_345), "12.3 k");
+        assert_eq!(count(4_560_000), "4.56 M");
+        assert_eq!(count(7_890_000_000), "7.89 G");
+        assert_eq!(count(2_000_000_000_000), "2.00 T");
+        assert_eq!(span(42), "42 s");
+        assert_eq!(span(300), "5 min");
+        assert_eq!(span(3600 * 3 + 1200), "3 h 20 min");
+        assert_eq!(span(86400 * 2 + 3600 * 4), "2 d 4 h");
+    }
+
+    #[test]
+    fn the_stylesheets_version_follows_its_text() {
+        assert_eq!(HARBOUR_CSS_VERSION, fnv1a(HARBOUR_CSS.as_bytes()));
+        assert_ne!(fnv1a(b"a{}"), fnv1a(b"b{}"));
+    }
+}

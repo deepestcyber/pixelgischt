@@ -326,7 +326,7 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
         "name=%3Cb%3E",
     );
     assert_eq!(bad.status, 400);
-    assert!(bad.body.contains("&lt;b&gt;"));
+    assert!(bad.body.contains("&#60;b&#62;"), "{}", bad.body);
     assert!(!bad.body.contains("\"<b>\""));
 }
 
@@ -597,7 +597,7 @@ fn an_admin_adds_changes_renames_and_removes_displays() {
     );
     assert!(
         page.body
-            .contains("Left &lt;b&gt;of&lt;/b&gt; the stairs.</textarea>")
+            .contains("Left &#60;b&#62;of&#60;/b&#62; the stairs.</textarea>")
     );
     assert_eq!(
         get(&format!("{base}/admin/display?name=cellar"), Some(&session)).status,

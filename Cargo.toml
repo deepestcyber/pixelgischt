@@ -9,9 +9,12 @@ edition = "2024"
 [workspace.dependencies]
 pixelgischt = { path = "crates/pixelgischt" }
 anyhow = "1.0.105"
+# harbour's pages (ADR 33): HTML templates checked when compiling, escaped
+# by default.
+askama = "0.16.1"
 # harbour's HTTP server (ADR 33); HTTPS is done by a reverse proxy in front.
 # HTTP/1.1 is what the proxy speaks to it.
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "query", "tokio"] }
 # The captain's key and its login to harbour (ADR 31): Ed25519, HMAC and
 # random numbers. Already in the build through str0m's DTLS.
 aws-lc-rs = "1.19.0"

@@ -1,0 +1,11 @@
+{% extends "layout.html" %}
+{% block title %}pixelgischt harbour{% endblock %}
+{% block content %}
+<h1>pixelgischt</h1>
+<ul>
+{%- for d in displays %}
+<li><a href="/d/{{ d.name }}">{{ d.title }}</a> ({{ d.name }})</li>
+{%- endfor %}
+</ul>
+<p><a href="/stats">Sailors</a></p>
+{% endblock %}

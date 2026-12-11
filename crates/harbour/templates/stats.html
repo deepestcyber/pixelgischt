@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% block head %}
+<meta http-equiv="refresh" content="10">
+{%- endblock %}
+{% block title %}pixelgischt sailors{% endblock %}
+{% block content %}
+<h1>Sailors</h1>
+{%- match news %}
+{%- when None %}
+<p>No news from the captain yet.</p>
+{%- when Some(news) %}
+<p>Display <b>{{ news.display }}</b>, playing <b>{{ news.game }}</b>.
+{%- if let Some(silence) = news.silence %} <span class="stale">No news for {{ silence }}.</span>{% endif -%}
+</p>
+<h2>Aboard</h2>
+{%- if news.aboard.is_empty() %}
+<p>No sailor is logged in.</p>
+{%- else %}
+<div class="overflow-auto"><table>
+<tr><th>Name</th><th>For</th><th>Pixels/s</th><th>Bytes/s</th><th>Sprites</th></tr>
+{%- for s in news.aboard %}
+<tr><td>{{ s.name }}</td><td>{{ s.since }}</td><td>{{ s.pixels }}</td><td>{{ s.bytes }}</td><td>{{ s.sprites }}</td></tr>
+{%- endfor %}
+</table></div>
+{%- endif %}
+<h2>All time</h2>
+{%- if news.totals.is_empty() %}
+<p>Nothing sent yet.</p>
+{%- else %}
+<div class="overflow-auto"><table>
+<tr><th>Name</th><th>Pixels</th><th>Bytes</th><th>First seen</th><th>Last seen</th></tr>
+{%- for t in news.totals %}
+<tr><td>{{ t.name }}</td><td>{{ t.pixels }}</td><td>{{ t.bytes }}</td><td>{{ t.first }} ago</td><td>{{ t.last }} ago</td></tr>
+{%- endfor %}
+</table></div>
+{%- endif %}
+<p>The numbers are what the sailors say.</p>
+{%- endmatch %}
+{% endblock %}

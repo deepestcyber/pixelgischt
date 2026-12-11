@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | axum: harbour served by axum, behaviour unchanged | done |
-| 2 | Templates: askama, Pico, one base for every page | open |
+| 2 | Templates: askama, Pico, one base for every page | done |
 | 3 | Design: pixel fonts, colours, elements; 40c3 | open |
 | 4 | The office, new, on the phone | open |
 | 5 | The public pages, new | open |
@@ -74,7 +74,7 @@ Beyond the plan:
 
 ## 2. Templates
 
-Status: open
+Status: done
 
 Goal: every page comes from an askama template on one base, with Pico and
 harbour's stylesheet, served by harbour.
@@ -84,6 +84,33 @@ harbour's stylesheet, served by harbour.
 - The office's and the public pages' HTML moves into templates; the hand
   escaping goes. The URL scheme is looked at once: kept or changed, as
   fits.
+
+Built: askama templates in `crates/harbour/templates/`: `layout.html`
+(head, viewport, styles), the index and the statistics on it, and the
+office's pages on `office/base.html` (title and message), with the
+display's fields in one include for the new display and the change.
+`base.html` would not do as the root's name: askama looks for an
+`extends` next to the template first, so `office/base.html` extended
+itself. The templates take view structs: the statistics' numbers and
+spans are made in Rust (`harbour::pages`), so the template only shows
+them. askama escapes as `&#60;` where the hand escaping wrote `&lt;`.
+
+Pico 2.1.1 (`pico.min.css`, MIT, its licence next to it) and
+`harbour.css` are in `crates/harbour/web/`, compiled in and served at
+`/static/`, both with `Cache-Control: immutable`: Pico has its version in
+its name, `harbour.css` a hash of its text in the query (FNV-1a, made when
+compiling). Pico follows the system's light or dark; the look is part 3.
+Wide tables scroll sideways on a phone (`overflow-auto`).
+
+The office takes typed forms (`axum::Form`) and queries (`Query`), one
+route for each form, in place of one catch-all; fields left out are
+empty, as before. harbour's own form parser and its escaping are gone.
+A form posted without `Content-Type: application/x-www-form-urlencoded`
+now gets 415; browsers and curl send it.
+
+The URL scheme: the public URLs stay (`/d/NAME` is on the QR codes, short
+on purpose; `/stats`); the office's URLs change with its pages in part 4,
+when it is clear which pages a phone wants. The VM test passed.
 
 ## 3. Design
 

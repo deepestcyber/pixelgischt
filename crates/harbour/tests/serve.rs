@@ -866,3 +866,38 @@ fn a_phone_that_goes_takes_its_offer_along() {
     // The captain gets no offer.
     assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
 }
+
+#[test]
+fn pages_come_with_their_styles_which_browsers_may_keep() {
+    let (base, _) = start(quick());
+    let (status, index) = get(&format!("{base}/"), None);
+    assert_eq!(status, 200);
+    let version = index
+        .split("/static/harbour.css?v=")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the page links harbour's styles with their version");
+    assert!(
+        index.contains("href=\"/static/pico-2.1.1.min.css\""),
+        "{index}"
+    );
+    for path in [
+        "/static/pico-2.1.1.min.css".to_string(),
+        format!("/static/harbour.css?v={version}"),
+    ] {
+        let response = agent()
+            .get(format!("{base}{path}"))
+            .call()
+            .expect("harbour answers");
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        let header = |name: &str| response.headers()[name].to_str().unwrap().to_string();
+        assert_eq!(header("Content-Type"), "text/css; charset=utf-8");
+        assert!(header("Cache-Control").contains("immutable"), "{path}");
+    }
+    // Everything else is not to be kept.
+    let page = agent()
+        .get(format!("{base}/"))
+        .call()
+        .expect("harbour answers");
+    assert_eq!(page.headers()["Cache-Control"], "no-store");
+}

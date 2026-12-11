@@ -24,6 +24,7 @@ pub mod http;
 pub mod installations;
 pub mod login;
 pub mod office;
+pub mod pages;
 pub mod tickets;
 
 pub use http::{router, serve};
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Uri};
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
@@ -307,6 +308,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/crew/{name}", get(crew))
         .route("/api/operator", post(operator))
         .route("/stats", get(stats_page))
+        .merge(pages::routes())
 }
 
 /// The list of displays, with their titles.
@@ -315,26 +317,10 @@ async fn index(State(harbour): State<Arc<Harbour>>) -> Reply {
 }
 
 fn index_page(harbour: &Harbour) -> Reply {
-    let all = match displays::all(&harbour.db) {
-        Ok(all) => all,
-        Err(e) => return database_trouble(&e),
-    };
-    let links: String = all
-        .iter()
-        .map(|d| {
-            format!(
-                "<li><a href=\"/d/{0}\">{1}</a> ({0})</li>",
-                escape(&d.name),
-                escape(&d.title)
-            )
-        })
-        .collect();
-    Reply::html(format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>pixelgischt harbour</title></head><body><ul>{links}</ul>\
-         <p><a href=\"/stats\">Sailors</a></p></body></html>"
-    ))
+    match displays::all(&harbour.db) {
+        Ok(displays) => Reply::page(200, &pages::IndexPage { displays }),
+        Err(e) => database_trouble(&e),
+    }
 }
 
 /// The phones' page, at a display an admin entered.
@@ -554,6 +540,12 @@ impl Drop for Withdraw<'_> {
     }
 }
 
+/// The version of the displays' list the captain has, if any.
+#[derive(Deserialize)]
+struct Known {
+    displays: Option<String>,
+}
+
 /// The captain waits for the next offer. It gets 204 when none came in
 /// time, a newer request took over, or the displays changed: while it
 /// waited, or before, when `displays`, the version of the list it has, is
@@ -562,9 +554,8 @@ impl Drop for Withdraw<'_> {
 async fn dock(
     State(harbour): State<Arc<Harbour>>,
     Captain(installation): Captain,
-    uri: Uri,
+    Query(Known { displays: known }): Query<Known>,
 ) -> Reply {
-    let known = http::query_field(&uri, "displays");
     let deadline = Instant::now() + harbour.settings.timing.dock;
     // The revision first: a change after it ends the wait below.
     let revision = harbour.lock().revision;
@@ -773,126 +764,12 @@ async fn stats_page(State(harbour): State<Arc<Harbour>>) -> Reply {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    Reply::html(render_stats(latest(&harbour), now))
-}
-
-const STATS_STYLE: &str = "body{font-family:sans-serif;margin:1em;background:#111;color:#eee}\
-    table{border-collapse:collapse;margin-bottom:1.5em}\
-    th,td{padding:.2em .8em;text-align:right}th:first-child,td:first-child{text-align:left}\
-    th{border-bottom:1px solid #666}.stale{color:#f84}";
-
-/// The page for `latest`, at `now` in seconds since the Unix epoch.
-fn render_stats(latest: Option<(Arc<Stats>, u64)>, now: u64) -> String {
-    let mut page = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta http-equiv=\"refresh\" content=\"10\">\
-         <title>pixelgischt sailors</title><style>{STATS_STYLE}</style></head><body>\
-         <h1>Sailors</h1>"
-    );
-    let Some((stats, age)) = latest else {
-        page.push_str("<p>No news from the captain yet.</p></body></html>");
-        return page;
-    };
-    let game = stats.game.as_deref().unwrap_or("nothing");
-    page.push_str(&format!(
-        "<p>Display <b>{}</b>, playing <b>{}</b>.",
-        escape(&stats.display),
-        escape(game)
-    ));
-    if age >= STALE.as_secs() {
-        page.push_str(&format!(
-            " <span class=\"stale\">No news for {}.</span>",
-            span(age)
-        ));
-    }
-    page.push_str("</p><h2>Aboard</h2>");
-    if stats.sailors.is_empty() {
-        page.push_str("<p>No sailor is logged in.</p>");
-    } else {
-        page.push_str(
-            "<table><tr><th>Name</th><th>For</th><th>Pixels/s</th><th>Bytes/s</th>\
-             <th>Sprites</th></tr>",
-        );
-        for s in &stats.sailors {
-            page.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                escape(&s.name),
-                span(now.saturating_sub(s.since)),
-                count(s.pixels_per_second),
-                count(s.bytes_per_second),
-                s.sprites
-            ));
-        }
-        page.push_str("</table>");
-    }
-    page.push_str("<h2>All time</h2>");
-    if stats.totals.is_empty() {
-        page.push_str("<p>Nothing sent yet.</p>");
-    } else {
-        page.push_str(
-            "<table><tr><th>Name</th><th>Pixels</th><th>Bytes</th><th>First seen</th>\
-             <th>Last seen</th></tr>",
-        );
-        for t in &stats.totals {
-            page.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{} ago</td><td>{} ago</td></tr>",
-                escape(&t.name),
-                count(t.pixels),
-                count(t.bytes),
-                span(now.saturating_sub(t.first)),
-                span(now.saturating_sub(t.last))
-            ));
-        }
-        page.push_str("</table>");
-    }
-    page.push_str("<p>The numbers are what the sailors say.</p></body></html>");
-    page
-}
-
-/// `text` safe to put in HTML.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A count, short: 950, 12.3 k, 4.56 M, 7.89 G.
-fn count(n: u64) -> String {
-    let n = n as f64;
-    match n {
-        n if n < 1e3 => format!("{n}"),
-        n if n < 1e6 => format!("{:.1} k", n / 1e3),
-        n if n < 1e9 => format!("{:.2} M", n / 1e6),
-        n if n < 1e12 => format!("{:.2} G", n / 1e9),
-        n => format!("{:.2} T", n / 1e12),
-    }
-}
-
-/// A span of `seconds`, roughly: 42 s, 5 min, 3 h 20 min, 2 d 4 h.
-fn span(seconds: u64) -> String {
-    let (m, h, d) = (seconds / 60, seconds / 3600, seconds / 86400);
-    match seconds {
-        s if s < 60 => format!("{s} s"),
-        s if s < 3600 => format!("{m} min"),
-        s if s < 86400 => format!("{h} h {} min", m % 60),
-        _ => format!("{d} d {} h", h % 24),
-    }
+    Reply::page(200, &pages::stats_page(latest(&harbour), now))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::stats::{Sailor, Total};
 
     #[test]
     fn only_displays_entered_are_open_to_phones() {
@@ -927,59 +804,5 @@ mod tests {
         assert_eq!(state.offers.len(), MAX_ADDRESSES);
         state.count_offer("192.168.0.1".parse().unwrap(), 10, start + OFFER_WINDOW);
         assert_eq!(state.offers.len(), 1);
-    }
-
-    #[test]
-    fn the_stats_page_shows_what_came_and_escapes_it() {
-        let empty = render_stats(None, 0);
-        assert!(empty.contains("No news from the captain yet."));
-        let stats = Stats {
-            display: "hall".into(),
-            game: Some("<Pirates & co>".into()),
-            sailors: vec![Sailor {
-                name: "anna".into(),
-                since: 1000,
-                pixels_per_second: 12_345,
-                bytes_per_second: 250_000,
-                sprites: 3,
-            }],
-            totals: vec![Total {
-                name: "anna".into(),
-                pixels: 4_560_000,
-                bytes: 91_200_000,
-                first: 0,
-                last: 1000,
-            }],
-        };
-        let page = render_stats(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
-        assert!(page.contains("&lt;Pirates &amp; co&gt;"));
-        assert!(!page.contains("<Pirates"));
-        assert!(
-            page.contains(
-                "<td>anna</td><td>1 h 2 min</td><td>12.3 k</td><td>250.0 k</td><td>3</td>"
-            )
-        );
-        assert!(page.contains("<td>4.56 M</td><td>91.20 M</td>"));
-        assert!(!page.contains("No news for"));
-        let stale = render_stats(Some((Arc::new(stats), 90)), 0);
-        assert!(stale.contains("No news for 1 min."));
-        let idle = render_stats(Some((Arc::new(Stats::default()), 0)), 0);
-        assert!(idle.contains("playing <b>nothing</b>"));
-        assert!(idle.contains("No sailor is logged in."));
-        assert!(idle.contains("Nothing sent yet."));
-    }
-
-    #[test]
-    fn counts_and_spans_read_short() {
-        assert_eq!(count(950), "950");
-        assert_eq!(count(12_345), "12.3 k");
-        assert_eq!(count(4_560_000), "4.56 M");
-        assert_eq!(count(7_890_000_000), "7.89 G");
-        assert_eq!(count(2_000_000_000_000), "2.00 T");
-        assert_eq!(span(42), "42 s");
-        assert_eq!(span(300), "5 min");
-        assert_eq!(span(3600 * 3 + 1200), "3 h 20 min");
-        assert_eq!(span(86400 * 2 + 3600 * 4), "2 d 4 h");
-        assert_eq!(escape("a'b\"c"), "a&#39;b&quot;c");
     }
 }

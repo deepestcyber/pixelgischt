@@ -2,7 +2,6 @@
 //! for the captain's session and the client's address, the bodies, and the
 //! middleware every request passes.
 
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -140,6 +139,21 @@ impl Reply {
         }
     }
 
+    /// `page`, rendered, with `status`.
+    pub(crate) fn page(status: u16, page: &impl askama::Template) -> Reply {
+        match page.render() {
+            Ok(html) => {
+                let mut reply = Reply::html(html);
+                reply.status = status;
+                reply
+            }
+            Err(e) => {
+                eprintln!("harbour: rendering a page: {e}");
+                Reply::error(500, "page")
+            }
+        }
+    }
+
     pub(crate) fn html(body: String) -> Reply {
         Reply {
             status: 200,
@@ -246,63 +260,4 @@ async fn read_body(body: Body) -> Result<axum::body::Bytes, Reply> {
 pub(crate) async fn read_json<T: DeserializeOwned>(body: Body) -> Result<T, Reply> {
     let bytes = read_body(body).await?;
     serde_json::from_slice(&bytes).map_err(|e| Reply::error(400, &e.to_string()))
-}
-
-/// A form, `application/x-www-form-urlencoded`, of at most [`MAX_BODY`]
-/// bytes.
-pub(crate) async fn read_form(body: Body) -> Result<HashMap<String, String>, Reply> {
-    let bytes = read_body(body).await?;
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| Reply::error(400, "not UTF-8"))?;
-    parse_form(&text).ok_or_else(|| Reply::error(400, "not a form"))
-}
-
-/// The fields of an url-encoded form or query; none for a bad encoding.
-pub(crate) fn parse_form(text: &str) -> Option<HashMap<String, String>> {
-    let mut fields = HashMap::new();
-    for pair in text.split('&').filter(|p| !p.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        fields.insert(decode(name)?, decode(value)?);
-    }
-    Some(fields)
-}
-
-fn decode(text: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.bytes();
-    while let Some(b) = rest.next() {
-        match b {
-            b'+' => bytes.push(b' '),
-            b'%' => {
-                let high = (rest.next()? as char).to_digit(16)?;
-                let low = (rest.next()? as char).to_digit(16)?;
-                bytes.push((high * 16 + low) as u8);
-            }
-            b => bytes.push(b),
-        }
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// Field `name` of the query in `uri`, if any.
-pub(crate) fn query_field(uri: &axum::http::Uri, name: &str) -> Option<String> {
-    parse_form(uri.query().unwrap_or("")).and_then(|mut q| q.remove(name))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_url_encoded_forms() {
-        let form = parse_form("name=anna&password=a+b%20c%26d%3D&empty=&bare").unwrap();
-        assert_eq!(form["name"], "anna");
-        assert_eq!(form["password"], "a b c&d=");
-        assert_eq!(form["empty"], "");
-        assert_eq!(form["bare"], "");
-        assert_eq!(parse_form("").unwrap().len(), 0);
-        assert_eq!(parse_form("x=%C3%A4").unwrap()["x"], "ä");
-        assert!(parse_form("x=%zz").is_none());
-        assert!(parse_form("x=%4").is_none());
-        assert!(parse_form("x=%ff").is_none());
-    }
 }

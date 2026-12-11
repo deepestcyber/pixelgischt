@@ -1,0 +1,20 @@
+{% extends "office/base.html" %}
+{% block page %}
+<p>Logged in as <b>{{ admin }}</b>. <a href="/admin">Back</a></p>
+<form method="post" action="/admin/displays/change">
+<input type="hidden" name="old" value="{{ old }}">
+{% include "office/display_fields.html" %}
+{%- if confirm %}
+<label><input type="checkbox" name="confirm" value="yes" required> Rename; the old QR code stops working</label>
+{%- endif %}
+<button>Save</button>
+</form>
+<details>
+<summary>Remove</summary>
+<form method="post" action="/admin/displays/remove">
+<input type="hidden" name="name" value="{{ old }}">
+<label><input type="checkbox" required> Remove display {{ old }}; its QR code stops working</label>
+<button class="secondary">Remove</button>
+</form>
+</details>
+{% endblock %}

@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+{% block title %}harbour: {{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+{%- if !message.is_empty() %}
+<p class="message">{{ message }}</p>
+{%- endif %}
+{% block page %}{% endblock %}
+{% endblock %}

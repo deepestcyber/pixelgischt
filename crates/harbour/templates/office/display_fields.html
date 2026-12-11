@@ -1,0 +1,7 @@
+<label>Name <input name="name" value="{{ fields.name }}" placeholder="foyer" pattern="[a-z0-9\-]{1,32}" required>
+<small>lower-case letters, digits and -, as in its QR code</small></label>
+<label>Address <input name="address" value="{{ fields.address }}" placeholder="10.0.0.5:1337 or [fd00::5]:1337" required>
+<small>where it takes Pixelflut, in the captain's network</small></label>
+<label>Title <input name="title" value="{{ fields.title }}" placeholder="Foyer im 1. OG" maxlength="{{ crate::displays::MAX_TITLE }}" required></label>
+<label>Description <textarea name="description" rows="4" maxlength="{{ crate::displays::MAX_DESCRIPTION }}">{{ fields.description }}</textarea>
+<small>plain text, shown to the players</small></label>

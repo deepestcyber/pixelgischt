@@ -1,6 +1,7 @@
 //! The harbour office (ADR 28): the pages under `/admin` where admins log
 //! in and manage installations, their displays (ADR 32) and each other.
-//! Plain HTML forms, no script. The session token is a cookie, `HttpOnly`, `Secure` and
+//! Plain HTML forms, no script; the pages are askama templates in
+//! `templates/office/`. The session token is a cookie, `HttpOnly`, `Secure` and
 //! `SameSite=Strict`, so that no other site can post a form with it.
 
 use std::collections::{HashMap, VecDeque};
@@ -10,18 +11,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use axum::Router;
-use axum::body::Body;
-use axum::extract::{FromRequestParts, Path, State};
+use askama::Template;
+use axum::extract::{FromRequestParts, Query, State};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Uri};
 use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
 
 use crate::admins::{self, Admin, AdminError};
 use crate::displays::{self, DisplayError, Fields};
-use crate::http::{self, Client, Reply, blocking, read_form};
+use crate::http::{self, Client, Reply, blocking};
 use crate::installations::{self, InstallationError};
-use crate::{Harbour, MAX_ADDRESSES, escape};
+use crate::{Harbour, MAX_ADDRESSES};
 
 /// The session cookie's name.
 pub const COOKIE: &str = "harbour_session";
@@ -138,7 +140,14 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/me", get(me))
         .route("/admin/ticket", post(ticket))
         .route("/admin/logout", post(logout))
-        .route("/admin/{*what}", post(act))
+        .route("/admin/installations", post(make_installation))
+        .route("/admin/installations/key", post(register_key))
+        .route("/admin/displays", post(add_display))
+        .route("/admin/displays/change", post(change_display))
+        .route("/admin/displays/remove", post(remove_display))
+        .route("/admin/admins", post(add_admin))
+        .route("/admin/admins/remove", post(remove_admin))
+        .route("/admin/password", post(change_password))
 }
 
 /// The admin whose session cookie the request carries, if any, and the
@@ -163,6 +172,18 @@ impl FromRequestParts<Arc<Harbour>> for Session {
     }
 }
 
+/// Runs `f` for the admin of `session`, off the async threads; the login
+/// page without one.
+async fn as_admin<F>(harbour: &Arc<Harbour>, session: Session, f: F) -> Reply
+where
+    F: FnOnce(&Harbour, &Admin) -> Reply + Send + 'static,
+{
+    let Some(admin) = session.admin else {
+        return login_page(403, "Log in first.");
+    };
+    blocking(harbour, move |harbour| f(harbour, &admin)).await
+}
+
 /// The overview, or the login.
 async fn home(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
     match session.admin {
@@ -171,12 +192,22 @@ async fn home(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
     }
 }
 
+/// A form or query with one name.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Named {
+    name: String,
+}
+
 /// The page to change the display named in the query, `name=NAME`.
-async fn display(State(harbour): State<Arc<Harbour>>, session: Session, uri: Uri) -> Reply {
+async fn display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Query(Named { name }): Query<Named>,
+) -> Reply {
     let Some(admin) = session.admin else {
         return http::not_found().await;
     };
-    let name = http::query_field(&uri, "name").unwrap_or_default();
     blocking(&harbour, move |harbour| {
         match displays::get(&harbour.db, &name) {
             Ok(Some(d)) => {
@@ -186,7 +217,7 @@ async fn display(State(harbour): State<Arc<Harbour>>, session: Session, uri: Uri
                     title: d.title,
                     description: d.description,
                 };
-                display_page(&admin, 200, &d.name, &fields, "", false)
+                display_page(&admin, 200, &d.name, fields, "", false)
             }
             Ok(None) => Reply::error(404, "no such display"),
             Err(e) => trouble(e),
@@ -202,13 +233,22 @@ async fn me(session: Session) -> Reply {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ForDisplay {
+    display: String,
+}
+
 /// An operator ticket of the admin for the installation of the display
 /// named in the query, `display=NAME`.
-async fn ticket(State(harbour): State<Arc<Harbour>>, session: Session, uri: Uri) -> Reply {
+async fn ticket(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Query(ForDisplay { display }): Query<ForDisplay>,
+) -> Reply {
     let Some(admin) = session.admin else {
         return Reply::error(403, "not logged in");
     };
-    let display = http::query_field(&uri, "display").unwrap_or_default();
     let Some(installation) = harbour.home(&display) else {
         return Reply::error(404, "no installation has this display");
     };
@@ -232,114 +272,222 @@ async fn logout(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply 
     }
 }
 
-/// A form an admin sends, to `/admin/WHAT`.
-async fn act(
+async fn make_installation(
     State(harbour): State<Arc<Harbour>>,
     session: Session,
-    Path(what): Path<String>,
-    body: Body,
+    Form(Named { name }): Form<Named>,
 ) -> Reply {
-    let Some(admin) = session.admin else {
-        return login_page(403, "Log in first.");
-    };
-    let form = match read_form(body).await {
-        Ok(form) => form,
-        Err(reply) => return reply,
-    };
-    blocking(&harbour, move |harbour| {
-        let what: Vec<&str> = what.split('/').collect();
-        acted(harbour, &admin, &what, &form)
+    as_admin(
+        &harbour,
+        session,
+        move |harbour, admin| match installations::add(&harbour.db, &name) {
+            Ok(_) => Reply::see_other("/admin"),
+            Err(e) => overview_or(harbour, admin, installation_error(e)),
+        },
+    )
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeyForm {
+    name: String,
+    key: String,
+}
+
+async fn register_key(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<KeyForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let key = match pixelgischt::login::read_key(&form.key) {
+            Ok(key) => key,
+            Err(e) => return overview_or(harbour, admin, Ok(format!("The key: {e}."))),
+        };
+        match installations::register(&harbour.db, &form.name, &key) {
+            Ok(id) => {
+                // The old key's sessions end now, and the address its
+                // captain told with them.
+                let mut state = harbour.lock();
+                state.login.end(id);
+                state.crews.remove(&id);
+                Reply::see_other("/admin")
+            }
+            Err(e) => overview_or(harbour, admin, installation_error(e)),
+        }
     })
     .await
 }
 
-/// What an admin does with a form.
-fn acted(harbour: &Harbour, admin: &Admin, what: &[&str], form: &HashMap<String, String>) -> Reply {
-    let field = |name: &str| form.get(name).map_or("", String::as_str);
-    let db = &harbour.db;
-    match what {
-        ["installations"] => match installations::add(db, field("name")) {
-            Ok(_) => Reply::see_other("/admin"),
-            Err(e) => overview_or(harbour, admin, installation_error(e)),
-        },
-        ["installations", "key"] => {
-            let key = match pixelgischt::login::read_key(field("key")) {
-                Ok(key) => key,
-                Err(e) => return overview_or(harbour, admin, Ok(format!("The key: {e}."))),
-            };
-            match installations::register(db, field("name"), &key) {
-                Ok(id) => {
-                    // The old key's sessions end now, and the address its
-                    // captain told with them.
-                    let mut state = harbour.lock();
-                    state.login.end(id);
-                    state.crews.remove(&id);
-                    Reply::see_other("/admin")
-                }
-                Err(e) => overview_or(harbour, admin, installation_error(e)),
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DisplayForm {
+    installation: String,
+    #[serde(flatten)]
+    fields: FieldsForm,
+}
+
+/// A display's fields from a form.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FieldsForm {
+    name: String,
+    address: String,
+    title: String,
+    description: String,
+}
+
+impl From<FieldsForm> for Fields {
+    fn from(form: FieldsForm) -> Fields {
+        Fields {
+            name: form.name,
+            address: form.address,
+            title: form.title,
+            description: form.description,
+        }
+    }
+}
+
+async fn add_display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<DisplayForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let fields = Fields::from(form.fields);
+        match displays::add(&harbour.db, &form.installation, &fields) {
+            Ok(()) => displays_changed(harbour),
+            Err(e) => overview_or(harbour, admin, display_error(e)),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ChangeForm {
+    old: String,
+    confirm: String,
+    #[serde(flatten)]
+    fields: FieldsForm,
+}
+
+async fn change_display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<ChangeForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let (old, fields) = (form.old.as_str(), Fields::from(form.fields));
+        let renamed = fields.name.trim() != old;
+        if renamed && form.confirm != "yes" {
+            let warning = format!(
+                "Renaming breaks the display's QR code: /d/{old} stops working, and it needs a \
+                 new one for /d/{}. Tick the box to rename.",
+                fields.name.trim()
+            );
+            return display_page(admin, 400, old, fields, &warning, true);
+        }
+        match displays::change(&harbour.db, old, &fields) {
+            Ok(()) => displays_changed(harbour),
+            Err(DisplayError::Db(e)) => trouble(e),
+            Err(e) => {
+                let message = e.to_string();
+                display_page(admin, 400, old, fields, &message, renamed)
             }
         }
-        ["displays"] => {
-            let fields = display_fields(form);
-            match displays::add(db, field("installation"), &fields) {
-                Ok(()) => displays_changed(harbour),
-                Err(e) => overview_or(harbour, admin, display_error(e)),
-            }
-        }
-        ["displays", "change"] => {
-            let (old, fields) = (field("old"), display_fields(form));
-            let renamed = fields.name.trim() != old;
-            if renamed && field("confirm") != "yes" {
-                let warning = format!(
-                    "Renaming breaks the display's QR code: /d/{old} stops working, and it \
-                     needs a new one for /d/{}. Tick the box to rename.",
-                    fields.name.trim()
-                );
-                return display_page(admin, 400, old, &fields, &warning, true);
-            }
-            match displays::change(db, old, &fields) {
-                Ok(()) => displays_changed(harbour),
-                Err(DisplayError::Db(e)) => trouble(e),
-                Err(e) => display_page(admin, 400, old, &fields, &e.to_string(), renamed),
-            }
-        }
-        ["displays", "remove"] => match displays::remove(db, field("name")) {
+    })
+    .await
+}
+
+async fn remove_display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(Named { name }): Form<Named>,
+) -> Reply {
+    as_admin(
+        &harbour,
+        session,
+        move |harbour, admin| match displays::remove(&harbour.db, &name) {
             Ok(()) => displays_changed(harbour),
             Err(e) => overview_or(harbour, admin, display_error(e)),
         },
-        ["admins"] => match admins::add(db, field("name"), field("password")) {
+    )
+    .await
+}
+
+/// A name with a password: an admin made, or one logging in.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Credentials {
+    name: String,
+    password: String,
+}
+
+async fn add_admin(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<Credentials>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        match admins::add(&harbour.db, &form.name, &form.password) {
             Ok(_) => Reply::see_other("/admin"),
             Err(e) => overview_or(harbour, admin, admin_error(e)),
-        },
-        ["admins", "remove"] => match admins::remove(db, field("name")) {
+        }
+    })
+    .await
+}
+
+async fn remove_admin(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(Named { name }): Form<Named>,
+) -> Reply {
+    as_admin(
+        &harbour,
+        session,
+        move |harbour, admin| match admins::remove(&harbour.db, &name) {
             Ok(()) => Reply::see_other("/admin"),
             Err(e) => overview_or(harbour, admin, admin_error(e)),
         },
-        ["password"] => {
-            match admins::check(db, &admin.name, field("current")) {
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    return overview_or(
-                        harbour,
-                        admin,
-                        Ok("The current password is wrong.".into()),
-                    );
-                }
-                Err(e) => return trouble(e),
+    )
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PasswordForm {
+    current: String,
+    new: String,
+}
+
+async fn change_password(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<PasswordForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let db = &harbour.db;
+        match admins::check(db, &admin.name, &form.current) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return overview_or(harbour, admin, Ok("The current password is wrong.".into()));
             }
-            if let Err(e) = admins::set_password(db, &admin.name, field("new")) {
-                return overview_or(harbour, admin, admin_error(e));
-            }
-            // Every session ended, this one too: a new one.
-            match admins::login(db, admin.id) {
-                Ok(token) => {
-                    Reply::see_other("/admin").with_header("Set-Cookie", session_cookie(&token))
-                }
-                Err(e) => trouble(e),
-            }
+            Err(e) => return trouble(e),
         }
-        _ => Reply::error(404, "not found"),
-    }
+        if let Err(e) = admins::set_password(db, &admin.name, &form.new) {
+            return overview_or(harbour, admin, admin_error(e));
+        }
+        // Every session ended, this one too: a new one.
+        match admins::login(db, admin.id) {
+            Ok(token) => {
+                Reply::see_other("/admin").with_header("Set-Cookie", session_cookie(&token))
+            }
+            Err(e) => trouble(e),
+        }
+    })
+    .await
 }
 
 /// What went wrong with a form: a message for the admin, or trouble with
@@ -357,17 +505,6 @@ fn display_error(e: DisplayError) -> Failure {
     match e {
         DisplayError::Db(e) => Err(e.to_string()),
         e => Ok(e.to_string()),
-    }
-}
-
-/// A display's fields from a form.
-fn display_fields(form: &HashMap<String, String>) -> Fields {
-    let field = |name: &str| form.get(name).cloned().unwrap_or_default();
-    Fields {
-        name: field("name"),
-        address: field("address"),
-        title: field("title"),
-        description: field("description"),
     }
 }
 
@@ -399,30 +536,38 @@ fn overview_or(harbour: &Harbour, admin: &Admin, failure: Failure) -> Reply {
     }
 }
 
+#[derive(Template)]
+#[template(path = "office/trouble.html")]
+struct TroublePage {
+    title: &'static str,
+    message: &'static str,
+}
+
 fn trouble(e: impl std::fmt::Display) -> Reply {
     eprintln!("harbour: office: {e}");
-    page(
+    Reply::page(
         500,
-        "Trouble",
-        "<p>harbour has trouble with its database.</p>",
+        &TroublePage {
+            title: "Trouble",
+            message: "",
+        },
     )
 }
 
 /// An admin logs in with name and password: a session cookie.
-async fn login(State(harbour): State<Arc<Harbour>>, Client(from): Client, body: Body) -> Reply {
+async fn login(
+    State(harbour): State<Arc<Harbour>>,
+    Client(from): Client,
+    Form(form): Form<Credentials>,
+) -> Reply {
     let Some(from) = from else {
         return Reply::error(400, "no client address");
-    };
-    let form = match read_form(body).await {
-        Ok(form) => form,
-        Err(reply) => return reply,
     };
     blocking(&harbour, move |harbour| check_login(harbour, from, &form)).await
 }
 
-fn check_login(harbour: &Harbour, from: IpAddr, form: &HashMap<String, String>) -> Reply {
-    let name = form.get("name").map_or("", String::as_str);
-    let password = form.get("password").map_or("", String::as_str);
+fn check_login(harbour: &Harbour, from: IpAddr, form: &Credentials) -> Reply {
+    let (name, password) = (form.name.as_str(), form.password.as_str());
     if harbour.lock().failures.blocked(name, from, Instant::now()) {
         return login_page(429, "Too many failed logins. Try again later.");
     }
@@ -464,192 +609,112 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-const STYLE: &str = "body{font-family:sans-serif;margin:1em;background:#111;color:#eee;\
-    max-width:50em}table{border-collapse:collapse;margin-bottom:1em}\
-    th,td{padding:.2em .8em;text-align:left}th{border-bottom:1px solid #666}\
-    form{display:inline}fieldset{border:1px solid #444;margin:1em 0}\
-    input,button,select,textarea{font-size:1em;margin:.2em}code{font-size:1.2em;word-break:break-all;\
-    background:#222;padding:.3em}.message{color:#f84}";
-
-fn page(status: u16, title: &str, body: &str) -> Reply {
-    let mut reply = Reply::html(format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>harbour: {title}</title><style>{STYLE}</style></head><body>\
-         <h1>{title}</h1>{body}</body></html>"
-    ));
-    reply.status = status;
-    reply
+#[derive(Template)]
+#[template(path = "office/login.html")]
+struct LoginPage<'a> {
+    title: &'a str,
+    message: &'a str,
 }
 
-fn message(text: &str) -> String {
-    if text.is_empty() {
-        String::new()
-    } else {
-        format!("<p class=\"message\">{}</p>", escape(text))
-    }
-}
-
-fn login_page(status: u16, text: &str) -> Reply {
-    page(
+fn login_page(status: u16, message: &str) -> Reply {
+    Reply::page(
         status,
-        "Log in",
-        &format!(
-            "{}<form method=\"post\" action=\"/admin/login\">\
-             <p><label>Name <input name=\"name\" autocomplete=\"username\" required></label></p>\
-             <p><label>Password <input name=\"password\" type=\"password\" \
-             autocomplete=\"current-password\" required></label></p>\
-             <p><button>Log in</button></p></form>",
-            message(text)
-        ),
+        &LoginPage {
+            title: "Log in",
+            message,
+        },
     )
 }
 
-fn overview(harbour: &Harbour, admin: &Admin, text: &str) -> Reply {
-    let all = match installations::list(&harbour.db) {
-        Ok(all) => all,
-        Err(e) => return trouble(e),
+/// An installation as the overview lists it.
+struct InstallationRow {
+    name: String,
+    displays: Vec<String>,
+    key: Option<String>,
+}
+
+/// A display as the overview lists it.
+struct DisplayRow {
+    name: String,
+    title: String,
+    address: String,
+    installation: String,
+}
+
+#[derive(Template)]
+#[template(path = "office/overview.html")]
+struct OverviewPage<'a> {
+    title: &'a str,
+    message: &'a str,
+    admin: &'a str,
+    installations: Vec<InstallationRow>,
+    displays: Vec<DisplayRow>,
+    admins: Vec<String>,
+    /// The fields of a new display: empty.
+    fields: Fields,
+}
+
+fn overview(harbour: &Harbour, admin: &Admin, message: &str) -> Reply {
+    let db = &harbour.db;
+    let (all, names, keys, shown) = match (
+        installations::list(db),
+        admins::list(db),
+        installations::keys(db),
+        displays::all(db),
+    ) {
+        (Ok(all), Ok(names), Ok(keys), Ok(shown)) => (all, names, keys, shown),
+        (Err(e), ..) | (_, _, Err(e), _) => return trouble(e),
+        (_, Err(e), ..) => return trouble(e),
+        (.., Err(e)) => return trouble(e),
     };
-    let names = match admins::list(&harbour.db) {
-        Ok(names) => names,
-        Err(e) => return trouble(e),
-    };
-    let keys = match installations::keys(&harbour.db) {
-        Ok(keys) => keys,
-        Err(e) => return trouble(e),
-    };
-    let shown = match displays::all(&harbour.db) {
-        Ok(shown) => shown,
-        Err(e) => return trouble(e),
-    };
-    let mut body = format!(
-        "<p>Logged in as <b>{}</b>. <form method=\"post\" action=\"/admin/logout\">\
-         <button>Log out</button></form></p>{}<h2>Installations</h2>",
-        escape(&admin.name),
-        message(text)
-    );
-    if all.is_empty() {
-        body.push_str("<p>None yet.</p>");
-    } else {
-        body.push_str("<table><tr><th>Name</th><th>Displays</th><th>Captain's key</th></tr>");
-        for (id, name) in &all {
-            let links: Vec<String> = shown
+    let installations = all
+        .iter()
+        .map(|(id, name)| InstallationRow {
+            name: name.clone(),
+            displays: shown
                 .iter()
                 .filter(|d| d.installation == *id)
-                .map(|d| format!("<a href=\"/d/{0}\">{0}</a>", escape(&d.name)))
-                .collect();
-            let key = keys.get(id).map_or_else(
-                || "none yet".to_string(),
-                |k| format!("<code>{}</code>", pixelgischt::login::write_key(k)),
-            );
-            body.push_str(&format!(
-                "<tr><td>{0}</td><td>{1}</td><td>{2}<form method=\"post\" \
-                 action=\"/admin/installations/key\"><input type=\"hidden\" name=\"name\" \
-                 value=\"{0}\"><input name=\"key\" placeholder=\"ed25519:…, from captain key\" \
-                 size=\"40\" required><button>Register</button></form></td></tr>",
-                escape(name),
-                links.join(" "),
-                key
-            ));
-        }
-        body.push_str("</table>");
-    }
-    body.push_str(
-        "<fieldset><legend>New installation</legend><form method=\"post\" \
-         action=\"/admin/installations\"><input name=\"name\" placeholder=\"name\" required>\
-         <button>Make</button></form></fieldset><h2>Displays</h2>",
-    );
-    body.push_str(&displays_section(&all, &shown));
-    body.push_str("<h2>Admins</h2><table>");
-    for name in names.values() {
-        body.push_str(&format!(
-            "<tr><td>{0}</td><td><form method=\"post\" action=\"/admin/admins/remove\">\
-             <input type=\"hidden\" name=\"name\" value=\"{0}\"><button>Remove</button>\
-             </form></td></tr>",
-            escape(name)
-        ));
-    }
-    body.push_str(&format!(
-        "</table><fieldset><legend>New admin</legend><form method=\"post\" \
-         action=\"/admin/admins\"><input name=\"name\" placeholder=\"name\" required>\
-         <input name=\"password\" type=\"password\" placeholder=\"password\" \
-         autocomplete=\"new-password\" minlength=\"{min}\" required><button>Make</button>\
-         </form></fieldset><fieldset><legend>Your password</legend><form method=\"post\" \
-         action=\"/admin/password\"><input name=\"current\" type=\"password\" \
-         placeholder=\"current\" autocomplete=\"current-password\" required>\
-         <input name=\"new\" type=\"password\" placeholder=\"new\" autocomplete=\"new-password\" \
-         minlength=\"{min}\" required><button>Change</button></form></fieldset>",
-        min = admins::MIN_PASSWORD
-    ));
-    page(200, "harbour office", &body)
-}
-
-/// The displays, each with a link to change it, and the form for a new
-/// one, for an installation of `all`.
-fn displays_section(
-    all: &std::collections::BTreeMap<installations::Id, String>,
-    shown: &[displays::Display],
-) -> String {
-    let mut out = String::new();
-    if shown.is_empty() {
-        out.push_str("<p>None yet. The first of an installation is where its crew starts.</p>");
-    } else {
-        out.push_str(
-            "<table><tr><th>Name</th><th>Title</th><th>Address</th><th>Installation</th>\
-             <th></th></tr>",
-        );
-        for d in shown {
-            let installation = all.get(&d.installation).map_or("?", String::as_str);
-            out.push_str(&format!(
-                "<tr><td><a href=\"/d/{0}\">{0}</a></td><td>{1}</td><td><code>{2}</code></td>\
-                 <td>{3}</td><td><a href=\"/admin/display?name={0}\">Change</a></td></tr>",
-                escape(&d.name),
-                escape(&d.title),
-                escape(&d.address),
-                escape(installation)
-            ));
-        }
-        out.push_str(
-            "</table><p>The first display of each installation is where its crew \
-             starts.</p>",
-        );
-    }
-    if all.is_empty() {
-        return out;
-    }
-    let options: String = all
-        .values()
-        .map(|name| format!("<option>{}</option>", escape(name)))
+                .map(|d| d.name.clone())
+                .collect(),
+            key: keys.get(id).map(pixelgischt::login::write_key),
+        })
         .collect();
-    out.push_str(&format!(
-        "<fieldset><legend>New display</legend><form method=\"post\" \
-         action=\"/admin/displays\"><p><label>Installation <select name=\"installation\">\
-         {options}</select></label></p>{}<p><button>Add</button></p></form></fieldset>",
-        display_inputs(&Fields::default())
-    ));
-    out
+    let displays = shown
+        .into_iter()
+        .map(|d| DisplayRow {
+            installation: all
+                .get(&d.installation)
+                .cloned()
+                .unwrap_or_else(|| "?".into()),
+            name: d.name,
+            title: d.title,
+            address: d.address,
+        })
+        .collect();
+    Reply::page(
+        200,
+        &OverviewPage {
+            title: "harbour office",
+            message,
+            admin: &admin.name,
+            installations,
+            displays,
+            admins: names.into_values().collect(),
+            fields: Fields::default(),
+        },
+    )
 }
 
-/// The inputs for a display's fields, filled with `fields`.
-fn display_inputs(fields: &Fields) -> String {
-    format!(
-        "<p><label>Name <input name=\"name\" value=\"{}\" placeholder=\"foyer\" \
-         pattern=\"[a-z0-9\\-]{{1,32}}\" required></label> lower-case letters, digits and -, \
-         as in its QR code</p>\
-         <p><label>Address <input name=\"address\" value=\"{}\" \
-         placeholder=\"10.0.0.5:1337 or [fd00::5]:1337\" required></label> where it takes \
-         Pixelflut, in the captain's network</p>\
-         <p><label>Title <input name=\"title\" value=\"{}\" placeholder=\"Foyer im 1. OG\" \
-         maxlength=\"{}\" size=\"40\" required></label></p>\
-         <p><label>Description<br><textarea name=\"description\" rows=\"4\" cols=\"50\" \
-         maxlength=\"{}\">{}</textarea></label><br>plain text, shown to the players</p>",
-        escape(&fields.name),
-        escape(&fields.address),
-        escape(&fields.title),
-        displays::MAX_TITLE,
-        displays::MAX_DESCRIPTION,
-        escape(&fields.description),
-    )
+#[derive(Template)]
+#[template(path = "office/display.html")]
+struct DisplayPage<'a> {
+    title: String,
+    message: &'a str,
+    admin: &'a str,
+    old: &'a str,
+    fields: Fields,
+    /// Whether to tick a box before it is renamed.
+    confirm: bool,
 }
 
 /// The page to change display `old`, filled with `fields`; `confirm` asks
@@ -658,31 +723,21 @@ fn display_page(
     admin: &Admin,
     status: u16,
     old: &str,
-    fields: &Fields,
-    text: &str,
+    fields: Fields,
+    message: &str,
     confirm: bool,
 ) -> Reply {
-    let tick = if confirm {
-        "<p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> \
-         Rename; the old QR code stops working</label></p>"
-    } else {
-        ""
-    };
-    let body = format!(
-        "<p>Logged in as <b>{admin}</b>. <a href=\"/admin\">Back</a></p>{message}\
-         <form method=\"post\" action=\"/admin/displays/change\">\
-         <input type=\"hidden\" name=\"old\" value=\"{old}\">{inputs}{tick}\
-         <p><button>Save</button></p></form>\
-         <fieldset><legend>Remove</legend><form method=\"post\" \
-         action=\"/admin/displays/remove\"><input type=\"hidden\" name=\"name\" \
-         value=\"{old}\"><label><input type=\"checkbox\" required> Remove display {old}; \
-         its QR code stops working</label> <button>Remove</button></form></fieldset>",
-        admin = escape(&admin.name),
-        message = message(text),
-        old = escape(old),
-        inputs = display_inputs(fields),
-    );
-    page(status, &format!("Display {}", escape(old)), &body)
+    Reply::page(
+        status,
+        &DisplayPage {
+            title: format!("Display {old}"),
+            message,
+            admin: &admin.name,
+            old,
+            fields,
+            confirm,
+        },
+    )
 }
 
 #[cfg(test)]
