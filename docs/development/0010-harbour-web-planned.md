@@ -38,8 +38,8 @@ works, its tests pass as they are.
   limit of offers per address stays harbour's own.
 - `rusqlite` called off the async threads.
 - `tiny_http` leaves harbour (the sailor's tests use it still).
-- The VM test of the NixOS module run before and after, now that there
-  is KVM.
+- The VM test of the NixOS module passes after the move as before (it
+  passed on 2026-12-11).
 
 ## 2. Templates
 

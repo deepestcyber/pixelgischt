@@ -63,8 +63,8 @@ Built:
   harbour refused.
 - `database` in harbour's configuration, required. The NixOS module puts
   it in its state directory, `/var/lib/pixelgischt-harbour/harbour.sqlite`;
-  its VM test checks the file is there. The VM test needs KVM, which the
-  development machine lacks: it was not run for this plan yet.
+  its VM test checks the file is there. The VM test needs KVM; it first
+  ran on 2026-12-11, after part 9, and passed (see part 9).
 
 ## 2. Installations
 
@@ -141,7 +141,8 @@ Built:
   serves, so the commands run outside the service.
 - NixOS module: the command `pixelgischt-harbour`, run as root, runs
   harbour's commands through `systemd-run` as the service's dynamic user
-  on its state directory. Not yet tried in a VM (no KVM here).
+  on its state directory. The VM test uses it for installations, keys and
+  admins (passed on 2026-12-11).
 - `Secure` means a browser keeps the cookie only over HTTPS, or on
   localhost: the office is not usable over plain HTTP in the LAN.
 - In dev builds, `argon2` and `blake2` are optimised, else each hash takes
@@ -285,7 +286,7 @@ first. gangway's `Dock` takes a `Signer`, logs in when it first needs to
 and once more on a 403; its clones share the session. The captain logs in
 at start and says so, or prints its key when harbour does not know it.
 The NixOS module lost `tokenFile`; its VM test makes a key with openssl and
-logs in with it (the test was not run here: no KVM).
+logs in with it (passed on 2026-12-11, see part 9).
 
 ## 7. Displays in harbour
 
@@ -427,6 +428,13 @@ function, so it follows; an offer before there is one goes unanswered.
   TLS, and a phone in headless Chromium served at `[::1]`. The tests cover
   the route to `[::1]`; the links are tested over IPv4.
 - The office does not show the sailors' URL yet.
+- The VM test asks `/api/crew/hall` for the pin, tells an address as the
+  captain and finds it there. It first ran on 2026-12-11 and passed, with
+  the whole test: the Nix package of harbour lacked AWS-LC since part 6
+  (nixpkgs builds aws-lc-sys against the system's, `AWS_LC_SYS_USE_SYSTEM`),
+  now in its `buildInputs`.
+- The refusal of plain sailors with harbour is covered by unit tests only,
+  not tried by hand.
 
 ## 10. Games on offer
 

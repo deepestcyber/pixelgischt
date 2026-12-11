@@ -29,9 +29,13 @@
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
-          # nixpkgs links rusqlite against its own SQLite, not the bundled one.
+          # nixpkgs links rusqlite against its own SQLite, not the bundled one,
+          # and aws-lc-sys against its AWS-LC (it sets AWS_LC_SYS_USE_SYSTEM).
           nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [ pkgs.sqlite ];
+          buildInputs = [
+            pkgs.sqlite
+            pkgs.aws-lc
+          ];
           cargoBuildFlags = [
             "-p"
             "harbour"
