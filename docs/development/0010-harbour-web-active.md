@@ -1,6 +1,6 @@
 # harbour's web side
 
-Status: planned
+Status: active
 
 harbour moves to axum, askama and Pico and gets a new design, phone first,
 in a pixel style
@@ -17,7 +17,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | axum: harbour served by axum, behaviour unchanged | open |
+| 1 | axum: harbour served by axum, behaviour unchanged | done |
 | 2 | Templates: askama, Pico, one base for every page | open |
 | 3 | Design: pixel fonts, colours, elements; 40c3 | open |
 | 4 | The office, new, on the phone | open |
@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. axum
 
-Status: open
+Status: done
 
 Goal: harbour runs on axum and tokio; everything it does today still
 works, its tests pass as they are.
@@ -40,6 +40,37 @@ works, its tests pass as they are.
 - `tiny_http` leaves harbour (the sailor's tests use it still).
 - The VM test of the NixOS module passes after the move as before (it
   passed on 2026-12-11).
+
+Built: `harbour::http` holds the server: `serve` takes a bound
+`std::net::TcpListener` and runs tokio on threads of its own, so `main` and
+the tests stay synchronous; `router` gives the routes with their
+middleware. The routes are axum's, one per path; the office's under
+`/admin` with a catch-all for its forms. Extractors: `Captain` (the
+captain's session, 403 otherwise), `Client` (the address, or the last of
+`X-Forwarded-For` behind the proxy), the office's `Session` (the admin, if
+any, and the cookie). Bodies are read whatever their content type, as
+before, at most `MAX_BODY`; forms are still parsed by harbour's own
+`parse_form`, as typed forms come with the templates. Database calls and
+password hashing run in `spawn_blocking`. The long polls (offer, dock)
+wait on a `tokio::sync::Notify` in place of the condition variable; the
+state stays behind a `std::sync::Mutex`, never held across an await, and
+is called `Logbook` now, as `State` is axum's. Middleware: the limit of
+requests at once (`from_fn`, 503 as before), `Cache-Control: no-store` on
+every answer (tower-http), and a timeout. `axum-extra` was not needed.
+
+Beyond the plan:
+
+- A request may take `Timing::request` in all, by default 60 s, its body
+  and its wait included; past that it gets 408. Before, a slow client
+  held its thread as long as it liked.
+- A phone that goes while it waits takes its offer along: the captain no
+  longer gets offers whose phone is gone. Before, the offer stayed queued
+  until the phone's wait ran out.
+- A wrong method gets 404 as before; a few odd requests answer
+  differently (`POST /admin/display` 404 instead of the login page).
+- The VM test passed after the move. That run reported "failed to
+  initialize kvm: Permission denied" from QEMU and took a little longer:
+  the Nix build user may lack access to `/dev/kvm`.
 
 ## 2. Templates
 

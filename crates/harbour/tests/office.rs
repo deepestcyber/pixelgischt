@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -12,7 +13,6 @@ use common::Captain;
 use harbour::admins;
 use harbour::db::Database;
 use harbour::{Harbour, Limits, Settings, Timing};
-use tiny_http::Server;
 use ureq::Agent;
 
 const PASSWORD: &str = "correct horse battery";
@@ -25,8 +25,8 @@ fn start() -> String {
 /// The same, behind a proxy when `forwarded`: the client is then the last
 /// entry of `X-Forwarded-For`.
 fn start_with(forwarded: bool) -> String {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let addr = server.server_addr().to_ip().expect("an IP address");
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let addr = server.local_addr().expect("an address");
     let db = Database::in_memory().expect("SQLite in memory");
     admins::add(&db, "anna", PASSWORD).expect("a first admin");
     let harbour = Harbour::new(
@@ -35,6 +35,7 @@ fn start_with(forwarded: bool) -> String {
             timing: Timing {
                 answer: Duration::from_secs(5),
                 dock: Duration::from_millis(200),
+                ..Timing::default()
             },
             limits: Limits::default(),
         },

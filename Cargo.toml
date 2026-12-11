@@ -9,6 +9,9 @@ edition = "2024"
 [workspace.dependencies]
 pixelgischt = { path = "crates/pixelgischt" }
 anyhow = "1.0.105"
+# harbour's HTTP server (ADR 33); HTTPS is done by a reverse proxy in front.
+# HTTP/1.1 is what the proxy speaks to it.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 # The captain's key and its login to harbour (ADR 31): Ed25519, HMAC and
 # random numbers. Already in the build through str0m's DTLS.
 aws-lc-rs = "1.19.0"
@@ -46,8 +49,12 @@ sha2 = "0.11.3"
 # before 1.0. Its DTLS still pulls in aws-lc-rs (C) even with rust-crypto.
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 thiserror = "2.0.21"
-# harbour's HTTP server; HTTPS is done by a reverse proxy in front (ADR 18).
+# A plain HTTP server for tests: a harbour that answers as told.
 tiny_http = "0.12.0"
+# The runtime under axum in harbour (ADR 33); only harbour is async.
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "sync"] }
+# harbour's middleware (ADR 33): timeouts and headers on every answer.
+tower-http = { version = "0.7.1", features = ["timeout", "set-header"] }
 # Game manifests (ADR 14).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 # HTTP client: gangway to harbour. TLS is chosen where needed, so harbour's

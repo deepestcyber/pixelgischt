@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -16,13 +17,12 @@ use gangway::dock::{self, Dock, Signer};
 use harbour::displays::Fields;
 use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::display::Listing;
-use tiny_http::Server;
 
 #[test]
 fn the_captain_gets_the_list_and_each_change_of_it() {
     let key = TestKey::new();
-    let server = Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     // A long wait for offers: the change must end it.
     let harbour = Harbour::single(
         Settings {
@@ -30,6 +30,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
             timing: Timing {
                 answer: Duration::from_secs(10),
                 dock: Duration::from_secs(20),
+                ..Timing::default()
             },
             limits: Limits::default(),
         },

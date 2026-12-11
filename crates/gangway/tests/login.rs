@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -13,21 +14,18 @@ use gangway::dock::{Dock, DockError, Signer};
 use harbour::db::Database;
 use harbour::installations;
 use harbour::{Harbour, Limits, Settings, Timing};
-use tiny_http::Server;
 
 /// harbour on the database at `path`; its URL.
 fn serve(path: &Path) -> String {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let base = format!(
-        "http://{}",
-        server.server_addr().to_ip().expect("an IP address")
-    );
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.local_addr().expect("an address"));
     let harbour = Harbour::new(
         Settings {
             forwarded: false,
             timing: Timing {
                 answer: Duration::from_secs(5),
                 dock: Duration::from_millis(200),
+                ..Timing::default()
             },
             limits: Limits::default(),
         },

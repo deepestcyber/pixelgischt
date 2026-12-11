@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
 
@@ -13,13 +14,12 @@ use harbour::db::Database;
 use harbour::displays::{self, Fields};
 use harbour::installations;
 use harbour::{Harbour, Limits, Settings, Timing};
-use tiny_http::Server;
 use ureq::Agent;
 
 #[test]
 fn gangway_redeems_an_admins_ticket_once() {
-    let server = Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     let db = Database::in_memory().unwrap();
     admins::add(&db, "anna", "correct horse battery").unwrap();
     let key = TestKey::new();

@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -14,7 +15,6 @@ use harbour::installations;
 use harbour::{Harbour, Limits, MAX_BODY, Settings, Timing};
 use pixelgischt::login::{pin, write_pin};
 use serde_json::{Value, json};
-use tiny_http::Server;
 use ureq::Agent;
 
 /// Gangway's request for offers.
@@ -27,8 +27,8 @@ fn start(timing: Timing) -> (String, String) {
 /// harbour with one installation and its displays hall and foyer, and its
 /// captain's session.
 fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, String) {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let addr = server.server_addr().to_ip().expect("an IP address");
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let addr = server.local_addr().expect("an address");
     let captain = Captain::new();
     let harbour = Harbour::single(
         Settings {
@@ -87,6 +87,7 @@ fn quick() -> Timing {
     Timing {
         answer: Duration::from_secs(5),
         dock: Duration::from_millis(300),
+        ..Timing::default()
     }
 }
 
@@ -175,8 +176,8 @@ fn gangway_needs_its_captains_session() {
 
 #[test]
 fn a_captain_logs_in_only_with_its_key_signing_a_fresh_challenge_for_this_harbour() {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.local_addr().unwrap());
     let db = Database::in_memory().unwrap();
     installations::add(&db, "hall").unwrap();
     let captain = Captain::new();
@@ -227,8 +228,8 @@ fn a_new_key_ends_the_old_ones_sessions() {
     installations::add(&db, "hall").unwrap();
     let old = Captain::new();
     installations::register(&db, "hall", &old.public()).unwrap();
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.local_addr().unwrap());
     let harbour = Harbour::new(
         Settings {
             forwarded: false,
@@ -269,8 +270,8 @@ fn dock_version(base: &str, session: &str) -> (u16, String) {
 
 #[test]
 fn the_captain_fetches_its_displays_when_their_version_changes() {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.local_addr().unwrap());
     let captain = Captain::new();
     let harbour = Harbour::single(
         Settings {
@@ -278,6 +279,7 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
             timing: Timing {
                 answer: Duration::from_secs(5),
                 dock: Duration::from_secs(5),
+                ..Timing::default()
             },
             limits: Limits::default(),
         },
@@ -355,6 +357,7 @@ fn a_phone_gives_up_and_a_late_answer_is_refused() {
     let (base, session) = start(Timing {
         answer: Duration::from_millis(300),
         dock: Duration::from_millis(300),
+        ..Timing::default()
     });
     let (status, _) = post(
         &format!("{base}/api/offer/hall"),
@@ -403,6 +406,7 @@ fn too_many_waiting_phones_are_turned_away() {
         Timing {
             answer: Duration::from_secs(20),
             dock: Duration::from_millis(300),
+            ..Timing::default()
         },
         limits,
         false,
@@ -442,6 +446,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
     let (base, session) = start(Timing {
         answer: Duration::from_secs(10),
         dock: Duration::from_secs(5),
+        ..Timing::default()
     });
     // A gangway that went away left its request waiting.
     let started = std::time::Instant::now();
@@ -506,6 +511,7 @@ fn too_many_offers_from_one_address_are_turned_away() {
     let timing = Timing {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
+        ..Timing::default()
     };
     let (base, _) = start_with(timing, limits, false);
     let url = format!("{base}/api/offer/hall");
@@ -523,6 +529,7 @@ fn behind_a_proxy_the_forwarded_address_counts() {
     let timing = Timing {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
+        ..Timing::default()
     };
     let (base, _) = start_with(timing, limits, true);
     assert_eq!(offer_from(&base, "198.51.100.1"), 504);
@@ -545,6 +552,7 @@ fn without_a_proxy_the_forwarded_address_is_ignored() {
     let timing = Timing {
         answer: Duration::from_millis(100),
         dock: Duration::from_millis(100),
+        ..Timing::default()
     };
     let (base, _) = start_with(timing, limits, false);
     assert_eq!(offer_from(&base, "198.51.100.1"), 504);
@@ -561,6 +569,7 @@ fn too_many_requests_at_once_are_turned_away() {
     let timing = Timing {
         answer: Duration::from_secs(2),
         dock: Duration::from_secs(2),
+        ..Timing::default()
     };
     let (base, session) = start_with(timing, limits, false);
     // Two phones wait for their answers.
@@ -633,8 +642,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
 /// harbour with two installations, hall and foyer; their captains'
 /// sessions.
 fn start_two() -> (String, String, String) {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let addr = server.server_addr().to_ip().expect("an IP address");
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let addr = server.local_addr().expect("an address");
     let db = Database::in_memory().expect("SQLite in memory");
     let (hall, foyer) = (Captain::new(), Captain::new());
     for (name, captain, display) in [("hall", &hall, "a"), ("foyer", &foyer, "b")] {
@@ -730,8 +739,8 @@ fn the_displays_last_after_a_restart() {
         };
         displays::add(&db, "hall", &fields).unwrap();
     }
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let addr = server.server_addr().to_ip().expect("an IP address");
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let addr = server.local_addr().expect("an address");
     let harbour = Harbour::new(
         Settings {
             forwarded: false,
@@ -753,8 +762,8 @@ fn the_displays_last_after_a_restart() {
 
 #[test]
 fn sailors_ask_where_their_captain_is() {
-    let server = Server::http("127.0.0.1:0").expect("a free port");
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let base = format!("http://{}", server.local_addr().unwrap());
     let db = Database::in_memory().unwrap();
     let captain = Captain::new();
     installations::add(&db, "hall").unwrap();
@@ -800,4 +809,60 @@ fn sailors_ask_where_their_captain_is() {
     // An installation without a key has no captain; none is no installation.
     assert_eq!(get(&format!("{base}/api/crew/cellar"), None).0, 404);
     assert_eq!(get(&format!("{base}/api/crew/attic"), None).0, 404);
+}
+
+/// Sends `head` on a new connection to the harbour at `base`, and no more:
+/// the connection.
+fn raw(base: &str, head: &str) -> std::net::TcpStream {
+    use std::io::Write;
+    let mut stream =
+        std::net::TcpStream::connect(base.trim_start_matches("http://")).expect("harbour is there");
+    stream.write_all(head.as_bytes()).expect("harbour reads");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("a timeout for reading");
+    stream
+}
+
+#[test]
+fn a_request_may_take_so_long_in_all() {
+    let timing = Timing {
+        answer: Duration::from_secs(5),
+        dock: Duration::from_secs(5),
+        request: Duration::from_millis(500),
+    };
+    let (base, session) = start_with(timing, Limits::default(), false);
+    // A client that sends its body slowly, or not at all.
+    let mut slow = raw(
+        &base,
+        "POST /api/offer/hall HTTP/1.1\r\nHost: harbour\r\nContent-Length: 20\r\n\r\n{\"sdp\":",
+    );
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut slow, &mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    // A phone whose captain does not answer, and the captain's wait.
+    assert_eq!(
+        post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#).0,
+        408
+    );
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 408);
+}
+
+#[test]
+fn a_phone_that_goes_takes_its_offer_along() {
+    let (base, session) = start(quick());
+    let body = r#"{"sdp":"gone"}"#;
+    let phone = raw(
+        &base,
+        &format!(
+            "POST /api/offer/hall HTTP/1.1\r\nHost: harbour\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    // The offer is queued; then the phone goes.
+    thread::sleep(Duration::from_millis(300));
+    drop(phone);
+    thread::sleep(Duration::from_millis(300));
+    // The captain gets no offer.
+    assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
 }

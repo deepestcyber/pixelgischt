@@ -5,17 +5,23 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::io::Read;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use tiny_http::{Method, Request};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, Uri};
+use axum::routing::{get, post};
 
 use crate::admins::{self, Admin, AdminError};
 use crate::displays::{self, DisplayError, Fields};
+use crate::http::{self, Client, Reply, blocking, read_form};
 use crate::installations::{self, InstallationError};
-use crate::{Harbour, MAX_ADDRESSES, MAX_BODY, Reply, client, escape, header_value};
+use crate::{Harbour, MAX_ADDRESSES, escape};
 
 /// The session cookie's name.
 pub const COOKIE: &str = "harbour_session";
@@ -120,70 +126,89 @@ impl Drop for Checking<'_> {
     }
 }
 
-/// Answers a request under `/admin`; `rest` is the path after it.
-pub(crate) fn route(harbour: &Harbour, request: &mut Request, rest: &[&str], query: &str) -> Reply {
-    let token = cookie(request);
-    let admin = match token.as_deref().map(|t| admins::session(&harbour.db, t)) {
-        Some(Ok(admin)) => admin,
-        Some(Err(e)) => return trouble(e),
-        None => None,
-    };
-    match (request.method(), rest, admin) {
-        (Method::Get, [] | [""], None) => login_page(200, ""),
-        (Method::Get, [] | [""], Some(admin)) => overview(harbour, &admin, ""),
-        (Method::Get, ["display"], Some(admin)) => {
-            let name = parse_form(query)
-                .and_then(|mut q| q.remove("name"))
-                .unwrap_or_default();
-            match displays::get(&harbour.db, &name) {
-                Ok(Some(d)) => {
-                    let fields = Fields {
-                        name: d.name.clone(),
-                        address: d.address,
-                        title: d.title,
-                        description: d.description,
-                    };
-                    display_page(&admin, 200, &d.name, &fields, "", false)
-                }
-                Ok(None) => Reply::error(404, "no such display"),
-                Err(e) => trouble(e),
-            }
-        }
-        (Method::Post, ["login"], _) => login(harbour, request),
+/// The routes under `/admin`.
+pub(crate) fn routes() -> Router<Arc<Harbour>> {
+    Router::new()
+        .route("/admin", get(home))
+        .route("/admin/", get(home))
+        .route("/admin/display", get(display))
+        .route("/admin/login", post(login))
         // For the phones' page: whether an admin is logged in, and an
         // operator ticket for the installation of a display.
-        (Method::Get, ["me"], Some(admin)) => {
-            Reply::json(200, &serde_json::json!({ "admin": admin.name }))
-        }
-        (Method::Get, ["me"], None) => Reply::error(403, "not logged in"),
-        (Method::Post, ["ticket"], None) => Reply::error(403, "not logged in"),
-        (Method::Post, ["ticket"], Some(admin)) => ticket(harbour, &admin, query),
-        (Method::Post, _, None) => login_page(403, "Log in first."),
-        (Method::Post, ["logout"], Some(_)) => {
-            if let Some(token) = token
-                && let Err(e) = admins::logout(&harbour.db, &token)
-            {
-                return trouble(e);
-            }
-            Reply::see_other("/admin").with_header("Set-Cookie", end_cookie())
-        }
-        (Method::Post, what, Some(admin)) => {
-            let form = match form(request) {
-                Ok(form) => form,
-                Err(reply) => return reply,
-            };
-            act(harbour, &admin, what, &form)
-        }
-        _ => Reply::error(404, "not found"),
+        .route("/admin/me", get(me))
+        .route("/admin/ticket", post(ticket))
+        .route("/admin/logout", post(logout))
+        .route("/admin/{*what}", post(act))
+}
+
+/// The admin whose session cookie the request carries, if any, and the
+/// cookie's token.
+pub(crate) struct Session {
+    admin: Option<Admin>,
+    token: Option<String>,
+}
+
+impl FromRequestParts<Arc<Harbour>> for Session {
+    type Rejection = Reply;
+
+    async fn from_request_parts(parts: &mut Parts, harbour: &Arc<Harbour>) -> Result<Self, Reply> {
+        let token = cookie(&parts.headers);
+        let admin = match token.clone() {
+            Some(token) => blocking(harbour, move |h| admins::session(&h.db, &token))
+                .await
+                .map_err(trouble)?,
+            None => None,
+        };
+        Ok(Session { admin, token })
     }
 }
 
-/// An operator ticket of `admin` for the installation of the display named
-/// in `query`, `display=NAME`.
-fn ticket(harbour: &Harbour, admin: &Admin, query: &str) -> Reply {
-    let display = parse_form(query)
-        .and_then(|mut q| q.remove("display"))
-        .unwrap_or_default();
+/// The overview, or the login.
+async fn home(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
+    match session.admin {
+        Some(admin) => blocking(&harbour, move |h| overview(h, &admin, "")).await,
+        None => login_page(200, ""),
+    }
+}
+
+/// The page to change the display named in the query, `name=NAME`.
+async fn display(State(harbour): State<Arc<Harbour>>, session: Session, uri: Uri) -> Reply {
+    let Some(admin) = session.admin else {
+        return http::not_found().await;
+    };
+    let name = http::query_field(&uri, "name").unwrap_or_default();
+    blocking(&harbour, move |harbour| {
+        match displays::get(&harbour.db, &name) {
+            Ok(Some(d)) => {
+                let fields = Fields {
+                    name: d.name.clone(),
+                    address: d.address,
+                    title: d.title,
+                    description: d.description,
+                };
+                display_page(&admin, 200, &d.name, &fields, "", false)
+            }
+            Ok(None) => Reply::error(404, "no such display"),
+            Err(e) => trouble(e),
+        }
+    })
+    .await
+}
+
+async fn me(session: Session) -> Reply {
+    match session.admin {
+        Some(admin) => Reply::json(200, &serde_json::json!({ "admin": admin.name })),
+        None => Reply::error(403, "not logged in"),
+    }
+}
+
+/// An operator ticket of the admin for the installation of the display
+/// named in the query, `display=NAME`.
+async fn ticket(State(harbour): State<Arc<Harbour>>, session: Session, uri: Uri) -> Reply {
+    let Some(admin) = session.admin else {
+        return Reply::error(403, "not logged in");
+    };
+    let display = http::query_field(&uri, "display").unwrap_or_default();
     let Some(installation) = harbour.home(&display) else {
         return Reply::error(404, "no installation has this display");
     };
@@ -197,8 +222,39 @@ fn ticket(harbour: &Harbour, admin: &Admin, query: &str) -> Reply {
     }
 }
 
+async fn logout(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
+    let (Some(_), Some(token)) = (session.admin, session.token) else {
+        return login_page(403, "Log in first.");
+    };
+    match blocking(&harbour, move |h| admins::logout(&h.db, &token)).await {
+        Ok(()) => Reply::see_other("/admin").with_header("Set-Cookie", end_cookie()),
+        Err(e) => trouble(e),
+    }
+}
+
+/// A form an admin sends, to `/admin/WHAT`.
+async fn act(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(what): Path<String>,
+    body: Body,
+) -> Reply {
+    let Some(admin) = session.admin else {
+        return login_page(403, "Log in first.");
+    };
+    let form = match read_form(body).await {
+        Ok(form) => form,
+        Err(reply) => return reply,
+    };
+    blocking(&harbour, move |harbour| {
+        let what: Vec<&str> = what.split('/').collect();
+        acted(harbour, &admin, &what, &form)
+    })
+    .await
+}
+
 /// What an admin does with a form.
-fn act(harbour: &Harbour, admin: &Admin, what: &[&str], form: &HashMap<String, String>) -> Reply {
+fn acted(harbour: &Harbour, admin: &Admin, what: &[&str], form: &HashMap<String, String>) -> Reply {
     let field = |name: &str| form.get(name).map_or("", String::as_str);
     let db = &harbour.db;
     match what {
@@ -352,14 +408,19 @@ fn trouble(e: impl std::fmt::Display) -> Reply {
     )
 }
 
-fn login(harbour: &Harbour, request: &mut Request) -> Reply {
-    let Some(from) = client(harbour, request) else {
+/// An admin logs in with name and password: a session cookie.
+async fn login(State(harbour): State<Arc<Harbour>>, Client(from): Client, body: Body) -> Reply {
+    let Some(from) = from else {
         return Reply::error(400, "no client address");
     };
-    let form = match form(request) {
+    let form = match read_form(body).await {
         Ok(form) => form,
         Err(reply) => return reply,
     };
+    blocking(&harbour, move |harbour| check_login(harbour, from, &form)).await
+}
+
+fn check_login(harbour: &Harbour, from: IpAddr, form: &HashMap<String, String>) -> Reply {
     let name = form.get("name").map_or("", String::as_str);
     let password = form.get("password").map_or("", String::as_str);
     if harbour.lock().failures.blocked(name, from, Instant::now()) {
@@ -395,55 +456,12 @@ fn end_cookie() -> String {
 }
 
 /// The session token from the request's cookies.
-fn cookie(request: &Request) -> Option<String> {
-    let cookies = header_value(request, "Cookie")?;
+fn cookie(headers: &HeaderMap) -> Option<String> {
+    let cookies = http::header(headers, "Cookie")?;
     cookies.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
         (name == COOKIE && !value.is_empty()).then(|| value.to_string())
     })
-}
-
-/// Reads a form, `application/x-www-form-urlencoded`, of at most
-/// [`MAX_BODY`] bytes.
-fn form(request: &mut Request) -> Result<HashMap<String, String>, Reply> {
-    let mut bytes = Vec::new();
-    request
-        .as_reader()
-        .take(MAX_BODY as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Reply::error(400, "body"))?;
-    if bytes.len() > MAX_BODY {
-        return Err(Reply::error(413, "too large"));
-    }
-    let text = String::from_utf8(bytes).map_err(|_| Reply::error(400, "not UTF-8"))?;
-    parse_form(&text).ok_or_else(|| Reply::error(400, "not a form"))
-}
-
-/// The fields of an url-encoded form; none for a bad encoding.
-pub(crate) fn parse_form(text: &str) -> Option<HashMap<String, String>> {
-    let mut fields = HashMap::new();
-    for pair in text.split('&').filter(|p| !p.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        fields.insert(decode(name)?, decode(value)?);
-    }
-    Some(fields)
-}
-
-fn decode(text: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.bytes();
-    while let Some(b) = rest.next() {
-        match b {
-            b'+' => bytes.push(b' '),
-            b'%' => {
-                let high = (rest.next()? as char).to_digit(16)?;
-                let low = (rest.next()? as char).to_digit(16)?;
-                bytes.push((high * 16 + low) as u8);
-            }
-            b => bytes.push(b),
-        }
-    }
-    String::from_utf8(bytes).ok()
 }
 
 const STYLE: &str = "body{font-family:sans-serif;margin:1em;background:#111;color:#eee;\
@@ -670,20 +688,6 @@ fn display_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_url_encoded_forms() {
-        let form = parse_form("name=anna&password=a+b%20c%26d%3D&empty=&bare").unwrap();
-        assert_eq!(form["name"], "anna");
-        assert_eq!(form["password"], "a b c&d=");
-        assert_eq!(form["empty"], "");
-        assert_eq!(form["bare"], "");
-        assert_eq!(parse_form("").unwrap().len(), 0);
-        assert_eq!(parse_form("x=%C3%A4").unwrap()["x"], "ä");
-        assert!(parse_form("x=%zz").is_none());
-        assert!(parse_form("x=%4").is_none());
-        assert!(parse_form("x=%ff").is_none());
-    }
 
     #[test]
     fn counts_failed_logins_per_name_and_address() {

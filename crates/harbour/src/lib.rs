@@ -20,24 +20,31 @@ pub mod admins;
 pub mod config;
 pub mod db;
 pub mod displays;
+pub mod http;
 pub mod installations;
 pub mod login;
 pub mod office;
 pub mod tickets;
 
+pub use http::{router, serve};
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::Read;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Uri};
+use axum::routing::{get, post};
 use pixelgischt::stats::Stats;
 use serde::{Deserialize, Serialize};
-use tiny_http::{Header, Method, Request, Response, Server};
+use tokio::sync::Notify;
 
 use crate::db::Database;
+use crate::http::{Captain, Client, Reply, blocking, read_json};
 use crate::installations::{Id, Key};
 
 /// The page for phones.
@@ -66,8 +73,11 @@ pub const STALE: Duration = Duration::from_secs(60);
 pub struct Timing {
     /// A phone for the answer to its offer.
     pub answer: Duration,
-    /// The gangway for an offer, in one request.
+    /// The captain for an offer, in one request.
     pub dock: Duration,
+    /// A request in all, its body and its wait included; past that it
+    /// gets 408. Longer than the other two.
+    pub request: Duration,
 }
 
 impl Default for Timing {
@@ -75,6 +85,7 @@ impl Default for Timing {
         Timing {
             answer: Duration::from_secs(15),
             dock: Duration::from_secs(25),
+            request: Duration::from_secs(60),
         }
     }
 }
@@ -137,8 +148,9 @@ struct Dock {
     stats: Option<(Arc<Stats>, Instant)>,
 }
 
+/// What goes on: offers, answers, sessions, tickets, failed logins.
 #[derive(Default)]
-struct State {
+struct Logbook {
     /// Each display's installation, as the database has them.
     displays: BTreeMap<String, Id>,
     /// Counts the changes to the displays, so that gangways waiting for
@@ -163,7 +175,7 @@ struct State {
     crews: HashMap<Id, String>,
 }
 
-impl State {
+impl Logbook {
     /// Whether phones may come for display `name`: one an admin entered.
     fn open(&self, name: &str) -> bool {
         self.displays.contains_key(name)
@@ -188,12 +200,15 @@ impl State {
     }
 }
 
-/// The state shared by all requests.
+/// The state shared by all requests: the database and the logbook of what
+/// goes on.
 pub struct Harbour {
     settings: Settings,
     db: Database,
-    state: Mutex<State>,
-    changed: Condvar,
+    state: Mutex<Logbook>,
+    /// Wakes the requests waiting for a change: an offer, an answer, a
+    /// newer request of the captain, the displays.
+    changed: Notify,
     /// Requests being served.
     active: AtomicUsize,
     /// Logins being checked.
@@ -203,15 +218,15 @@ pub struct Harbour {
 impl Harbour {
     /// harbour with its database and the displays in it.
     pub fn new(settings: Settings, db: Database) -> Result<Arc<Harbour>, displays::DisplayError> {
-        let state = State {
+        let state = Logbook {
             displays: displays::homes(&db)?,
-            ..State::default()
+            ..Logbook::default()
         };
         Ok(Arc::new(Harbour {
             settings,
             db,
             state: Mutex::new(state),
-            changed: Condvar::new(),
+            changed: Notify::new(),
             active: AtomicUsize::new(0),
             checking: AtomicUsize::new(0),
         }))
@@ -263,181 +278,43 @@ impl Harbour {
         let mut state = self.lock();
         state.displays = homes;
         state.revision += 1;
-        self.changed.notify_all();
+        drop(state);
+        self.changed.notify_waiters();
         Ok(())
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, Logbook> {
         self.state
             .lock()
             .expect("no request panics with the state locked")
     }
-
-    /// Waits on `changed`, at most until `deadline`.
-    fn wait<'a>(&self, state: MutexGuard<'a, State>, deadline: Instant) -> MutexGuard<'a, State> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        self.changed
-            .wait_timeout(state, left)
-            .expect("no request panics with the state locked")
-            .0
-    }
 }
 
-/// Counts a request as served while it lives.
-struct Active(Arc<Harbour>);
-
-impl Drop for Active {
-    fn drop(&mut self) {
-        self.0.active.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// Serves requests until the server ends, each in a thread of its own: phones
-/// and gangways wait in their requests.
-pub fn serve(server: Server, harbour: &Arc<Harbour>) {
-    for request in server.incoming_requests() {
-        if harbour.active.fetch_add(1, Ordering::Relaxed) >= harbour.settings.limits.requests {
-            harbour.active.fetch_sub(1, Ordering::Relaxed);
-            send(request, Reply::error(503, "busy"));
-            continue;
-        }
-        let active = Active(Arc::clone(harbour));
-        let spawned = thread::Builder::new()
-            .name("request".into())
-            .spawn(move || {
-                let mut request = request;
-                let reply = route(&active.0, &mut request);
-                send(request, reply);
-            });
-        if let Err(e) = spawned {
-            eprintln!("harbour: starting a request thread: {e}");
-        }
-    }
-}
-
-/// What a request gets back.
-struct Reply {
-    status: u16,
-    kind: &'static str,
-    body: String,
-    headers: Vec<(&'static str, String)>,
-}
-
-impl Reply {
-    fn json(status: u16, value: &impl Serialize) -> Reply {
-        Reply {
-            status,
-            kind: "application/json",
-            body: serde_json::to_string(value).expect("plain structs encode"),
-            headers: Vec::new(),
-        }
-    }
-
-    fn error(status: u16, message: &str) -> Reply {
-        Reply::json(status, &serde_json::json!({ "error": message }))
-    }
-
-    fn empty(status: u16) -> Reply {
-        Reply {
-            status,
-            kind: "text/plain",
-            body: String::new(),
-            headers: Vec::new(),
-        }
-    }
-
-    fn html(body: String) -> Reply {
-        Reply {
-            status: 200,
-            kind: "text/html; charset=utf-8",
-            body,
-            headers: Vec::new(),
-        }
-    }
-
-    /// 303 to `location`, after a form.
-    fn see_other(location: &str) -> Reply {
-        Reply::empty(303).with_header("Location", location.to_string())
-    }
-
-    fn with_header(mut self, name: &'static str, value: String) -> Reply {
-        self.headers.push((name, value));
-        self
-    }
-}
-
-fn send(request: Request, reply: Reply) {
-    let mut response = Response::from_string(reply.body)
-        .with_status_code(reply.status)
-        .with_header(header("Content-Type", reply.kind))
-        .with_header(header("Cache-Control", "no-store"));
-    for (name, value) in &reply.headers {
-        response.add_header(header(name, value));
-    }
-    if let Err(e) = request.respond(response) {
-        eprintln!("harbour: answering a request: {e}");
-    }
-}
-
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("plain ASCII headers")
-}
-
-fn route(harbour: &Harbour, request: &mut Request) -> Reply {
-    let url = request.url().to_string();
-    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    let parts: Vec<&str> = path.split('/').skip(1).collect();
-    let open = |name: &str| harbour.lock().open(name);
-    match (request.method(), parts.as_slice()) {
-        (Method::Get, [""]) => index(harbour),
-        (Method::Get, ["d", name]) if open(name) => Reply::html(PAGE.to_string()),
-        (Method::Get, ["api", "display", name]) if open(name) => display_info(harbour, name),
-        (Method::Post, ["api", "offer", name]) if open(name) => match harbour.home(name) {
-            Some(installation) => offer(harbour, request, installation, name),
-            None => Reply::error(404, "no installation has this display"),
-        },
-        (Method::Post, ["api", "challenge"]) => challenge(harbour),
-        (Method::Post, ["api", "login"]) => log_in(harbour, request),
-        (Method::Get, ["api", "dock"]) => match authorised(harbour, request) {
-            Ok(installation) => {
-                let known = office::parse_form(query).and_then(|mut q| q.remove("displays"));
-                dock(harbour, installation, known.as_deref())
-            }
-            Err(reply) => reply,
-        },
-        (Method::Get, ["api", "displays"]) => match authorised(harbour, request) {
-            Ok(installation) => match displays::listing(&harbour.db, installation) {
-                Ok(listing) => Reply::json(200, &listing),
-                Err(e) => database_trouble(&e),
-            },
-            Err(reply) => reply,
-        },
-        (Method::Post, ["api", "answer", id]) => match authorised(harbour, request) {
-            Ok(installation) => answer(harbour, request, installation, id),
-            Err(reply) => reply,
-        },
-        (Method::Post, ["api", "stats"]) => match authorised(harbour, request) {
-            Ok(installation) => post_stats(harbour, request, installation),
-            Err(reply) => reply,
-        },
-        (Method::Post, ["api", "crew"]) => match authorised(harbour, request) {
-            Ok(installation) => announce(harbour, request, installation),
-            Err(reply) => reply,
-        },
-        (Method::Get, ["api", "crew", name]) => crew(harbour, name),
-        (Method::Get, ["api", "stats"]) => stats_json(harbour),
-        (Method::Get, ["stats"]) => stats_page(harbour),
-        (Method::Post, ["api", "operator"]) => match authorised(harbour, request) {
-            Ok(installation) => operator(harbour, request, installation),
-            Err(reply) => reply,
-        },
-        (_, ["admin", rest @ ..]) => office::route(harbour, request, rest, query),
-        _ => Reply::error(404, "not found"),
-    }
+/// harbour's own routes; the office's are in [`office::routes`].
+fn routes() -> Router<Arc<Harbour>> {
+    Router::new()
+        .route("/", get(index))
+        .route("/d/{name}", get(phones_page))
+        .route("/api/display/{name}", get(display_info))
+        .route("/api/offer/{name}", post(offer))
+        .route("/api/challenge", post(challenge))
+        .route("/api/login", post(log_in))
+        .route("/api/dock", get(dock))
+        .route("/api/displays", get(displays_of))
+        .route("/api/answer/{id}", post(answer))
+        .route("/api/stats", get(stats_json).post(post_stats))
+        .route("/api/crew", post(announce))
+        .route("/api/crew/{name}", get(crew))
+        .route("/api/operator", post(operator))
+        .route("/stats", get(stats_page))
 }
 
 /// The list of displays, with their titles.
-fn index(harbour: &Harbour) -> Reply {
+async fn index(State(harbour): State<Arc<Harbour>>) -> Reply {
+    blocking(&harbour, index_page).await
+}
+
+fn index_page(harbour: &Harbour) -> Reply {
     let all = match displays::all(&harbour.db) {
         Ok(all) => all,
         Err(e) => return database_trouble(&e),
@@ -460,21 +337,35 @@ fn index(harbour: &Harbour) -> Reply {
     ))
 }
 
+/// The phones' page, at a display an admin entered.
+async fn phones_page(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> Reply {
+    if !harbour.lock().open(&name) {
+        return http::not_found().await;
+    }
+    Reply::html(PAGE.to_string())
+}
+
 /// What the phones' page shows of display `name`: its title and
 /// description.
-fn display_info(harbour: &Harbour, name: &str) -> Reply {
-    match displays::get(&harbour.db, name) {
-        Ok(Some(d)) => Reply::json(
-            200,
-            &serde_json::json!({
-                "name": d.name,
-                "title": d.title,
-                "description": d.description,
-            }),
-        ),
-        Ok(None) => Reply::error(404, "no such display"),
-        Err(e) => database_trouble(&e),
+async fn display_info(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> Reply {
+    if !harbour.lock().open(&name) {
+        return http::not_found().await;
     }
+    blocking(&harbour, move |harbour| {
+        match displays::get(&harbour.db, &name) {
+            Ok(Some(d)) => Reply::json(
+                200,
+                &serde_json::json!({
+                    "name": d.name,
+                    "title": d.title,
+                    "description": d.description,
+                }),
+            ),
+            Ok(None) => Reply::error(404, "no such display"),
+            Err(e) => database_trouble(&e),
+        }
+    })
+    .await
 }
 
 /// 500 for trouble with the database, which is logged.
@@ -488,28 +379,8 @@ pub fn random_token() -> String {
     pixelgischt::login::hex(&rand::random::<[u8; 32]>())
 }
 
-/// The installation whose captain's session the request carries; 403 for
-/// none, or a session whose key is no longer the installation's.
-fn authorised(harbour: &Harbour, request: &Request) -> Result<Id, Reply> {
-    let given = header_value(request, "Authorization").unwrap_or("");
-    let Some(token) = given.strip_prefix("Bearer ") else {
-        return Err(Reply::error(403, "session"));
-    };
-    let Some(session) = harbour.lock().login.session(token, Instant::now()) else {
-        return Err(Reply::error(403, "session"));
-    };
-    match installations::key_of(&harbour.db, session.installation) {
-        Ok(Some(key)) if key == session.key => Ok(session.installation),
-        Ok(_) => Err(Reply::error(403, "session")),
-        Err(e) => {
-            eprintln!("harbour: looking up a key: {e}");
-            Err(Reply::error(500, "database"))
-        }
-    }
-}
-
 /// A challenge for a captain to sign.
-fn challenge(harbour: &Harbour) -> Reply {
+async fn challenge(State(harbour): State<Arc<Harbour>>) -> Reply {
     let challenge = harbour.lock().login.challenge(Instant::now());
     Reply::json(
         200,
@@ -531,17 +402,24 @@ struct Signed {
 /// A captain logs in with a challenge signed with its key: a session for
 /// its installation, or 403 for a key no installation has, a challenge
 /// that does not count or a wrong signature.
-fn log_in(harbour: &Harbour, request: &mut Request) -> Reply {
-    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
-    use pixelgischt::login::{host_header, message, read_key, unhex};
-
-    let Some(host) = header_value(request, "Host").map(host_header) else {
+async fn log_in(State(harbour): State<Arc<Harbour>>, headers: HeaderMap, body: Body) -> Reply {
+    let Some(host) = http::header(&headers, "Host").map(pixelgischt::login::host_header) else {
         return Reply::error(400, "no host");
     };
-    let signed: Signed = match body(request) {
+    let signed: Signed = match read_json(body).await {
         Ok(signed) => signed,
         Err(reply) => return reply,
     };
+    blocking(&harbour, move |harbour| {
+        check_login(harbour, &host, &signed)
+    })
+    .await
+}
+
+fn check_login(harbour: &Harbour, host: &str, signed: &Signed) -> Reply {
+    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+    use pixelgischt::login::{message, read_key, unhex};
+
     let (Ok(key), Some(challenge), Some(signature)) = (
         read_key(&signed.key),
         unhex(&signed.challenge),
@@ -561,7 +439,7 @@ fn log_in(harbour: &Harbour, request: &mut Request) -> Reply {
             return Reply::error(500, "database");
         }
     };
-    let signed_message = message(&host, &challenge);
+    let signed_message = message(host, &challenge);
     if UnparsedPublicKey::new(&ED25519, key)
         .verify(&signed_message, &signature)
         .is_err()
@@ -578,132 +456,158 @@ fn log_in(harbour: &Harbour, request: &mut Request) -> Reply {
     }
 }
 
-fn header_value<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str())
+/// Waits until `changed` is notified or `deadline` passes, whichever is
+/// first. `notified` is enabled before the state is looked at, so that no
+/// change in between is missed.
+async fn wait(notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>, deadline: Instant) {
+    let _ = tokio::time::timeout_at(deadline.into(), notified).await;
 }
 
-/// The client's address: the connection's, or behind a reverse proxy the
-/// last entry of `X-Forwarded-For`, which the proxy appended.
-fn client(harbour: &Harbour, request: &Request) -> Option<IpAddr> {
-    if harbour.settings.forwarded {
-        let last = header_value(request, "X-Forwarded-For")?
-            .rsplit(',')
-            .next()?;
-        return last.trim().parse().ok();
-    }
-    request.remote_addr().map(|a| a.ip())
-}
-
-/// Reads a JSON body of at most [`MAX_BODY`] bytes.
-fn body<T: for<'de> Deserialize<'de>>(request: &mut Request) -> Result<T, Reply> {
-    let mut bytes = Vec::new();
-    request
-        .as_reader()
-        .take(MAX_BODY as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Reply::error(400, "body"))?;
-    if bytes.len() > MAX_BODY {
-        return Err(Reply::error(413, "too large"));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| Reply::error(400, &e.to_string()))
-}
-
-/// A phone's offer: queued for the gangway, then the phone waits for the
+/// A phone's offer: queued for the captain, then the phone waits for the
 /// answer.
-fn offer(harbour: &Harbour, request: &mut Request, installation: Id, display: &str) -> Reply {
-    let Some(from) = client(harbour, request) else {
+async fn offer(
+    State(harbour): State<Arc<Harbour>>,
+    Path(display): Path<String>,
+    Client(from): Client,
+    body: Body,
+) -> Reply {
+    if !harbour.lock().open(&display) {
+        return http::not_found().await;
+    }
+    let Some(installation) = harbour.home(&display) else {
+        return Reply::error(404, "no installation has this display");
+    };
+    let Some(from) = from else {
         return Reply::error(400, "no client address");
     };
-    let Sdp { sdp } = match body(request) {
+    let Sdp { sdp } = match read_json(body).await {
         Ok(sdp) => sdp,
         Err(reply) => return reply,
     };
     let limits = harbour.settings.limits;
     let id = format!("{:016x}", rand::random::<u64>());
     let deadline = Instant::now() + harbour.settings.timing.answer;
-    let mut state = harbour.lock();
-    if state
-        .docks
-        .get(&installation)
-        .map_or(0, |d| d.pending.len())
-        >= limits.pending
     {
-        return Reply::error(503, "too many phones at once");
+        let mut state = harbour.lock();
+        if state
+            .docks
+            .get(&installation)
+            .map_or(0, |d| d.pending.len())
+            >= limits.pending
+        {
+            return Reply::error(503, "too many phones at once");
+        }
+        if !state.count_offer(from, limits.offers, Instant::now()) {
+            return Reply::error(429, "too many offers from this address");
+        }
+        state
+            .docks
+            .entry(installation)
+            .or_default()
+            .pending
+            .push_back(Offer {
+                id: id.clone(),
+                sdp,
+                display,
+            });
+        state.waiting.insert(id.clone(), installation);
     }
-    if !state.count_offer(from, limits.offers, Instant::now()) {
-        return Reply::error(429, "too many offers from this address");
-    }
-    state
-        .docks
-        .entry(installation)
-        .or_default()
-        .pending
-        .push_back(Offer {
-            id: id.clone(),
-            sdp,
-            display: display.to_string(),
-        });
-    state.waiting.insert(id.clone(), installation);
-    harbour.changed.notify_all();
+    harbour.changed.notify_waiters();
+    // However the request ends, the offer goes with it.
+    let _withdraw = Withdraw {
+        harbour: &harbour,
+        installation,
+        id: &id,
+    };
     loop {
-        if let Some(answer) = state.answers.remove(&id) {
-            return Reply::json(200, &Sdp { sdp: answer });
-        }
-        if Instant::now() >= deadline {
-            if let Some(dock) = state.docks.get_mut(&installation) {
-                dock.pending.retain(|o| o.id != id);
+        let mut notified = std::pin::pin!(harbour.changed.notified());
+        notified.as_mut().enable();
+        {
+            let mut state = harbour.lock();
+            if let Some(answer) = state.answers.remove(&id) {
+                return Reply::json(200, &Sdp { sdp: answer });
             }
-            state.waiting.remove(&id);
-            return Reply::error(504, "no captain answered");
+            if Instant::now() >= deadline {
+                return Reply::error(504, "no captain answered");
+            }
         }
-        state = harbour.wait(state, deadline);
+        wait(notified, deadline).await;
     }
 }
 
-/// Gangway waits for the next offer. It gets 204 when none came in time,
-/// a newer request took over, or the displays changed: while it waited, or
-/// before, when `known`, the version of the list it has, is not the one
-/// now. Each answer carries the version, so that gangway fetches the list
-/// when it changed.
-fn dock(harbour: &Harbour, installation: Id, known: Option<&str>) -> Reply {
+/// Takes a phone's offer back when its request ends: answered, given up,
+/// or gone with its connection.
+struct Withdraw<'a> {
+    harbour: &'a Harbour,
+    installation: Id,
+    id: &'a str,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        let mut state = self.harbour.lock();
+        if let Some(dock) = state.docks.get_mut(&self.installation) {
+            dock.pending.retain(|o| o.id != self.id);
+        }
+        state.waiting.remove(self.id);
+        state.answers.remove(self.id);
+    }
+}
+
+/// The captain waits for the next offer. It gets 204 when none came in
+/// time, a newer request took over, or the displays changed: while it
+/// waited, or before, when `displays`, the version of the list it has, is
+/// not the one now. Each answer carries the version, so that the captain
+/// fetches the list when it changed.
+async fn dock(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    uri: Uri,
+) -> Reply {
+    let known = http::query_field(&uri, "displays");
     let deadline = Instant::now() + harbour.settings.timing.dock;
     // The revision first: a change after it ends the wait below.
     let revision = harbour.lock().revision;
-    let version = match displays::listing(&harbour.db, installation) {
+    let listing = blocking(&harbour, move |h| displays::listing(&h.db, installation)).await;
+    let version = match listing {
         Ok(listing) => listing.version,
         Err(e) => return database_trouble(&e),
     };
     let reply = if known.is_some_and(|k| k != version) {
         Reply::empty(204)
     } else {
-        let mut state = harbour.lock();
-        let dock = state.docks.entry(installation).or_default();
-        dock.docks += 1;
-        let mine = dock.docks;
-        // Older requests waiting give up.
-        harbour.changed.notify_all();
-        loop {
-            let changed = state.revision != revision;
+        let mine = {
+            let mut state = harbour.lock();
             let dock = state.docks.entry(installation).or_default();
-            if dock.docks != mine || changed {
-                break Reply::empty(204);
+            dock.docks += 1;
+            dock.docks
+        };
+        // Older requests waiting give up.
+        harbour.changed.notify_waiters();
+        loop {
+            let mut notified = std::pin::pin!(harbour.changed.notified());
+            notified.as_mut().enable();
+            {
+                let mut state = harbour.lock();
+                let changed = state.revision != revision;
+                let dock = state.docks.entry(installation).or_default();
+                if dock.docks != mine || changed {
+                    break Reply::empty(204);
+                }
+                if let Some(offer) = dock.pending.pop_front() {
+                    break Reply::json(200, &offer);
+                }
+                if Instant::now() >= deadline {
+                    break Reply::empty(204);
+                }
             }
-            if let Some(offer) = dock.pending.pop_front() {
-                break Reply::json(200, &offer);
-            }
-            if Instant::now() >= deadline {
-                break Reply::empty(204);
-            }
-            state = harbour.wait(state, deadline);
+            wait(notified, deadline).await;
         }
     };
     // After a change while waiting, the version now.
     let version = if reply.status == 204 && harbour.lock().revision != revision {
-        match displays::listing(&harbour.db, installation) {
+        let listing = blocking(&harbour, move |h| displays::listing(&h.db, installation)).await;
+        match listing {
             Ok(listing) => listing.version,
             Err(e) => return database_trouble(&e),
         }
@@ -713,20 +617,38 @@ fn dock(harbour: &Harbour, installation: Id, known: Option<&str>) -> Reply {
     reply.with_header(DISPLAYS_VERSION, version)
 }
 
-/// Gangway's answer to offer `id`, which only the installation it went to
-/// may give.
-fn answer(harbour: &Harbour, request: &mut Request, installation: Id, id: &str) -> Reply {
-    let Sdp { sdp } = match body(request) {
+/// The installation's displays, for its captain.
+async fn displays_of(State(harbour): State<Arc<Harbour>>, Captain(installation): Captain) -> Reply {
+    blocking(&harbour, move |harbour| {
+        match displays::listing(&harbour.db, installation) {
+            Ok(listing) => Reply::json(200, &listing),
+            Err(e) => database_trouble(&e),
+        }
+    })
+    .await
+}
+
+/// The captain's answer to offer `id`, which only the installation it went
+/// to may give.
+async fn answer(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    Path(id): Path<String>,
+    body: Body,
+) -> Reply {
+    let Sdp { sdp } = match read_json(body).await {
         Ok(sdp) => sdp,
         Err(reply) => return reply,
     };
-    let mut state = harbour.lock();
-    if state.waiting.get(id) != Some(&installation) {
-        return Reply::error(404, "no phone waits for this answer");
+    {
+        let mut state = harbour.lock();
+        if state.waiting.get(&id) != Some(&installation) {
+            return Reply::error(404, "no phone waits for this answer");
+        }
+        state.waiting.remove(&id);
+        state.answers.insert(id, sdp);
     }
-    state.waiting.remove(id);
-    state.answers.insert(id.to_string(), sdp);
-    harbour.changed.notify_all();
+    harbour.changed.notify_waiters();
     Reply::json(200, &serde_json::json!({}))
 }
 
@@ -735,10 +657,14 @@ struct Ticket {
     ticket: String,
 }
 
-/// gangway redeems an operator ticket a phone sent; harbour says whose it
-/// is, if it counts for gangway's installation.
-fn operator(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
-    let Ticket { ticket } = match body(request) {
+/// The captain redeems an operator ticket a phone sent; harbour says whose
+/// it is, if it counts for the captain's installation.
+async fn operator(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    body: Body,
+) -> Reply {
+    let Ticket { ticket } = match read_json(body).await {
         Ok(ticket) => ticket,
         Err(reply) => return reply,
     };
@@ -752,9 +678,13 @@ fn operator(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply
     }
 }
 
-/// gangway posts the sailors' statistics.
-fn post_stats(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
-    let stats: Stats = match body(request) {
+/// The captain posts the sailors' statistics.
+async fn post_stats(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    body: Body,
+) -> Reply {
+    let stats: Stats = match read_json(body).await {
         Ok(stats) => stats,
         Err(reply) => return reply,
     };
@@ -768,12 +698,16 @@ fn post_stats(harbour: &Harbour, request: &mut Request, installation: Id) -> Rep
 
 /// The captain tells where it takes sailors (ADR 29): `HOST:PORT`, as a
 /// display's address is written.
-fn announce(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply {
+async fn announce(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    body: Body,
+) -> Reply {
     #[derive(Deserialize)]
     struct Announced {
         address: String,
     }
-    let announced: Announced = match body(request) {
+    let announced: Announced = match read_json(body).await {
         Ok(announced) => announced,
         Err(reply) => return reply,
     };
@@ -787,21 +721,24 @@ fn announce(harbour: &Harbour, request: &mut Request, installation: Id) -> Reply
 /// Where installation `name`'s captain takes sailors, for anyone to ask
 /// (ADR 29): its address, `null` while it has not said, and the pin of the
 /// key registered, which its certificate has.
-fn crew(harbour: &Harbour, name: &str) -> Reply {
-    let (installation, key) = match installations::by_name(&harbour.db, name) {
-        Ok(Some((installation, Some(key)))) => (installation, key),
-        Ok(Some((_, None))) => return Reply::error(404, "no captain's key registered"),
-        Ok(None) => return Reply::error(404, "no such installation"),
-        Err(e) => return database_trouble(&e),
-    };
-    let address = harbour.lock().crews.get(&installation).cloned();
-    Reply::json(
-        200,
-        &serde_json::json!({
-            "address": address,
-            "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
-        }),
-    )
+async fn crew(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> Reply {
+    blocking(&harbour, move |harbour| {
+        let (installation, key) = match installations::by_name(&harbour.db, &name) {
+            Ok(Some((installation, Some(key)))) => (installation, key),
+            Ok(Some((_, None))) => return Reply::error(404, "no captain's key registered"),
+            Ok(None) => return Reply::error(404, "no such installation"),
+            Err(e) => return database_trouble(&e),
+        };
+        let address = harbour.lock().crews.get(&installation).cloned();
+        Reply::json(
+            200,
+            &serde_json::json!({
+                "address": address,
+                "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
+            }),
+        )
+    })
+    .await
 }
 
 /// The statistics as posted last, if any yet, with how many seconds ago:
@@ -818,25 +755,25 @@ fn latest(harbour: &Harbour) -> Option<(Arc<Stats>, u64)> {
 
 /// The statistics as JSON, with their age in seconds; `null` before any
 /// came.
-fn stats_json(harbour: &Harbour) -> Reply {
+async fn stats_json(State(harbour): State<Arc<Harbour>>) -> Reply {
     #[derive(Serialize)]
     struct Shown<'a> {
         age: u64,
         #[serde(flatten)]
         stats: &'a Stats,
     }
-    match latest(harbour) {
+    match latest(&harbour) {
         Some((stats, age)) => Reply::json(200, &Shown { age, stats: &stats }),
         None => Reply::json(200, &serde_json::Value::Null),
     }
 }
 
 /// The public page with the sailors' statistics; it reloads itself.
-fn stats_page(harbour: &Harbour) -> Reply {
+async fn stats_page(State(harbour): State<Arc<Harbour>>) -> Reply {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    Reply::html(render_stats(latest(harbour), now))
+    Reply::html(render_stats(latest(&harbour), now))
 }
 
 const STATS_STYLE: &str = "body{font-family:sans-serif;margin:1em;background:#111;color:#eee}\
@@ -959,7 +896,7 @@ mod tests {
 
     #[test]
     fn only_displays_entered_are_open_to_phones() {
-        let mut state = State::default();
+        let mut state = Logbook::default();
         assert!(!state.open("hall"));
         state.displays = BTreeMap::from([("hall".to_string(), 1)]);
         assert!(state.open("hall"));
@@ -968,7 +905,7 @@ mod tests {
 
     #[test]
     fn counts_offers_per_address_in_a_window() {
-        let mut state = State::default();
+        let mut state = Logbook::default();
         let (a, b): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
         let start = Instant::now();
         assert!(state.count_offer(a, 2, start));
@@ -981,7 +918,7 @@ mod tests {
 
     #[test]
     fn forgets_quiet_addresses_when_too_many() {
-        let mut state = State::default();
+        let mut state = Logbook::default();
         let start = Instant::now();
         for i in 0..MAX_ADDRESSES {
             let [_, b, c, d] = (i as u32).to_be_bytes();

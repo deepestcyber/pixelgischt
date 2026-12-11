@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -34,8 +35,8 @@ fn stats(pixels: u64) -> Stats {
 #[test]
 fn the_statistics_reach_harbours_page() {
     let key = TestKey::new();
-    let server = Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     let harbour = Harbour::single(
         Settings {
             forwarded: false,

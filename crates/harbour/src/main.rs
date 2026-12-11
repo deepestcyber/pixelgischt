@@ -1,6 +1,7 @@
+use std::net::TcpListener;
+
 use anyhow::{Context, anyhow};
 use clap::Parser;
-use tiny_http::Server;
 
 use harbour::admins;
 use harbour::config::{self, AdminCommand, Command, Config, InstallationCommand};
@@ -30,8 +31,7 @@ fn main() -> anyhow::Result<()> {
              password on standard input"
         );
     }
-    let server = Server::http(&config.listen)
-        .map_err(|e| anyhow!("{e}"))
+    let listener = TcpListener::bind(&config.listen)
         .with_context(|| format!("listening on {}", config.listen))?;
     println!(
         "harbour: listening on {}{}",
@@ -50,7 +50,7 @@ fn main() -> anyhow::Result<()> {
         },
         db,
     )?;
-    harbour::serve(server, &harbour);
+    harbour::serve(listener, &harbour).context("serving")?;
     Ok(())
 }
 

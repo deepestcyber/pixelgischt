@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -21,21 +22,21 @@ use pixelgischt::controller::{
 };
 use pixelgischt::display::Listing;
 use pixelgischt::game::Input;
-use tiny_http::Server;
 use ureq::Agent;
 
 #[test]
 fn a_press_reaches_the_captain() {
     // harbour, on the internet, which knows the captain's key.
     let key = TestKey::new();
-    let server = Server::http("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.local_addr().unwrap());
     let harbour = Harbour::single(
         Settings {
             forwarded: false,
             timing: Timing {
                 answer: Duration::from_secs(10),
                 dock: Duration::from_secs(1),
+                ..Timing::default()
             },
             limits: Limits::default(),
         },
