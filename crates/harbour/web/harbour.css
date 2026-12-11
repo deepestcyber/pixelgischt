@@ -1,9 +1,223 @@
-/* harbour's own styles, on top of Pico (ADR 33). The design comes with
-   plan 0010, part 3. */
-.message,
-.stale {
-  color: var(--pico-del-color);
+/* harbour's own styles, on top of Pico (ADR 33): pixel fonts, plain
+   square lines, the colours of 40C3 (its design concept and assets are
+   CC0; https://events.ccc.de/congress/2026/infos/styleguide/). Phone first. */
+
+@font-face {
+  font-family: "Jersey 10";
+  src: url("/static/fonts/jersey-10-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
 }
+@font-face {
+  font-family: "Hack";
+  src: url("/static/fonts/Hack-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Hack";
+  src: url("/static/fonts/Hack-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+/* The palette: key colours dark, neutral, primary, and the others. */
+:root {
+  --pg-dark: #031202;
+  --pg-neutral: #dfeed5;
+  --pg-primary: #75b54b;
+  --pg-teal: #13aea3;
+  --pg-lavender: #999fcd;
+  --pg-lilac: #b78fbf;
+  --pg-pink: #eb5d9d;
+  --pg-rose: #eb6f83;
+  --pg-orange: #f28931;
+  --pg-yellow: #fab93e;
+  --pg-sage: #7eae83;
+  --pg-forest: #3b5831;
+  --pg-taupe: #b69d93;
+  --pg-brown: #584744;
+  /* A line, and the gap that pixels keep. */
+  --pg-line: 2px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --pico-font-family: "Hack", ui-monospace, monospace;
+  --pico-font-family-sans-serif: var(--pico-font-family);
+  --pico-border-radius: 0;
+  --pico-border-width: var(--pg-line);
+  --pico-outline-width: var(--pg-line);
+  --pico-box-shadow: none;
+  --pico-transition: 0s;
+
+  --pico-background-color: var(--pg-dark);
+  --pico-color: var(--pg-neutral);
+  --pico-text-selection-color: rgba(117, 181, 75, 0.35);
+  --pico-muted-color: var(--pg-sage);
+  --pico-muted-border-color: var(--pg-forest);
+
+  --pico-primary: var(--pg-primary);
+  --pico-primary-background: var(--pg-primary);
+  --pico-primary-border: var(--pg-primary);
+  --pico-primary-underline: var(--pg-primary);
+  --pico-primary-hover: var(--pg-neutral);
+  --pico-primary-hover-background: var(--pg-neutral);
+  --pico-primary-hover-border: var(--pg-neutral);
+  --pico-primary-hover-underline: var(--pg-neutral);
+  --pico-primary-focus: rgba(117, 181, 75, 0.5);
+  --pico-primary-inverse: var(--pg-dark);
+
+  --pico-secondary: var(--pg-sage);
+  --pico-secondary-background: var(--pg-dark);
+  --pico-secondary-border: var(--pg-primary);
+  --pico-secondary-underline: var(--pg-sage);
+  --pico-secondary-hover: var(--pg-neutral);
+  --pico-secondary-hover-background: var(--pg-forest);
+  --pico-secondary-hover-border: var(--pg-primary);
+  --pico-secondary-focus: rgba(117, 181, 75, 0.5);
+  --pico-secondary-inverse: var(--pg-primary);
+
+  --pico-h1-color: var(--pg-primary);
+  --pico-h2-color: var(--pg-neutral);
+  --pico-h3-color: var(--pg-neutral);
+  --pico-del-color: var(--pg-pink);
+  --pico-ins-color: var(--pg-primary);
+  --pico-mark-background-color: var(--pg-yellow);
+  --pico-mark-color: var(--pg-dark);
+
+  --pico-table-border-color: var(--pg-forest);
+  --pico-code-background-color: var(--pg-forest);
+  --pico-code-color: var(--pg-neutral);
+
+  --pico-form-element-background-color: var(--pg-dark);
+  --pico-form-element-selected-background-color: var(--pg-forest);
+  --pico-form-element-border-color: var(--pg-sage);
+  --pico-form-element-color: var(--pg-neutral);
+  --pico-form-element-placeholder-color: var(--pg-sage);
+  --pico-form-element-active-background-color: var(--pg-dark);
+  --pico-form-element-active-border-color: var(--pg-primary);
+  --pico-form-element-focus-color: var(--pg-primary);
+  --pico-form-element-invalid-border-color: var(--pg-pink);
+  --pico-form-element-invalid-active-border-color: var(--pg-pink);
+  --pico-form-element-invalid-focus-color: var(--pg-pink);
+  --pico-form-element-valid-border-color: var(--pg-primary);
+  --pico-form-element-valid-active-border-color: var(--pg-primary);
+  --pico-form-element-valid-focus-color: var(--pg-primary);
+}
+
+/* Headings in the pixel font, as the style guide has them. */
+h1,
+h2,
+h3,
+summary,
+.brand {
+  font-family: "Jersey 10", "Hack", monospace;
+  font-weight: 400;
+  letter-spacing: 0.025em;
+}
+h1 {
+  font-size: 2.6rem;
+  line-height: 1;
+}
+/* A title in a box: dark on the primary colour. */
+h2 {
+  display: inline-block;
+  font-size: 1.7rem;
+  line-height: 1;
+  padding: 0.15em 0.4em 0.1em;
+  margin-top: 1.5rem;
+  background: var(--pg-primary);
+  color: var(--pg-dark);
+}
+
+/* The bar on top of every page. */
+.bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: var(--pg-line) solid var(--pg-primary);
+  margin-bottom: 1.5rem;
+  padding-block: 0.5rem;
+}
+.brand {
+  font-size: 1.8rem;
+  line-height: 1;
+  color: var(--pg-primary);
+  text-decoration: none;
+}
+.bar form {
+  margin: 0;
+}
+.bar button {
+  padding: 0.2rem 0.6rem;
+  margin: 0;
+  width: auto;
+}
+
+/* An infobox: a line around, the title in a bar on top. */
+details {
+  border: var(--pg-line) solid var(--pg-primary);
+  padding: 0;
+  margin-top: 1rem;
+}
+details summary {
+  padding: 0.4rem 0.75rem;
+  font-size: 1.4rem;
+  line-height: 1.1;
+  color: var(--pg-primary);
+}
+details[open] summary {
+  background: var(--pg-primary);
+  color: var(--pg-dark);
+  margin-bottom: 0;
+}
+details[open] summary::after {
+  filter: brightness(0);
+}
+details > :not(summary) {
+  padding-inline: 0.75rem;
+}
+details > form {
+  padding-top: 0.75rem;
+}
+
+/* Buttons: square, a line around; pressed, they turn. */
+button,
+[type="submit"],
+[role="button"] {
+  font-weight: 700;
+}
+button:active,
+[type="submit"]:active {
+  background: var(--pg-neutral);
+  color: var(--pg-dark);
+}
+
+a {
+  text-underline-offset: 0.2em;
+}
+
+table {
+  font-size: 0.9rem;
+}
+
 code {
   overflow-wrap: anywhere;
+  padding: 0.1em 0.3em;
+}
+
+.message,
+.stale {
+  color: var(--pg-pink);
+}
+.message {
+  border-left: 0.5rem solid var(--pg-pink);
+  padding: 0.4rem 0.75rem;
+  background: rgba(235, 93, 157, 0.1);
+}
+
+small {
+  color: var(--pg-sage);
 }

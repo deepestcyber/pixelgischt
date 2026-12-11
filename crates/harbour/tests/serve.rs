@@ -868,7 +868,7 @@ fn a_phone_that_goes_takes_its_offer_along() {
 }
 
 #[test]
-fn pages_come_with_their_styles_which_browsers_may_keep() {
+fn pages_come_with_their_styles_and_fonts_which_browsers_may_keep() {
     let (base, _) = start(quick());
     let (status, index) = get(&format!("{base}/"), None);
     assert_eq!(status, 200);
@@ -893,6 +893,25 @@ fn pages_come_with_their_styles_which_browsers_may_keep() {
         let header = |name: &str| response.headers()[name].to_str().unwrap().to_string();
         assert_eq!(header("Content-Type"), "text/css; charset=utf-8");
         assert!(header("Cache-Control").contains("immutable"), "{path}");
+    }
+    // The fonts, too.
+    for font in [
+        "jersey-10-latin-400-normal.woff2",
+        "Hack-Regular.woff2",
+        "Hack-Bold.woff2",
+    ] {
+        let response = agent()
+            .get(format!("{base}/static/fonts/{font}"))
+            .call()
+            .expect("harbour answers");
+        assert_eq!(response.status().as_u16(), 200, "{font}");
+        assert_eq!(response.headers()["Content-Type"], "font/woff2");
+        assert!(
+            response.headers()["Cache-Control"]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
     }
     // Everything else is not to be kept.
     let page = agent()

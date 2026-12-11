@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | axum: harbour served by axum, behaviour unchanged | done |
 | 2 | Templates: askama, Pico, one base for every page | done |
-| 3 | Design: pixel fonts, colours, elements; 40c3 | open |
+| 3 | Design: pixel fonts, colours, elements; 40c3 | done |
 | 4 | The office, new, on the phone | open |
 | 5 | The public pages, new | open |
 | 6 | The phones' controller, new | open |
@@ -114,7 +114,7 @@ when it is clear which pages a phone wants. The VM test passed.
 
 ## 3. Design
 
-Status: open
+Status: done
 
 Goal: harbour's look: pixel fonts, pixel design elements with clear and
 simple lines, colours; phone first.
@@ -122,6 +122,24 @@ simple lines, colours; phone first.
 - Ask the user about the design of 40c3 before taking anything from it.
 - Fonts served by harbour, under a licence that allows it (such as OFL).
 - The look shown on a few pages at phone width before it goes everywhere.
+
+Built, and looked at by the user in a browser on 2026-12-11: the look of
+40C3's style guide
+(<https://events.ccc.de/congress/2026/infos/styleguide/>, version 1.4;
+its design concept and assets are CC0). Dark: background `#031202`, text
+`#DFEED5`, primary `#75B54B`, the eleven other colours as variables
+(`--pg-*`) for later use. Headings, the boxed section titles and the
+infoboxes' titles in Jersey 10 (OFL), the text in Hack (MIT, Bitstream
+Vera); both are served by harbour from `web/fonts/` with their licences,
+Hack only in regular and bold. Square corners, lines of 2 px, no shadows,
+no transitions. A bar on top of every page: the name, and in the office
+the button to log out. Section titles in a box (dark on green), the forms
+for something new in infoboxes (`details`): a green line around, the title
+in a green bar once open. Messages pink with a bar on the left. All of it
+in `harbour.css` over Pico's variables, `data-theme="dark"` always; the
+style guide's light interfaces are not used. No logo of 40C3. Looked at in
+headless Chromium at 390 px: login, overview, a display, a message, the
+index.
 
 ## 4. The office
 

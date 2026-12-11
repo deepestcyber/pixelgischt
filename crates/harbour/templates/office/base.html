@@ -1,5 +1,9 @@
 {% extends "layout.html" %}
 {% block title %}harbour: {{ title }}{% endblock %}
+{% block bar %}
+<a class="brand" href="/admin">harbour</a>
+{%- block account %}{% endblock %}
+{%- endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
 {%- if !message.is_empty() %}

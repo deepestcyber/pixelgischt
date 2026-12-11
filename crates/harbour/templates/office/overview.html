@@ -1,8 +1,9 @@
 {% extends "office/base.html" %}
+{% block account %}
+<form method="post" action="/admin/logout"><button class="secondary">Log out</button></form>
+{%- endblock %}
 {% block page %}
 <p>Logged in as <b>{{ admin }}</b>.</p>
-<form method="post" action="/admin/logout"><button class="secondary">Log out</button></form>
-
 <h2>Installations</h2>
 {%- if installations.is_empty() %}
 <p>None yet.</p>

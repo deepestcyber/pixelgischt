@@ -36,11 +36,37 @@ const fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// The fonts of 40C3's style guide: Jersey 10 (OFL) for headings, Hack
+/// (MIT, Bitstream Vera) for the text; their licences are beside them.
+const FONTS: [(&str, &[u8]); 3] = [
+    (
+        "jersey-10-latin-400-normal.woff2",
+        include_bytes!("../web/fonts/jersey-10-latin-400-normal.woff2"),
+    ),
+    (
+        "Hack-Regular.woff2",
+        include_bytes!("../web/fonts/Hack-Regular.woff2"),
+    ),
+    (
+        "Hack-Bold.woff2",
+        include_bytes!("../web/fonts/Hack-Bold.woff2"),
+    ),
+];
+
+/// What does not change under its URL may be kept a year.
+const KEEP: &str = "public, max-age=31536000, immutable";
+
 /// The assets' routes.
 pub(crate) fn routes() -> Router<Arc<Harbour>> {
-    Router::new()
+    let mut router = Router::new()
         .route("/static/pico-2.1.1.min.css", get(|| async { css(PICO) }))
-        .route("/static/harbour.css", get(|| async { css(HARBOUR_CSS) }))
+        .route("/static/harbour.css", get(|| async { css(HARBOUR_CSS) }));
+    for (name, bytes) in FONTS {
+        let font =
+            move || async move { ([(CONTENT_TYPE, "font/woff2"), (CACHE_CONTROL, KEEP)], bytes) };
+        router = router.route(&format!("/static/fonts/{name}"), get(font));
+    }
+    router
 }
 
 /// A stylesheet that does not change under its URL.
@@ -48,7 +74,7 @@ fn css(text: &'static str) -> impl IntoResponse {
     (
         [
             (CONTENT_TYPE, "text/css; charset=utf-8"),
-            (CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (CACHE_CONTROL, KEEP),
         ],
         text,
     )

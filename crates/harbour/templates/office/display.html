@@ -1,4 +1,7 @@
 {% extends "office/base.html" %}
+{% block account %}
+<form method="post" action="/admin/logout"><button class="secondary">Log out</button></form>
+{%- endblock %}
 {% block page %}
 <p>Logged in as <b>{{ admin }}</b>. <a href="/admin">Back</a></p>
 <form method="post" action="/admin/displays/change">
