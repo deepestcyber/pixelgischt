@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gangway::board::Board;
 use gangway::dock::{self, Dock};
-use gangway::{Deck, Hail};
+use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
 use pixelgischt::quarters::Status;
@@ -131,12 +131,15 @@ impl Notice {
 /// Hands the phones' hails to the bridge on `calls`. Input that finds the
 /// channel full is dropped: it would be stale by the time the bridge took
 /// it. A player coming aboard or asking for something waits for room.
+/// What gangway measured is not used yet (plan 0011, part 5).
 pub fn deck(calls: SyncSender<Call>) -> Deck {
     Arc::new(move |hail| match hail {
         Hail::Input(input) => match calls.try_send(Call::Input(input)) {
-            Ok(()) | Err(TrySendError::Full(_)) => true,
-            Err(TrySendError::Disconnected(_)) => false,
+            Ok(()) => Handed::Taken,
+            Err(TrySendError::Full(_)) => Handed::Dropped,
+            Err(TrySendError::Disconnected(_)) => Handed::Gone,
         },
+        Hail::Telemetry(_) => Handed::Taken,
         Hail::Aboard {
             player,
             display,
@@ -147,8 +150,11 @@ pub fn deck(calls: SyncSender<Call>) -> Deck {
                 display,
                 name,
             })
-            .is_ok(),
-        Hail::Request { player, request } => calls.send(Call::Request { player, request }).is_ok(),
+            .is_ok()
+            .into(),
+        Hail::Request { player, request } => {
+            calls.send(Call::Request { player, request }).is_ok().into()
+        }
     })
 }
 
@@ -415,16 +421,26 @@ mod tests {
     fn the_deck_hands_hails_to_the_bridge() {
         let (calls, bridge) = mpsc::sync_channel(CALLS);
         let deck = deck(calls);
-        assert!(deck(Hail::Aboard {
-            player: 1,
-            display: "foyer".into(),
-            name: "Anna".into(),
-        }));
-        assert!(deck(Hail::Request {
-            player: 1,
-            request: Request::Join,
-        }));
-        assert!(deck(Hail::Input(turn(1))));
+        assert_eq!(
+            deck(Hail::Aboard {
+                player: 1,
+                display: "foyer".into(),
+                name: "Anna".into(),
+            }),
+            Handed::Taken
+        );
+        assert_eq!(
+            deck(Hail::Request {
+                player: 1,
+                request: Request::Join,
+            }),
+            Handed::Taken
+        );
+        assert_eq!(deck(Hail::Input(turn(1))), Handed::Taken);
+        assert_eq!(
+            deck(Hail::Telemetry(gangway::meter::Sample::default())),
+            Handed::Taken
+        );
         assert_eq!(
             bridge.try_iter().collect::<Vec<_>>(),
             [
@@ -441,20 +457,25 @@ mod tests {
             ]
         );
         drop(bridge);
-        assert!(!deck(Hail::Input(turn(1))));
-        assert!(!deck(Hail::Request {
-            player: 1,
-            request: Request::Leave,
-        }));
+        assert_eq!(deck(Hail::Input(turn(1))), Handed::Gone);
+        assert_eq!(
+            deck(Hail::Request {
+                player: 1,
+                request: Request::Leave,
+            }),
+            Handed::Gone
+        );
     }
 
     #[test]
     fn input_that_finds_the_bridge_behind_is_dropped_and_requests_wait() {
         let (calls, bridge) = mpsc::sync_channel(2);
         let deck = deck(calls);
-        for player in 1..=3 {
-            assert!(deck(Hail::Input(turn(player))));
+        for player in 1..=2 {
+            assert_eq!(deck(Hail::Input(turn(player))), Handed::Taken);
         }
+        // No room: dropped, and gangway learns of it.
+        assert_eq!(deck(Hail::Input(turn(3))), Handed::Dropped);
         let waiting = {
             let deck = Arc::clone(&deck);
             thread::spawn(move || {
@@ -469,7 +490,7 @@ mod tests {
         let taken: Vec<Call> = (0..3)
             .map(|_| bridge.recv_timeout(Duration::from_secs(5)).unwrap())
             .collect();
-        assert!(waiting.join().unwrap());
+        assert_eq!(waiting.join().unwrap(), Handed::Taken);
         assert_eq!(
             taken,
             [

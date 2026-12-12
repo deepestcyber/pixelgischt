@@ -20,7 +20,7 @@ use gangway::link::Link;
 use gangway::phone::{
     self, CHUNK, MAX_MESSAGE, MAX_RATE, PhoneError, PictureInfo, ToPhone, VERSION,
 };
-use gangway::{Deck, Hail};
+use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{
     Change, Control, Controller, Kind, Layout, MOTION, Orientation, Picture, Rig, Setting, Value,
 };
@@ -85,6 +85,16 @@ impl Gangway {
     /// A gangway whose captain posted `controller`, and the input it
     /// passes on.
     fn new(controller: Controller, pictures: Vec<Picture>) -> (Gangway, mpsc::Receiver<Hail>) {
+        Gangway::with_room(controller, pictures, true)
+    }
+
+    /// The same, with a captain whose game loop has no room for input
+    /// unless `room`: input is passed on, but gangway hears it was dropped.
+    fn with_room(
+        controller: Controller,
+        pictures: Vec<Picture>,
+        room: bool,
+    ) -> (Gangway, mpsc::Receiver<Hail>) {
         let board = Arc::new(Board::new());
         board.welcome(50);
         board.post(controller, pictures);
@@ -92,7 +102,14 @@ impl Gangway {
         let gangway = Gangway {
             board,
             tickets: Arc::new(Tickets::new()),
-            deck: Arc::new(move |hail| hails.send(hail).is_ok()),
+            deck: Arc::new(move |hail| {
+                let full = !room && matches!(&hail, Hail::Input(i) if i.control != MOTION);
+                match hails.send(hail) {
+                    Err(_) => Handed::Gone,
+                    Ok(()) if full => Handed::Dropped,
+                    Ok(()) => Handed::Taken,
+                }
+            }),
             stop: Arc::new(AtomicBool::new(false)),
         };
         (gangway, input)
@@ -137,11 +154,14 @@ impl Gangway {
 }
 
 /// The next hail, while the phone keeps its link going; with `motion`, also
-/// the phone's motion sensor as input.
+/// the phone's motion sensor as input. What gangway measured is skipped.
 fn hail(phone: &mut Phone, input: &mpsc::Receiver<Hail>, motion: bool) -> Hail {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(hail) = input.try_recv() {
+            if matches!(hail, Hail::Telemetry(_)) {
+                continue;
+            }
             let sensor = matches!(&hail, Hail::Input(i) if i.control == MOTION);
             if motion || !sensor {
                 return hail;
@@ -165,7 +185,8 @@ fn quiet(phone: &mut Phone, input: &mpsc::Receiver<Hail>) {
     }
     while let Ok(hail) = input.try_recv() {
         assert!(
-            matches!(&hail, Hail::Input(i) if i.control == MOTION),
+            matches!(&hail, Hail::Input(i) if i.control == MOTION)
+                || matches!(hail, Hail::Telemetry(_)),
             "{hail:?}"
         );
     }
@@ -232,6 +253,59 @@ fn a_page_that_measures_itself_plays_as_before() {
     assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
     phone.say(r#"{"report":{"frames":0,"sent":0,"hidden":true}}"#);
     quiet(&mut phone, &input);
+    gangway.stop(served);
+}
+
+/// The next sample gangway took of the phone, while the phone keeps its
+/// link going.
+fn sample(phone: &mut Phone, input: &mpsc::Receiver<Hail>) -> gangway::meter::Sample {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(Hail::Telemetry(sample)) = input.try_recv() {
+            return sample;
+        }
+        assert!(Instant::now() < deadline, "no sample came");
+        phone.link.poll(Duration::from_millis(10)).unwrap();
+    }
+}
+
+#[test]
+fn gangway_measures_the_phone_once_a_second() {
+    let (gangway, input) = Gangway::with_room(turn(), vec![], false);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    phone.game();
+    // Before the first full second: nothing measured yet, or an empty one.
+    let first = sample(&mut phone, &input);
+    assert_eq!(first.player, 1);
+    let report = r#"{"report":{"frames":60,"sent":58,"buffered":300,"rtt":12.5,"hidden":false}}"#;
+    phone.say(report);
+    // The phone's clock is far ahead of gangway's; that does not count.
+    phone.state_at(r#"{"turn":[0,false]}"#, 50_000.0);
+    phone.seq += 2;
+    phone.state_at(r#"{"turn":[1,true]}"#, 50_016.0);
+    // Summed over the samples it took, should the states fall into two.
+    let mut measured = sample(&mut phone, &input);
+    while measured.received < 2 || measured.report.is_none() || measured.dropped == 0 {
+        let more = sample(&mut phone, &input);
+        measured.received += more.received;
+        measured.lost += more.lost;
+        measured.stale += more.stale;
+        measured.dropped += more.dropped;
+        measured.delay = measured.delay.or(more.delay);
+        measured.report = measured.report.or(more.report);
+    }
+    assert_eq!(measured.player, 1);
+    assert_eq!(measured.received, 2);
+    // The two states left out between them.
+    assert_eq!(measured.lost, 2);
+    assert_eq!(measured.stale, 0);
+    // The press found no room in the captain's game loop.
+    assert_eq!(measured.dropped, 1, "{measured:?}");
+    let delay = measured.delay.expect("states with the phone's time");
+    assert!(delay.max >= 0.0 && delay.max < 1000.0, "{delay:?}");
+    let report = measured.report.expect("the phone's report");
+    assert_eq!((report.buffered, report.rtt), (300, Some(12.5)));
     gangway.stop(served);
 }
 

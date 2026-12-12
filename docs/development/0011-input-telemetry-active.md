@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The phone: its time in each state, a report, `#debug` | done |
-| 2 | gangway: counters per phone, relative delay | open |
+| 2 | gangway: counters per phone, relative delay | done |
 | 3 | The captain: the game loop's counters | open |
 | 4 | The sailor: what waits to be written | open |
 | 5 | The trace file | open |
@@ -61,7 +61,7 @@ Built:
 
 ## 2. gangway
 
-Status: open
+Status: done
 
 Goal: per phone, what came, what was lost, and how late.
 
@@ -74,6 +74,28 @@ Goal: per phone, what came, what was lost, and how late.
 - The phone's last report goes into the sample.
 - Tests with states of made-up times: steady, growing delay, gaps,
   reordering, a phone without times.
+
+Built:
+
+- `gangway::meter`: a `Meter` per phone, from its welcome. Each second it
+  gives a `Sample { player, received, lost, stale, dropped, delay, report }`,
+  `delay` the median and largest milliseconds above the baseline (none
+  without states that carry `t`). The baseline is the smallest offset
+  (arrival less `t`) of the seconds that ended less than 10 s ago and of
+  the current one. A jump in `seq` counts at most 1000 lost (a page that
+  counts anew); the delays of a second are bounded by the phone's rate
+  limit.
+- The deck now says what became of a hail: `Handed::Taken`, `Dropped`
+  (the captain's queue was full) or `Gone`. gangway counts dropped input
+  from that; the captain's deck answers `Dropped` where it used to drop
+  input silently.
+- The samples go to the captain as `Hail::Telemetry`, once a second per
+  phone; the captain takes them and does nothing with them yet (part 5).
+- Tests: the meter with made-up times (steady with a clock far off,
+  growing delay, a forgotten baseline, gaps and stale states, the report
+  once, times that are no numbers, a flood); a phone through gangway whose
+  samples show its states, the gap, the dropped press, the delay and its
+  report; the captain's deck answering `Dropped`.
 
 ## 3. The captain
 

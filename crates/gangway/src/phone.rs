@@ -21,7 +21,8 @@ use str0m::channel::ChannelId;
 
 use crate::board::{Board, Tickets, View};
 use crate::link::{Happening, Link, LinkError};
-use crate::{Deck, Hail};
+use crate::meter::Meter;
+use crate::{Deck, Hail, Handed};
 
 /// The version of the messages between page and gangway. The page sends its
 /// own in `hello`.
@@ -474,6 +475,7 @@ fn aboard(deck: &Deck, player: u32, display: &str, name: String) -> bool {
         display,
         name,
     })
+    .aboard()
 }
 
 /// Tells the game whether `player`'s phone has a motion sensor; false when
@@ -484,7 +486,7 @@ fn tell_motion(deck: &Deck, player: u32, motion: bool) -> bool {
         control: MOTION.into(),
         value: if motion { 1.0 } else { 0.0 },
     };
-    deck(Hail::Input(input))
+    deck(Hail::Input(input)).aboard()
 }
 
 /// Has harbour redeem an operator ticket: the admin whose it is, if it
@@ -508,6 +510,8 @@ pub fn serve(
     let mut ctl: Option<ChannelId> = None;
     let mut state: Option<ChannelId> = None;
     let mut controls: Option<Controls> = None;
+    // What is measured about the phone, once it is a player (ADR 34).
+    let mut meter: Option<Meter> = None;
     let mut outbox = Outbox::default();
     let mut shown = Shown::default();
     let mut motion = false;
@@ -564,6 +568,7 @@ pub fn serve(
                                 "gangway: player {player} ({name}) is aboard at display {display}"
                             );
                             controls = Some(Controls::new(player));
+                            meter = Some(Meter::new(player, Instant::now()));
                             if !aboard(deck, player, display, name) {
                                 return Ok(());
                             }
@@ -582,7 +587,7 @@ pub fn serve(
                     Ok(FromPhone::Request(Request::End)) => {}
                     Ok(FromPhone::Request(request)) if controls.is_some() => {
                         let player = controls.as_ref().expect("checked").player;
-                        if !deck(Hail::Request { player, request }) {
+                        if !deck(Hail::Request { player, request }).aboard() {
                             return Ok(());
                         }
                     }
@@ -594,8 +599,13 @@ pub fn serve(
                         };
                         println!("gangway: admin {admin} ends, on player {player}'s phone");
                         let request = Request::End;
-                        if !deck(Hail::Request { player, request }) {
+                        if !deck(Hail::Request { player, request }).aboard() {
                             return Ok(());
+                        }
+                    }
+                    Ok(FromPhone::Report(report)) => {
+                        if let Some(meter) = meter.as_mut() {
+                            meter.report(report);
                         }
                     }
                     Ok(FromPhone::Motion(sensor)) if controls.is_some() && sensor != motion => {
@@ -612,6 +622,9 @@ pub fn serve(
                     if let (Some(controls), Ok(message)) =
                         (controls.as_mut(), serde_json::from_slice::<State>(&data))
                     {
+                        if let Some(meter) = meter.as_mut() {
+                            meter.state(message.seq, message.t, Instant::now());
+                        }
                         controls.receive(message);
                     }
                 }
@@ -644,9 +657,20 @@ pub fn serve(
         }
         again = false;
         for event in controls.tick(shown.view.layout.as_ref(), &shown.view.settings) {
-            if !deck(Hail::Input(event)) {
-                return Ok(());
+            match deck(Hail::Input(event)) {
+                Handed::Taken => {}
+                Handed::Dropped => {
+                    if let Some(meter) = meter.as_mut() {
+                        meter.dropped();
+                    }
+                }
+                Handed::Gone => return Ok(()),
             }
+        }
+        if let Some(sample) = meter.as_mut().and_then(|m| m.sample(Instant::now()))
+            && !deck(Hail::Telemetry(sample)).aboard()
+        {
+            return Ok(());
         }
     }
     Ok(())

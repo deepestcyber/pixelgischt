@@ -14,6 +14,7 @@ use pixelgischt::quarters::Request;
 pub mod board;
 pub mod dock;
 pub mod link;
+pub mod meter;
 pub mod phone;
 
 /// What a phone hands to the captain.
@@ -31,8 +32,34 @@ pub enum Hail {
     /// A player asks to open, join, start or leave a game, or an operator
     /// ends it.
     Request { player: u32, request: Request },
+    /// What gangway measured about a phone in the last second (ADR 34).
+    Telemetry(meter::Sample),
 }
 
-/// Hands a hail to the captain; false once the captain is gone. The
-/// captain decides what it takes when its game loop falls behind.
-pub type Deck = Arc<dyn Fn(Hail) -> bool + Send + Sync>;
+/// What became of a hail handed to the captain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed {
+    Taken,
+    /// The captain's game loop had no room for it, and it is gone.
+    Dropped,
+    /// The captain is gone.
+    Gone,
+}
+
+impl Handed {
+    /// Whether the captain is still there.
+    pub fn aboard(self) -> bool {
+        self != Handed::Gone
+    }
+}
+
+impl From<bool> for Handed {
+    /// Taken while the captain is there, else gone.
+    fn from(aboard: bool) -> Handed {
+        if aboard { Handed::Taken } else { Handed::Gone }
+    }
+}
+
+/// Hands a hail to the captain. The captain decides what it takes when its
+/// game loop falls behind.
+pub type Deck = Arc<dyn Fn(Hail) -> Handed + Send + Sync>;

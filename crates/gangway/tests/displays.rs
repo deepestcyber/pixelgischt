@@ -11,9 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use common::TestKey;
-use gangway::Deck;
 use gangway::board::Board;
 use gangway::dock::{self, Dock, Signer};
+use gangway::{Deck, Handed};
 use harbour::displays::Fields;
 use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::display::Listing;
@@ -46,7 +46,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
         let stop = Arc::clone(&stop);
         thread::spawn(move || {
             let dock = Dock::new(&base, key).unwrap();
-            let deck: Deck = Arc::new(|_| true);
+            let deck: Deck = Arc::new(|_| Handed::Taken);
             let listed = move |listing| {
                 let _ = to_captain.send(listing);
             };

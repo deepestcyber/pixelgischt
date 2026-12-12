@@ -52,7 +52,7 @@ pub struct Phone {
     pub statuses: Vec<Status>,
     /// Binary messages that came on `ctl`: the images.
     pub chunks: Vec<Vec<u8>>,
-    seq: u64,
+    pub seq: u64,
 }
 
 impl Phone {
