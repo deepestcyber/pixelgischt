@@ -17,6 +17,7 @@ use captain::crew::{Crew, Station};
 use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
 use captain::key;
+use captain::logbook::Logbook;
 use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
@@ -200,6 +201,7 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || stats::run(&crew, &notice, stats_file.as_deref(), &stop))
             .context("starting the stats thread")?;
     }
+    let logbook = Logbook::new();
     let launch = bridge::spawn(helm);
     let bridge = Bridge {
         launch: &launch,
@@ -207,6 +209,7 @@ fn main() -> anyhow::Result<()> {
         displays: &displays,
         calls: &input,
         notice: &notice,
+        logbook: &logbook,
         pace: Pace::at(config.tick_rate),
         stop: &stop,
     };

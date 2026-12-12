@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use captain::bridge::{self, Bridge, Call, Displays, Helm, Pace};
 use captain::crew::{Crew, Station};
 use captain::gangway::Notice;
+use captain::logbook::Logbook;
 use captain::quarters::{Quarters, Rules};
 use captain::sailor::serve;
 use drydock::canvas::Canvas;
@@ -187,12 +188,14 @@ impl Captain {
                     pixelgischt::display::survey(display).map_err(|e| e.to_string())
                 });
                 let notice = Notice::new();
+                let logbook = Logbook::new();
                 let bridge = Bridge {
                     launch: &helms,
                     crew: &crew,
                     displays: &displays,
                     calls: &received,
                     notice: &notice,
+                    logbook: &logbook,
                     pace,
                     stop: &stop,
                 };

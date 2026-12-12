@@ -32,7 +32,9 @@ use pixelgischt::quarters::Request;
 
 use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
+use crate::logbook::Logbook;
 use crate::quarters::{Quarters, Wanted};
+use crate::watch::{self, Watch};
 
 /// What reaches the bridge from the players and the operator.
 #[derive(Clone, Debug, PartialEq)]
@@ -252,6 +254,8 @@ pub struct Bridge<'a> {
     pub displays: &'a Displays,
     pub calls: &'a Receiver<Call>,
     pub notice: &'a Notice,
+    /// Where the watch on the game loop writes (ADR 34).
+    pub logbook: &'a Logbook,
     pub pace: Pace,
     pub stop: &'a AtomicBool,
 }
@@ -289,7 +293,7 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
         if failed {
             let until = Instant::now() + bridge.pace.restart;
             while Instant::now() < until && !bridge.stop.load(Ordering::Relaxed) {
-                if let Some(station) = hear(bridge, quarters, None) {
+                if let Some(station) = hear(bridge, quarters, None, &mut 0) {
                     move_crew(bridge, station);
                 }
                 thread::sleep(Duration::from_millis(20));
@@ -310,7 +314,7 @@ fn move_crew(bridge: &Bridge, station: Station) {
 /// `stop` is set or the crew is to move: then to where.
 fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted) -> Option<Station> {
     while !bridge.stop.load(Ordering::Relaxed) && quarters.wanted() == *wanted {
-        if let Some(station) = hear(bridge, quarters, None) {
+        if let Some(station) = hear(bridge, quarters, None, &mut 0) {
             return Some(station);
         }
         thread::sleep(Duration::from_millis(20));
@@ -319,16 +323,18 @@ fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted) -> Option<Sta
 }
 
 /// Takes the calls waiting and the time that passed: input for the game
-/// goes into `input` if given and is dropped otherwise. Posts the state of
-/// play. Returns the display to move to, if the quartermaster or a call
-/// wants one other than the crew's.
+/// goes into `input` if given and is dropped otherwise; `heard` counts the
+/// calls taken. Posts the state of play. Returns the display to move to,
+/// if the quartermaster or a call wants one other than the crew's.
 fn hear(
     bridge: &Bridge,
     quarters: &mut Quarters,
     mut input: Option<&mut Vec<Input>>,
+    heard: &mut u32,
 ) -> Option<Station> {
     let mut shift = None;
     for call in bridge.calls.try_iter() {
+        *heard = heard.saturating_add(1);
         let now = Instant::now();
         match call {
             Call::Input(event) => {
@@ -407,7 +413,7 @@ fn voyage(
     n: &mut u64,
 ) -> Result<Option<Station>, Over> {
     // Calls from before the game are not for it; a move is.
-    if let Some(station) = hear(bridge, quarters, None) {
+    if let Some(station) = hear(bridge, quarters, None, &mut 0) {
         return Ok(Some(station));
     }
     let Helm { mut to, from, end } = (bridge.launch)(dir).map_err(Over::Launch)?;
@@ -438,7 +444,11 @@ fn sail(
     n: &mut u64,
 ) -> Result<Option<Station>, Over> {
     let Bridge {
-        crew, notice, pace, ..
+        crew,
+        notice,
+        logbook,
+        pace,
+        ..
     } = *bridge;
     let size = crew.station().size;
     let ask = |to: &mut dyn Write, command: &Command, within: Duration| -> Result<Answer, Over> {
@@ -480,7 +490,7 @@ fn sail(
     println!("captain: the game {name:?} starts");
     // Input from while the game loaded is not for it; a move is. Taken
     // before the game shows, so that input from then on reaches it.
-    if let Some(station) = hear(bridge, quarters, None) {
+    if let Some(station) = hear(bridge, quarters, None, &mut 0) {
         return Ok(Some(station));
     }
     // Who came and went while it loaded is in its start.
@@ -490,17 +500,19 @@ fn sail(
     *n += 1;
     crew.order(*n, orders, &weights);
     let mut next = Instant::now() + pace.tick;
+    let mut watch = Watch::new(Instant::now());
     while !bridge.stop.load(Ordering::Relaxed) {
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
             thread::sleep(wait);
         }
-        next += pace.tick;
         // Behind: no catching up.
-        if next < Instant::now() {
-            next = Instant::now() + pace.tick;
-        }
+        let (due, missed) = watch::next_tick(next + pace.tick, Instant::now(), pace.tick);
+        next = due;
+        watch.missed(missed);
+        let began = Instant::now();
         let mut input = Vec::new();
-        if let Some(station) = hear(bridge, quarters, Some(&mut input)) {
+        let mut heard = 0;
+        if let Some(station) = hear(bridge, quarters, Some(&mut input), &mut heard) {
             return Ok(Some(station));
         }
         if !wanted.same(&quarters.wanted()) {
@@ -515,7 +527,10 @@ fn sail(
             input,
             waiting: quarters.waiting(),
         };
-        match ask(to, &tick, pace.answer)? {
+        let asked = Instant::now();
+        let answer = ask(to, &tick, pace.answer)?;
+        let helm = asked.elapsed();
+        match answer {
             Answer::Orders {
                 n: answered,
                 orders,
@@ -538,6 +553,10 @@ fn sail(
                 }
             }
             _ => return Err(Over::OutOfTurn),
+        }
+        watch.tick(began.elapsed(), helm, heard);
+        if let Some(sample) = watch.sample(Instant::now()) {
+            logbook.game_loop(sample);
         }
     }
     Ok(None)
@@ -599,12 +618,39 @@ mod tests {
         stop: &AtomicBool,
         quarters: &mut Quarters,
     ) {
+        bridge_logged(
+            displays,
+            launch,
+            crew,
+            calls,
+            notice,
+            &Logbook::new(),
+            pace,
+            stop,
+            quarters,
+        );
+    }
+
+    /// The same, writing to `logbook`.
+    #[allow(clippy::too_many_arguments)] // What a bridge is made of, plainly.
+    fn bridge_logged(
+        displays: &Displays,
+        launch: &Launch,
+        crew: &Crew,
+        calls: &Receiver<Call>,
+        notice: &Notice,
+        logbook: &Logbook,
+        pace: Pace,
+        stop: &AtomicBool,
+        quarters: &mut Quarters,
+    ) {
         let bridge = Bridge {
             launch,
             crew,
             displays,
             calls,
             notice,
+            logbook,
             pace,
             stop,
         };
@@ -902,6 +948,66 @@ mod tests {
             matches!(turned[0], Order::Move { vx, vy, .. } if vx < 0.0 && vy < 0.0),
             "{turned:?}"
         );
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    /// Reads from a helm, but slowly: each read waits 15 ms.
+    struct Slow(Box<dyn Read + Send>);
+
+    impl Read for Slow {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            thread::sleep(Duration::from_millis(15));
+            self.0.read(buf)
+        }
+    }
+
+    #[test]
+    fn the_watch_sees_a_slow_game_fall_behind() {
+        let crew = Arc::new(Crew::new(Instant::now(), hall()));
+        let _batches = crew.join(1, "deck").batches;
+        let (_send, calls) = mpsc::channel::<Call>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let logbook = Arc::new(Logbook::new());
+        let handle = {
+            let (crew, stop, logbook) =
+                (Arc::clone(&crew), Arc::clone(&stop), Arc::clone(&logbook));
+            thread::spawn(move || {
+                let slow = |dir: &Path| {
+                    let helm = helms(dir)?;
+                    Ok(Helm {
+                        from: Box::new(Slow(helm.from)),
+                        ..helm
+                    })
+                };
+                bridge_logged(
+                    &displays(),
+                    &slow,
+                    &crew,
+                    &calls,
+                    &Notice::new(),
+                    &logbook,
+                    quick(),
+                    &stop,
+                    &mut alone(tracer()),
+                );
+            })
+        };
+        let _halt = Halt(&stop);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let sample = loop {
+            if let Some(sample) = logbook.latest().game_loop.filter(|s| s.ticks > 0) {
+                break sample;
+            }
+            assert!(Instant::now() < deadline, "no sample of the game loop");
+            thread::sleep(Duration::from_millis(50));
+        };
+        // Ticks of 10 ms, a helm that takes 15 ms and more to answer.
+        let helm = sample.helm.expect("ticks were done");
+        assert!(helm.median >= 15.0, "{sample:?}");
+        assert!(sample.tick.unwrap().max >= helm.median, "{sample:?}");
+        assert!(sample.missed >= sample.ticks, "{sample:?}");
+        assert!(sample.ticks < 100, "{sample:?}");
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
     }

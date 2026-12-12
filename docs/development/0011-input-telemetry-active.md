@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The phone: its time in each state, a report, `#debug` | done |
 | 2 | gangway: counters per phone, relative delay | done |
-| 3 | The captain: the game loop's counters | open |
+| 3 | The captain: the game loop's counters | done |
 | 4 | The sailor: what waits to be written | open |
 | 5 | The trace file | open |
 | 6 | Live in harbour's office | open |
@@ -99,13 +99,30 @@ Built:
 
 ## 3. The captain
 
-Status: open
+Status: done
 
 Goal: whether the game loop keeps up.
 
 - Per second: ticks done and missed, the tick's duration and the time in
   helm (median and largest), the largest number of calls waiting.
 - Tests with a slow game.
+
+Built:
+
+- `captain::watch`: a `Watch` over the game loop while a game runs. Each
+  second a `LoopSample { ticks, missed, tick, helm, calls }`: ticks done,
+  ticks left out while behind, the tick's duration (from taking the calls
+  to handing on the orders) and the helm's answer time as median and
+  largest in milliseconds, and the most calls taken at once, which is how
+  many waited (the queue has no length to read).
+- `watch::next_tick` holds the loop's rule, no catching up, and counts
+  what it leaves out.
+- `captain::logbook`: a `Logbook` the bridge writes to; it keeps the
+  latest sample of the game loop for parts 5 and 6. `Bridge` has a
+  `logbook`.
+- Tests: the watch with made-up durations and a made-up slow game, the
+  next tick, a flood of ticks; a bridge whose helm answers slowly (each
+  read 15 ms against ticks of 10 ms) and whose sample shows it.
 
 ## 4. The sailor
 
