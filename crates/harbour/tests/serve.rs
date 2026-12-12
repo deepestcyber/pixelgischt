@@ -97,6 +97,15 @@ fn serves_the_page_and_the_titles_of_the_displays_entered() {
     let (status, page) = get(&format!("{base}/d/hall"), None);
     assert_eq!(status, 200);
     assert!(page.contains("RTCPeerConnection"));
+    // The controller has harbour's fonts, from harbour itself.
+    for font in [
+        "/static/fonts/jersey-10-latin-400-normal.woff2",
+        "/static/fonts/Hack-Regular.woff2",
+        "/static/fonts/Hack-Bold.woff2",
+    ] {
+        assert!(page.contains(font), "{font}");
+        assert_eq!(get(&format!("{base}{font}"), None).0, 200, "{font}");
+    }
     assert_eq!(get(&format!("{base}/d/foyer"), None).0, 200);
     assert_eq!(get(&format!("{base}/d/cellar"), None).0, 404);
     assert_eq!(get(&format!("{base}/d/Hall"), None).0, 404);

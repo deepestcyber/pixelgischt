@@ -1,6 +1,6 @@
 # harbour's web side
 
-Status: active
+Status: completed
 
 harbour moves to axum, askama and Pico and gets a new design, phone first,
 in a pixel style
@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Design: pixel fonts, colours, elements; 40c3 | done |
 | 4 | The office, new, on the phone | done |
 | 5 | The public pages, new | done |
-| 6 | The phones' controller, new | open |
+| 6 | The phones' controller, new | done |
 
 ## 1. axum
 
@@ -194,7 +194,19 @@ page is the controller, part 6.
 
 ## 6. The phones' controller
 
-Status: open
+Status: done
 
 Goal: the controller in the new design: harbour's fonts and colours, its
 own full-screen layout.
+
+Built, and looked at by the user on 2026-12-12: the controller keeps its own page and its own
+styles, without Pico, which would fight the controls the game places. The
+styles take harbour's fonts from `/static/fonts/` and the colours of part
+3: controls on the dark green with a line of the primary green inside a
+dark gap, labels in Jersey 10, a held button lit in the primary colour,
+outputs dark with a dimmer line, a bar's fill half see-through so its
+label stays readable; square corners everywhere. The screen between games
+(games on offer, lobby, settings, the name) has the boxed headings and
+square buttons of the office, quiet buttons as outlines. The script is
+unchanged. Looked at with sample state in headless Chromium: the lobby at
+390 px, a layout in landscape at 844 × 390, the request to turn the phone.
