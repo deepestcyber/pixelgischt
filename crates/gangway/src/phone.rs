@@ -78,6 +78,26 @@ pub enum FromPhone {
     /// An admin ends the lobby or the game, with an operator ticket from
     /// harbour (ADR 28).
     End(String),
+    /// What the phone measured over the last seconds (ADR 34).
+    Report(Report),
+}
+
+/// What a phone measured about itself over the time since its last report
+/// (ADR 34): what it sent, what held it back. Fields it leaves out are 0,
+/// none or false.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    /// Frames the page drew, per second.
+    pub frames: f32,
+    /// States sent on `input`, per second.
+    pub sent: f32,
+    /// The most bytes waiting in the browser to go out on `input`.
+    pub buffered: u64,
+    /// The connection's round trip, in milliseconds, if the browser tells.
+    pub rtt: Option<f32>,
+    /// Whether the page was hidden at some time.
+    pub hidden: bool,
 }
 
 /// From gangway to phone, on `ctl`.
@@ -143,6 +163,10 @@ pub fn chunks(picture: &Picture) -> Vec<Vec<u8>> {
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub seq: u64,
+    /// The phone's time when it sent the state, in milliseconds of its
+    /// own clock (`performance.now()`); none from an older page (ADR 34).
+    #[serde(default)]
+    pub t: Option<f64>,
     #[serde(default)]
     pub buttons: BTreeMap<String, (u32, bool)>,
     #[serde(default)]
@@ -634,6 +658,34 @@ mod tests {
     use pixelgischt::controller::{Control, Kind};
 
     #[test]
+    fn a_phone_reports_what_it_measured() {
+        let report = serde_json::from_str::<FromPhone>(
+            r#"{"report":{"frames":59.5,"sent":58,"buffered":1200,"rtt":23.4,"hidden":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            report,
+            FromPhone::Report(Report {
+                frames: 59.5,
+                sent: 58.0,
+                buffered: 1200,
+                rtt: Some(23.4),
+                hidden: true,
+            })
+        );
+        // What the browser does not tell is left out.
+        assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"report":{"frames":30,"sent":0}}"#).unwrap(),
+            FromPhone::Report(Report {
+                frames: 30.0,
+                ..Report::default()
+            })
+        );
+        assert!(serde_json::from_str::<FromPhone>(r#"{"report":{"buffered":-1}}"#).is_err());
+        assert!(serde_json::from_str::<FromPhone>(r#"{"report":{"rtt":"fast"}}"#).is_err());
+    }
+
+    #[test]
     fn a_rate_counts_within_a_second() {
         let start = Instant::now();
         let mut rate = Rate::new(start);
@@ -681,6 +733,7 @@ mod tests {
     fn state(seq: u64, buttons: &[(&str, u32, bool)], axes: &[(&str, f32)]) -> State {
         State {
             seq,
+            t: None,
             buttons: buttons
                 .iter()
                 .map(|(k, n, h)| (k.to_string(), (*n, *h)))
@@ -915,6 +968,14 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<State>(r#"{"seq":4}"#).unwrap(),
             state(4, &[], &[])
+        );
+        // The phone's time comes along, from a newer page.
+        assert_eq!(
+            serde_json::from_str::<State>(r#"{"seq":4,"t":1234.5}"#).unwrap(),
+            State {
+                t: Some(1234.5),
+                ..state(4, &[], &[])
+            }
         );
         assert!(serde_json::from_str::<State>(r#"{"buttons":{}}"#).is_err());
         assert!(serde_json::from_str::<State>(r#"{"seq":1,"buttons":{"turn":1}}"#).is_err());

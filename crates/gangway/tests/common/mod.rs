@@ -177,6 +177,17 @@ impl Phone {
             r#"{{"seq":{},"buttons":{buttons},"axes":{axes}}}"#,
             self.seq
         );
+        self.send_state(text);
+    }
+
+    /// Sends the state of the controls with the phone's time `t` in
+    /// milliseconds, as a newer page does (ADR 34).
+    pub fn state_at(&mut self, buttons: &str, t: f64) {
+        let text = format!(r#"{{"seq":{},"t":{t},"buttons":{buttons}}}"#, self.seq);
+        self.send_state(text);
+    }
+
+    fn send_state(&mut self, text: String) {
         self.seq += 1;
         let input = self.input.unwrap();
         assert!(self.link.send(input, text.as_bytes()).unwrap());

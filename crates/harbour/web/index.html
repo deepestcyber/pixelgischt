@@ -454,7 +454,7 @@ function motion(e) {
   const g = e.accelerationIncludingGravity;
   probe.events++;
   probe.raw = g ? [g.x, g.y, g.z] : null;
-  if (!g || g.x === null || g.y === null) return report();
+  if (!g || g.x === null || g.y === null) return showDebug();
   if (!sensor) {
     sensor = true;
     tell({ motion: true });
@@ -473,7 +473,7 @@ function motion(e) {
   probe.angle = [screen.orientation ? screen.orientation.angle : "-", window.orientation === undefined ? "-" : window.orientation, angle()];
   probe.degrees = degrees;
   probe.value = value;
-  report();
+  showDebug();
 }
 
 // How far the screen is turned, in degrees: 0 upright, 90 turned to the
@@ -489,7 +489,7 @@ function angle() {
 async function sensors() {
   if (typeof DeviceMotionEvent === "undefined") {
     probe.permission = "no DeviceMotionEvent";
-    return report();
+    return showDebug();
   }
   if (typeof DeviceMotionEvent.requestPermission !== "function") return;
   if (["asking", "granted", "denied"].includes(probe.permission)) return;
@@ -502,7 +502,7 @@ async function sensors() {
     // game's fallback stays.
     probe.permission = "failed: " + ((e && e.name) || e);
   }
-  report();
+  showDebug();
 }
 // Where no permission is asked, listen right away.
 if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
@@ -510,9 +510,19 @@ if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.request
   window.addEventListener("devicemotion", motion);
 }
 
-// ---- Diagnosis: #debug in the address shows what the sensor says ----
+// What the page measures about itself (ADR 34): counted since the last
+// report, which goes to gangway on ctl every 2 seconds; `last` for #debug.
+const REPORT = 2000;
+const meter = {
+  since: performance.now(), frames: 0, sent: 0, buffered: 0, hidden: document.hidden,
+  last: { frames: 0, sent: 0, buffered: 0, rtt: null, hidden: false },
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden) meter.hidden = true; });
 
-function report() {
+// ---- Diagnosis: #debug in the address shows what the sensor and the
+// connection say ----
+
+function showDebug() {
   const box = $("debug");
   const on = new URLSearchParams(location.hash.slice(1)).has("debug");
   box.style.display = on ? "block" : "none";
@@ -527,9 +537,11 @@ function report() {
     "angle screen/window/used " + (probe.angle ? probe.angle.join(" / ") : "-"),
     "degrees " + n(probe.degrees) + ", value " + n(probe.value),
     "layout " + (layout ? layout.name : "-") + ", wheels " + wheels.map((w) => w.name).join(" "),
+    "sent " + n(meter.last.sent) + "/s, frames " + n(meter.last.frames) + "/s, buffered " + meter.last.buffered +
+      " B, rtt " + (meter.last.rtt === null ? "-" : n(meter.last.rtt) + " ms") + (meter.last.hidden ? ", was hidden" : ""),
   ].join("\n");
 }
-addEventListener("hashchange", () => { probe.shown = 0; report(); });
+addEventListener("hashchange", () => { probe.shown = 0; showDebug(); });
 
 // ---- Holding the phone ----
 
@@ -566,7 +578,7 @@ for (const type of ["pointerup", "touchend", "click"]) {
     awake();
   }, { capture: true });
 }
-report();
+showDebug();
 
 // ---- The link to gangway ----
 
@@ -585,10 +597,12 @@ async function connect() {
   ctl.binaryType = "arraybuffer";
   const input = pc.createDataChannel("input", { ordered: false, maxRetransmits: 0 });
   let lost = false;
+  let measuring = null;
   const lose = (why) => {
     if (lost) return;
     lost = true;
     welcomed = false;
+    clearInterval(measuring);
     pc.close();
     if (refused) return;
     say(why + "; connecting again…");
@@ -633,6 +647,8 @@ async function connect() {
       // The sensor may have woken since the hello.
       tell({ motion: sensor });
       send(input);
+      clearInterval(measuring);
+      measuring = measure(pc, ctl);
     } else if (message.game) {
       game(message.game);
     } else if ("layout" in message) {
@@ -862,11 +878,48 @@ function screen() {
   box.replaceChildren(...parts);
 }
 
-// The state of the layout's controls, on every frame.
+// The connection's round trip in milliseconds, from the candidate pair in
+// use; null where the browser does not tell.
+async function roundTrip(pc) {
+  try {
+    const stats = await pc.getStats();
+    let pair = null;
+    stats.forEach((s) => {
+      if (s.type === "transport" && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId);
+    });
+    if (!pair) stats.forEach((s) => { if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s; });
+    return pair && typeof pair.currentRoundTripTime === "number" ? pair.currentRoundTripTime * 1000 : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Every 2 seconds, what was counted goes to gangway; until the connection
+// goes. Returns the timer.
+function measure(pc, ctl) {
+  return setInterval(async () => {
+    const now = performance.now();
+    const seconds = Math.max(0.001, (now - meter.since) / 1000);
+    const rtt = await roundTrip(pc);
+    const round = (v) => Math.round(v * 10) / 10;
+    const report = {
+      frames: round(meter.frames / seconds), sent: round(meter.sent / seconds),
+      buffered: meter.buffered, rtt: rtt === null ? null : round(rtt), hidden: meter.hidden || document.hidden,
+    };
+    Object.assign(meter, { since: now, frames: 0, sent: 0, buffered: 0, hidden: document.hidden, last: report });
+    if (ctl.readyState === "open" && welcomed) ctl.send(JSON.stringify({ report }));
+    probe.shown = 0;
+    showDebug();
+  }, REPORT);
+}
+
+// The state of the layout's controls, on every frame, with the phone's
+// time.
 function send(input) {
   let last = 0;
   const frame = (now) => {
     if (input.readyState !== "open" || !welcomed) return;
+    meter.frames++;
     if (now - last >= 16 && playing()) {
       last = now;
       const b = {}, a = {};
@@ -874,7 +927,9 @@ function send(input) {
         if (c.name in buttons) b[c.name] = buttons[c.name];
         if (c.name in axes) a[c.name] = axes[c.name];
       }
-      input.send(JSON.stringify({ seq: seq++, buttons: b, axes: a }));
+      input.send(JSON.stringify({ seq: seq++, t: Math.round(performance.now() * 10) / 10, buttons: b, axes: a }));
+      meter.sent++;
+      meter.buffered = Math.max(meter.buffered, input.bufferedAmount);
     }
     requestAnimationFrame(frame);
   };

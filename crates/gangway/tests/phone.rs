@@ -219,6 +219,23 @@ fn the_player_comes_aboard_and_presses_become_input() {
 }
 
 #[test]
+fn a_page_that_measures_itself_plays_as_before() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    phone.game();
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    // Its report on ctl changes nothing for the game.
+    phone.say(r#"{"report":{"frames":60,"sent":58.5,"buffered":0,"rtt":12.5,"hidden":false}}"#);
+    phone.state_at(r#"{"turn":[0,false]}"#, 1000.0);
+    phone.state_at(r#"{"turn":[1,true]}"#, 1016.7);
+    assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
+    phone.say(r#"{"report":{"frames":0,"sent":0,"hidden":true}}"#);
+    quiet(&mut phone, &input);
+    gangway.stop(served);
+}
+
+#[test]
 fn the_player_names_themself_asks_and_sees_the_state_of_play() {
     let (gangway, input) = Gangway::new(turn(), vec![]);
     let (mut phone, served) = gangway.connect();

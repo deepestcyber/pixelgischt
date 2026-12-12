@@ -241,7 +241,15 @@ opened by the page, with JSON messages
   `{"end":"TICKET"}`, a ticket the page got from harbour
   (`POST /admin/ticket?display=NAME`); gangway has harbour redeem it
   (`POST /api/operator`) and only then sends `End` to the captain. A plain
-  `{"request":"end"}` is ignored. Then, once per tick, gangway brings the phone up to date:
+  `{"request":"end"}` is ignored. Once welcomed, the page reports what it
+  measured about itself every 2 seconds
+  ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)):
+  `{"report":{"frames":59.8,"sent":58.5,"buffered":0,"rtt":12.5,"hidden":false}}`,
+  frames drawn and states sent on `input` per second, the most bytes the
+  browser held back on `input` (`bufferedAmount`), the connection's round
+  trip in milliseconds from `getStats()` (`null` where the browser does
+  not tell), and whether the page was hidden in that time. Fields left out
+  count as 0, `null` or `false`. Then, once per tick, gangway brings the phone up to date:
   - `{"game":{"controller":{"layouts":[...]},"pictures":[{"name":"ship","frames":4,"size":1234}]}}`
     after the welcome and when a game starts; the controller as the
     manifest has it. Each picture follows in binary messages of up to
@@ -271,8 +279,12 @@ opened by the page, with JSON messages
   welcome, when it changes and when a game starts.
 - `input`, unreliable and unordered. Once welcomed, the page sends the state
   of the controls of its layout on every frame, at most every 16 ms:
-  `{"seq":N,"buttons":{"fire":[3,true]},"axes":{"sail":0.5}}`. `seq` counts
-  up; gangway drops a message not newer than the newest it took. A button
+  `{"seq":N,"t":1234.5,"buttons":{"fire":[3,true]},"axes":{"sail":0.5}}`.
+  `seq` counts up; gangway drops a message not newer than the newest it
+  took. `t` is the phone's time when it sent the state, in milliseconds of
+  its own clock (`performance.now()`), for measuring delay
+  ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)); it may be
+  left out. A button
   is `[presses, held]`, its presses counted from the connection's welcome;
   an axis is a slider's, wheel's or rocker's value. Once per tick gangway
   turns the newest state into `Input`s, as the

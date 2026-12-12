@@ -1,6 +1,6 @@
 # Input telemetry
 
-Status: planned
+Status: active
 
 Measure where the players' input waits, along its whole way from the
 phone to the display, and read it live and afterwards
@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The phone: its time in each state, a report, `#debug` | open |
+| 1 | The phone: its time in each state, a report, `#debug` | done |
 | 2 | gangway: counters per phone, relative delay | open |
 | 3 | The captain: the game loop's counters | open |
 | 4 | The sailor: what waits to be written | open |
@@ -28,7 +28,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. The phone
 
-Status: open
+Status: done
 
 Goal: the phone says what it sends and what holds it back.
 
@@ -40,6 +40,24 @@ Goal: the phone says what it sends and what holds it back.
   in that time.
 - `#debug` shows the same, live.
 - The protocol gets the new field and message.
+
+Built:
+
+- Each state carries `t`, `performance.now()` rounded to 0.1 ms. gangway
+  reads it into `State::t` (none from an older page) and the report into
+  `FromPhone::Report`; it does nothing with them yet (part 2).
+- The page counts frames, states sent and the largest `bufferedAmount`
+  after each send, and notes `visibilitychange` to hidden. Every 2 seconds
+  after the welcome it sends `{"report":{...}}` with the rates per second
+  and the round trip of the selected candidate pair
+  (`transport.selectedCandidatePairId`, else the nominated pair that
+  succeeded; `currentRoundTripTime` in milliseconds, `null` where missing).
+  The timer stops with the connection.
+- `#debug` shows a line with the last report.
+- Checked in headless Chromium with a made-up connection: report and
+  states as specified. Headless Chromium runs no animation frames under
+  virtual time, so frames were driven by a timer there. Not yet on a real
+  phone.
 
 ## 2. gangway
 
