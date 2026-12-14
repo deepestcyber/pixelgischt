@@ -839,7 +839,7 @@ fn admins_watch_what_each_captain_measured() {
 
 /// An archive as GitHub makes it: a global pax header naming `commit`,
 /// everything in one top directory.
-fn archive(commit: &str, files: &[(&str, &str)]) -> Vec<u8> {
+fn archive(commit: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut tar = tar::Builder::new(gz);
     let record = format!("comment={commit}\n");
@@ -854,7 +854,7 @@ fn archive(commit: &str, files: &[(&str, &str)]) -> Vec<u8> {
         let mut header = tar::Header::new_gnu();
         header.set_size(content.len() as u64);
         header.set_mode(0o644);
-        tar.append_data(&mut header, format!("top/{path}"), content.as_bytes())
+        tar.append_data(&mut header, format!("top/{path}"), *content)
             .expect("in the test");
     }
     tar.into_inner()
@@ -895,20 +895,57 @@ fn github() -> (String, Archives) {
 const OLD: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEW: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
+/// A PNG file of a grey square `side` pixels across, made by hand with
+/// flate2.
+fn icon(side: u32) -> Vec<u8> {
+    use std::io::Write;
+    let chunk = |png: &mut Vec<u8>, kind: &[u8], data: &[u8]| {
+        png.extend((data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        png.extend(kind);
+        png.extend(data);
+        png.extend(crc.sum().to_be_bytes());
+    };
+    let mut header = Vec::new();
+    header.extend(side.to_be_bytes());
+    header.extend(side.to_be_bytes());
+    header.extend([8, 0, 0, 0, 0]);
+    let mut rows = Vec::new();
+    for _ in 0..side {
+        rows.push(0);
+        rows.extend(std::iter::repeat_n(0x40, side as usize));
+    }
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    zlib.write_all(&rows).expect("in the test");
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &header);
+    chunk(&mut png, b"IDAT", &zlib.finish().expect("in the test"));
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
 fn race(commit: &str, name: &str) -> Vec<u8> {
     archive(
         commit,
         &[
             (
                 "race/pixelgischt.toml",
-                &format!("name = \"{name}\"\nentry = \"main.luau\"\nplayers = [2, 4]\n"),
+                format!(
+                    "name = \"{name}\"\nentry = \"main.luau\"\nplayers = [2, 4]\n\
+                     description = \"{name} round the buoys.\"\nauthors = [\"Anna\", \"Bo\"]\n\
+                     instructions = \"Steer.\\nFire.\"\nicon = \"icon.png\"\n"
+                )
+                .as_bytes(),
             ),
-            ("race/main.luau", "-- race"),
+            ("race/icon.png", &icon(16)),
+            ("race/main.luau", b"-- race"),
             (
                 "idle/pixelgischt.toml",
-                "name = \"Idle\"\nentry = \"i.luau\"\nplayers = [1, 1]\n",
+                b"name = \"Idle\"\nentry = \"i.luau\"\nplayers = [1, 1]\n",
             ),
-            ("idle/i.luau", "-- idle"),
+            ("idle/i.luau", b"-- idle"),
         ],
     )
 }
@@ -974,6 +1011,13 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         "<header>Idle</header>",
         "follows its branch",
         "1 player",
+        // What the games say of themselves (ADR 35).
+        "Race round the buoys.",
+        "by Anna, Bo",
+        "<summary>How to play</summary>",
+        "Steer.\nFire.",
+        "width=\"64\" height=\"64\"",
+        "<span class=\"icon none\">",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
     }
@@ -1027,6 +1071,25 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         .collect();
     let (race_id, idle_id) = (ids[0].clone(), ids.last().unwrap().clone());
     assert_ne!(race_id, idle_id);
+    // The icons, for admins only; none for a game without.
+    let race_icon = format!("{base}/admin/games/{race_id}/icon");
+    assert!(page.contains(&format!("src=\"/admin/games/{race_id}/icon\"")));
+    let mut response = agent()
+        .get(&race_icon)
+        .header("Cookie", &format!("harbour_session={session}"))
+        .call()
+        .unwrap();
+    assert_eq!(response.headers().get("Content-Type").unwrap(), "image/png");
+    assert_eq!(response.body_mut().read_to_vec().unwrap(), icon(16));
+    assert_eq!(get(&race_icon, None).status, 403);
+    assert_eq!(
+        get(
+            &format!("{base}/admin/games/{idle_id}/icon"),
+            Some(&session)
+        )
+        .status,
+        404
+    );
     // The pinned entry moves on only when asked.
     archives.lock().unwrap().insert(
         "/anna/games/archive/main.tar.gz".into(),
@@ -1048,6 +1111,11 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         format!("anna/games/race@{NEW}")
     );
     assert_eq!(list["games"][0]["name"], "Race 2");
+    assert!(
+        get(&games_url, Some(&session))
+            .body
+            .contains("Race 2 round the buoys.")
+    );
     // Hidden from the offer, still the figurehead of hall.
     assert_eq!(
         post(

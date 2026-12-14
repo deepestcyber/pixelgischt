@@ -341,6 +341,7 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
         commit: "0123456789abcdef0123456789abcdef01234567".into(),
         name: "Race".into(),
         players: [2, 4],
+        about: pixelgischt::quarters::About::default(),
     };
     let id = harbour.add_game(&checked, false).unwrap();
     let (((status, _), version), waited) = waiting.join().unwrap();

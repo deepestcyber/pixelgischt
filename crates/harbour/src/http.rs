@@ -112,7 +112,7 @@ where
 pub(crate) struct Reply {
     pub(crate) status: u16,
     kind: &'static str,
-    body: String,
+    body: Vec<u8>,
     headers: Vec<(&'static str, String)>,
 }
 
@@ -121,7 +121,7 @@ impl Reply {
         Reply {
             status,
             kind: "application/json",
-            body: serde_json::to_string(value).expect("plain structs encode"),
+            body: serde_json::to_vec(value).expect("plain structs encode"),
             headers: Vec::new(),
         }
     }
@@ -134,7 +134,7 @@ impl Reply {
         Reply {
             status,
             kind: "text/plain",
-            body: String::new(),
+            body: Vec::new(),
             headers: Vec::new(),
         }
     }
@@ -158,6 +158,16 @@ impl Reply {
         Reply {
             status: 200,
             kind: "text/html; charset=utf-8",
+            body: body.into_bytes(),
+            headers: Vec::new(),
+        }
+    }
+
+    /// A PNG file.
+    pub(crate) fn png(body: Vec<u8>) -> Reply {
+        Reply {
+            status: 200,
+            kind: "image/png",
             body,
             headers: Vec::new(),
         }

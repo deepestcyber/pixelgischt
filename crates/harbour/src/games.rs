@@ -3,7 +3,8 @@
 //! the commit it had when entered or moved, or following its branch or
 //! tag. harbour loads each entry when it is entered or checked again, reads
 //! its manifest and keeps the game's name and players; an entry whose game
-//! does not load is refused. It loads into a directory of its own and
+//! does not load is refused. It also keeps what the game says of itself
+//! (ADR 35), for the office. It loads into a directory of its own and
 //! removes it afterwards: harbour serves no games.
 //!
 //! Every entry is on offer at every installation, unless hidden. Each
@@ -17,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pixelgischt::games::{Games, Listed};
 use pixelgischt::loader::{Loader, LoaderError, Reference};
 use pixelgischt::login::hex;
+use pixelgischt::quarters::About;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -65,6 +67,11 @@ pub struct Entry {
     /// What the manifest said then.
     pub name: String,
     pub players: [u32; 2],
+    pub description: String,
+    pub authors: Vec<String>,
+    pub instructions: String,
+    /// The side of its icon in pixels, if it has one.
+    pub icon: Option<u32>,
     pub hidden: bool,
     /// When it was loaded last, in seconds since the Unix epoch.
     pub checked: i64,
@@ -87,6 +94,13 @@ impl Entry {
     /// The commit, short, as GitHub shows it.
     pub fn short_commit(&self) -> &str {
         self.commit.get(..7).unwrap_or(&self.commit)
+    }
+
+    /// The side its icon is shown at: the largest whole multiple of its
+    /// side up to 64 pixels, so that its pixels stay square.
+    pub fn icon_shown(&self) -> u32 {
+        self.icon
+            .map_or(64, |side| side * (64 / side.max(1)).max(1))
     }
 
     /// How many play: `2 players`, `1 to 4 players`.
@@ -116,6 +130,7 @@ pub struct Checked {
     pub commit: String,
     pub name: String,
     pub players: [u32; 2],
+    pub about: About,
 }
 
 /// Loads the game `text` names from `site` and reads its manifest; one that
@@ -126,14 +141,23 @@ pub fn check(site: &str, text: &str, following: bool) -> Result<Checked, GameErr
         return Err(GameError::FollowsCommit(reference.to_string()));
     }
     let dir = scratch();
-    let loaded = Loader::with_site(dir.clone(), site).load(&reference);
+    let loaded = Loader::with_site(dir.clone(), site)
+        .load(&reference)
+        .and_then(|game| {
+            let about = game
+                .manifest
+                .about(&game.dir)
+                .map_err(|e| LoaderError::Manifest(reference.to_string(), e))?;
+            Ok((game, about))
+        });
     let _ = std::fs::remove_dir_all(&dir);
-    let game = loaded?;
+    let (game, about) = loaded?;
     Ok(Checked {
         reference,
         commit: game.commit,
         name: game.manifest.name,
         players: game.manifest.players,
+        about,
     })
 }
 
@@ -170,9 +194,11 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
         return Err(GameError::Full);
     }
     let reference = checked.reference.to_string();
+    let about = &checked.about;
     let inserted = connection.execute(
-        "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+        "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked,
+             description, authors, instructions, icon)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)",
         params![
             reference,
             following,
@@ -180,7 +206,11 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
             checked.name,
             checked.players[0],
             checked.players[1],
-            now()
+            now(),
+            about.description,
+            about.authors.join("\n"),
+            about.instructions,
+            about.icon.as_deref()
         ],
     );
     match inserted {
@@ -193,8 +223,10 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
 /// Entry `id` loaded anew as `checked`: a pinned one moves on to its
 /// commit.
 pub fn update(db: &Database, id: i64, checked: &Checked) -> Result<(), GameError> {
+    let about = &checked.about;
     let changed = db.lock().execute(
-        "UPDATE games SET commit_id = ?2, name = ?3, fewest = ?4, most = ?5, checked = ?6
+        "UPDATE games SET commit_id = ?2, name = ?3, fewest = ?4, most = ?5, checked = ?6,
+             description = ?7, authors = ?8, instructions = ?9, icon = ?10
          WHERE id = ?1",
         params![
             id,
@@ -202,7 +234,11 @@ pub fn update(db: &Database, id: i64, checked: &Checked) -> Result<(), GameError
             checked.name,
             checked.players[0],
             checked.players[1],
-            now()
+            now(),
+            about.description,
+            about.authors.join("\n"),
+            about.instructions,
+            about.icon.as_deref()
         ],
     )?;
     if changed == 0 {
@@ -233,10 +269,14 @@ pub fn remove(db: &Database, id: i64) -> Result<(), GameError> {
     Ok(())
 }
 
-const COLUMNS: &str =
-    "SELECT id, reference, following, commit_id, name, fewest, most, hidden, checked FROM games";
+/// The icon's width is the 4 bytes after the PNG signature, the IHDR
+/// chunk's length and type: harbour reads its side without the rest.
+const COLUMNS: &str = "SELECT id, reference, following, commit_id, name, fewest, most, hidden, \
+     checked, description, authors, instructions, substr(icon, 17, 4) FROM games";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
+    let authors: String = r.get(10)?;
+    let width: Option<Vec<u8>> = r.get(12)?;
     Ok(Entry {
         id: r.get(0)?,
         reference: r.get(1)?,
@@ -244,9 +284,26 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
         commit: r.get(3)?,
         name: r.get(4)?,
         players: [r.get(5)?, r.get(6)?],
+        description: r.get(9)?,
+        authors: authors.lines().map(str::to_string).collect(),
+        instructions: r.get(11)?,
+        icon: width.and_then(|w| {
+            <[u8; 4]>::try_from(w.as_slice())
+                .ok()
+                .map(u32::from_be_bytes)
+        }),
         hidden: r.get(7)?,
         checked: r.get(8)?,
     })
+}
+
+/// The icon of entry `id`: its PNG file, if it has one.
+pub fn icon(db: &Database, id: i64) -> Result<Option<Vec<u8>>, GameError> {
+    Ok(db
+        .lock()
+        .query_row("SELECT icon FROM games WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .flatten())
 }
 
 /// All entries, the oldest first.
@@ -330,6 +387,52 @@ mod tests {
             commit: commit.into(),
             name: name.into(),
             players: [1, 4],
+            about: About::default(),
+        }
+    }
+
+    /// A PNG file's start, `side` pixels square: harbour reads no further.
+    fn png(side: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend(side.to_be_bytes());
+        bytes.extend(side.to_be_bytes());
+        bytes.extend([8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    #[test]
+    fn entries_keep_what_their_games_say_of_themselves() {
+        let db = Database::in_memory().unwrap();
+        let mut race = checked("anna/games/race@main", COMMIT, "Race");
+        race.about = About {
+            description: "Round the buoys.".into(),
+            authors: vec!["Anna".into(), "Bo Ström".into()],
+            instructions: "Steer.\n\nFire.".into(),
+            icon: Some(std::sync::Arc::new(png(16))),
+        };
+        let id = add(&db, &race, false).unwrap();
+        let entry = get(&db, id).unwrap().unwrap();
+        assert_eq!(entry.description, "Round the buoys.");
+        assert_eq!(entry.authors, ["Anna", "Bo Ström"]);
+        assert_eq!(entry.instructions, "Steer.\n\nFire.");
+        assert_eq!((entry.icon, entry.icon_shown()), (Some(16), 64));
+        assert_eq!(icon(&db, id).unwrap(), Some(png(16)));
+        // Loaded anew, it says what it says then: here nothing.
+        update(&db, id, &checked("anna/games/race@main", NEWER, "Race")).unwrap();
+        let entry = get(&db, id).unwrap().unwrap();
+        assert_eq!(
+            (entry.description.as_str(), entry.authors.len(), entry.icon),
+            ("", 0, None)
+        );
+        assert_eq!(icon(&db, id).unwrap(), None);
+        assert_eq!(icon(&db, 9999).unwrap(), None);
+        // Shown at whole multiples.
+        for (side, shown) in [(8, 64), (24, 48), (40, 40), (64, 64)] {
+            let entry = Entry {
+                icon: Some(side),
+                ..entry.clone()
+            };
+            assert_eq!(entry.icon_shown(), shown, "{side}");
         }
     }
 

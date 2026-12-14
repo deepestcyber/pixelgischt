@@ -6,12 +6,33 @@
 {%- for g in games %}
 <article class="card">
 <header>{{ g.name }}{% if g.hidden %} <small>(hidden)</small>{% endif %}</header>
+<div class="about">
+{%- if g.icon.is_some() %}
+<img class="icon" src="/admin/games/{{ g.id }}/icon" alt="" width="{{ g.icon_shown() }}" height="{{ g.icon_shown() }}">
+{%- else %}
+<span class="icon none"></span>
+{%- endif %}
+<div>
+{%- if !g.description.is_empty() %}
+<p>{{ g.description }}</p>
+{%- endif %}
+{%- if !g.authors.is_empty() %}
+<p><small>by {{ g.authors.join(", ") }}</small></p>
+{%- endif %}
+</div>
+</div>
 <dl class="facts">
 <dt>From</dt><dd><code>{{ g.reference }}</code></dd>
 <dt>Commit</dt><dd><code>{{ g.short_commit() }}</code></dd>
 <dt>Plays</dt><dd>{{ g.players_text() }}</dd>
 <dt>Kind</dt><dd>{% if g.following %}follows its branch{% else %}pinned{% endif %}</dd>
 </dl>
+{%- if !g.instructions.is_empty() %}
+<details>
+<summary>How to play</summary>
+<p class="instructions">{{ g.instructions }}</p>
+</details>
+{%- endif %}
 <nav class="links">
 <form method="post" action="/admin/games/{{ g.id }}/load">
 <button class="secondary">{% if g.following %}Check again{% else %}Move on to the newest{% endif %}</button>

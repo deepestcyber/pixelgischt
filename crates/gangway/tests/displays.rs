@@ -91,6 +91,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
         commit: "0123456789abcdef0123456789abcdef01234567".into(),
         name: "Race".into(),
         players: [2, 4],
+        about: pixelgischt::quarters::About::default(),
     };
     let id = harbour.add_game(&checked, false).unwrap();
     let second = games.recv_timeout(Duration::from_secs(5)).unwrap();

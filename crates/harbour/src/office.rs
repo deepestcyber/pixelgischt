@@ -155,6 +155,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         )
         .route("/admin/games", get(games_page).post(add_game))
         .route("/admin/games/{id}/load", post(load_game))
+        .route("/admin/games/{id}/icon", get(game_icon))
         .route("/admin/games/{id}/hidden", post(hide_game))
         .route("/admin/games/{id}/remove", post(remove_game))
         .route("/admin/admins", get(admins_page).post(add_admin))
@@ -627,6 +628,22 @@ async fn load_game(
                 "",
                 false,
             ),
+        }
+    })
+    .await
+}
+
+/// Entry `id`'s icon, as its game had it when loaded last.
+async fn game_icon(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::icon(&harbour.db, id) {
+            Ok(Some(png)) => Reply::png(png),
+            Ok(None) => not_here("No such icon."),
+            Err(e) => trouble(e),
         }
     })
     .await

@@ -266,6 +266,41 @@ article.card.row button {
   width: auto;
 }
 
+/* What a game says of itself (ADR 35): its icon, pixel art scaled by
+   whole multiples, a plain square where it has none, and its text. */
+.about {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+.about > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.about p {
+  margin-bottom: 0.25rem;
+}
+.icon {
+  flex: none;
+  image-rendering: pixelated;
+}
+.icon.none {
+  display: block;
+  box-sizing: border-box;
+  width: 64px;
+  height: 64px;
+  border: var(--pg-line) solid var(--pg-forest);
+}
+.instructions {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+details + .links {
+  margin-top: 1rem;
+}
+
 .warn {
   color: var(--pg-yellow);
 }

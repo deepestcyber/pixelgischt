@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The manifest: fields, bounds, interface | done |
 | 2 | The captain and gangway: to the phones | done |
 | 3 | The phones: list, lobby, instructions on the controller | done |
-| 4 | harbour's office: kept and shown | open |
+| 4 | harbour's office: kept and shown | done |
 | 5 | The shipped games described | open |
 
 ## 1. The manifest
@@ -117,7 +117,7 @@ the page); harbour's test checks that the page has the pieces.
 
 ## 4. harbour's office
 
-Status: open
+Status: done
 
 Goal: admins see what they offer.
 
@@ -126,6 +126,15 @@ Goal: admins see what they offer.
 - The games page: icon, description and authors on each card, the
   instructions behind a fold.
 - Tests: entering and checking keep them; the page shows them.
+
+Built: migration 6 adds `description`, `authors` (one per line),
+`instructions` and `icon` (the PNG file) to `games`; entries from before
+say nothing until loaded again. `games::check` reads them with the
+manifest before the game's directory goes, `add` and `update` keep them.
+The games page shows on each card the icon, from `/admin/games/{id}/icon`
+(admins only, sized to the largest whole multiple of its side up to 64
+pixels, its side read from the PNG's header), description and authors,
+and the instructions under "How to play". Looked at at phone width.
 
 ## 5. The shipped games described
 

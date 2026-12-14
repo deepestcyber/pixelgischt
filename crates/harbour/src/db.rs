@@ -80,6 +80,12 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE installations
         ADD COLUMN figurehead INTEGER REFERENCES games (id) ON DELETE SET NULL;",
+    // 6: what each game says of itself, from its manifest when it was
+    // loaded last (ADR 35, plan 0012 part 4); the authors one per line.
+    "ALTER TABLE games ADD COLUMN description TEXT NOT NULL DEFAULT '';
+    ALTER TABLE games ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+    ALTER TABLE games ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+    ALTER TABLE games ADD COLUMN icon BLOB;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -236,6 +242,28 @@ mod tests {
             .query_row("SELECT count(*) FROM displays", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn games_entered_before_they_could_say_anything_say_nothing() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate(&mut connection, &MIGRATIONS[..5]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked)
+                 VALUES ('anna/race', 1, 'c', 'Race', 1, 2, 0, 9)",
+                [],
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let row: (String, String, String, Option<Vec<u8>>) = connection
+            .query_row(
+                "SELECT description, authors, instructions, icon FROM games",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (String::new(), String::new(), String::new(), None));
     }
 
     #[test]
