@@ -98,6 +98,12 @@ pub struct Config {
     #[arg(long, value_name = "FILE")]
     pub stats: Option<PathBuf>,
 
+    /// A file to write what the captain measures to, as lines of JSON, to
+    /// read a game night afterwards (ADR 34): every phone, the game loop and
+    /// every sailor, once a second or so. Appended to. By default none.
+    #[arg(long, value_name = "FILE")]
+    pub trace: Option<PathBuf>,
+
     /// The file with the captain's key, made at the first start; by default
     /// `$XDG_STATE_HOME/pixelgischt/captain.key`, or under
     /// `~/.local/state` without that variable.
@@ -336,6 +342,8 @@ mod tests {
             "0.0.0.0:3",
             "--stats",
             "/var/totals",
+            "--trace",
+            "/var/trace.jsonl",
             "--key",
             "/etc/captain.key",
         ])
@@ -358,6 +366,7 @@ mod tests {
                 announce: None,
                 announce_phones: None,
                 stats: Some("/var/totals".into()),
+                trace: Some("/var/trace.jsonl".into()),
                 key: Some("/etc/captain.key".into()),
                 command: None,
             }
@@ -366,6 +375,8 @@ mod tests {
             parse(&["--key", "k", "key"]).unwrap().command,
             Some(Command::Key)
         );
+        // No trace unless asked for.
+        assert_eq!(parse(&[]).unwrap().trace, None);
         assert!(parse(&["--tick-rate", "0"]).is_err());
         assert!(parse(&["--tick-rate", "1001"]).is_err());
         let harboured = parse(&[

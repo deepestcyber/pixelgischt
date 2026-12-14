@@ -15,6 +15,7 @@ use pixelgischt::protocol::{
 };
 
 use crate::crew::{Crew, Joined, SailorId};
+use crate::logbook::Logbook;
 
 /// How often the batch writer looks whether to stop.
 const LOOK: Duration = Duration::from_millis(50);
@@ -50,6 +51,7 @@ impl From<io::Error> for SailorError {
 pub fn serve(
     link: Link,
     crew: &Crew,
+    logbook: &Logbook,
     silent: Duration,
     stop: &AtomicBool,
 ) -> Result<(), SailorError> {
@@ -107,7 +109,7 @@ pub fn serve(
     let gone = AtomicBool::new(false);
     let served = thread::scope(|scope| {
         let listener = scope.spawn(|| {
-            let heard = listen(&mut input, &out, crew, id);
+            let heard = listen(&mut input, &out, crew, logbook, (id, &name));
             gone.store(true, Ordering::Relaxed);
             heard
         });
@@ -152,13 +154,15 @@ pub fn refuse_plain(link: Link, silent: Duration) -> Result<(), SailorError> {
     Err(SailorError::Plain)
 }
 
-/// Answers the pings of sailor `id` and takes its tallies and watches,
-/// until it closes the connection or falls silent.
+/// Answers the pings of sailor `id` and takes its tallies and watches, the
+/// watches into `logbook` too, until it closes the connection or falls
+/// silent.
 fn listen(
     input: &mut impl io::Read,
     out: &Mutex<impl Write>,
     crew: &Crew,
-    id: SailorId,
+    logbook: &Logbook,
+    (id, name): (SailorId, &str),
 ) -> Result<(), SailorError> {
     loop {
         match read_frame::<Report>(input).map_err(silence)? {
@@ -175,7 +179,10 @@ fn listen(
                 out.flush()?;
             }
             Some(Report::Tally { pixels, bytes }) => crew.tally(id, pixels, bytes),
-            Some(Report::Watch(watch)) => crew.watch(id, watch),
+            Some(Report::Watch(watch)) => {
+                logbook.sailor(name, &watch);
+                crew.watch(id, watch);
+            }
             Some(Report::Hello { .. }) => return Err(SailorError::HelloAgain),
         }
     }
@@ -258,6 +265,15 @@ mod tests {
         crew: Arc<Crew>,
         stop: Arc<AtomicBool>,
     ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
+        muster_logged(crew, Arc::new(Logbook::new()), stop)
+    }
+
+    /// The same, writing to `logbook`.
+    fn muster_logged(
+        crew: Arc<Crew>,
+        logbook: Arc<Logbook>,
+        stop: Arc<AtomicBool>,
+    ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
@@ -265,6 +281,7 @@ mod tests {
             serve(
                 Link::plain(stream),
                 &crew,
+                &logbook,
                 Duration::from_millis(200),
                 &stop,
             )
@@ -425,7 +442,11 @@ mod tests {
     #[test]
     fn takes_the_sailors_tallies_under_its_name() {
         let crew = crew();
-        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        let trace = std::env::temp_dir().join(format!("captain-sailor-{}", std::process::id()));
+        let _ = std::fs::remove_file(&trace);
+        let logbook = Arc::new(Logbook::tracing(&trace).unwrap());
+        let (mut sailor, handle) =
+            muster_logged(Arc::clone(&crew), logbook, Arc::new(AtomicBool::new(false)));
         hello_as(&mut sailor, VERSION, "anna");
         assert!(matches!(next(&mut sailor), Order::Welcome { .. }));
         write_frame(
@@ -447,6 +468,13 @@ mod tests {
         write_frame(&mut sailor, &Report::Ping { sent: 1 }).unwrap();
         while !matches!(next(&mut sailor), Order::Pong { .. }) {}
         assert_eq!(crew.watches(), [("anna".to_string(), watch)]);
+        // And into the trace, under its name.
+        let line = std::fs::read_to_string(&trace).unwrap();
+        assert!(
+            line.contains(r#""kind":"sailor","name":"anna","batches":100"#),
+            "{line}"
+        );
+        let _ = std::fs::remove_file(&trace);
         let roster = crew.roster();
         assert_eq!(roster.len(), 1);
         assert_eq!(

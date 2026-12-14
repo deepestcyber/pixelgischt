@@ -16,6 +16,8 @@ pixelgischt = { workspace = true, features = ["link"] }
 # Its certificate for the sailors' TLS, made at each start (ADR 31).
 rcgen.workspace = true
 serde.workspace = true
+# The trace file, as lines of JSON (ADR 34).
+serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 

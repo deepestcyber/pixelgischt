@@ -106,6 +106,16 @@ fn main() -> anyhow::Result<()> {
         .with_context(|| format!("listening for input on {}", config.input))?;
     // Stopping the process stops the captain: SIGINT or SIGTERM, below.
     let stop = Arc::new(AtomicBool::new(false));
+    // What the captain measures (ADR 34), into a trace when asked for.
+    let logbook = Arc::new(match &config.trace {
+        Some(path) => {
+            let logbook = Logbook::tracing(path)
+                .with_context(|| format!("opening the trace {}", path.display()))?;
+            println!("captain: tracing to {}", path.display());
+            logbook
+        }
+        None => Logbook::new(),
+    });
     let (send, input) = mpsc::sync_channel(CALLS);
     {
         let send = send.clone();
@@ -159,8 +169,16 @@ fn main() -> anyhow::Result<()> {
                 .context("starting the position thread")?;
         }
         let harbour = Harbour { dock, position };
-        gangway::start(&harbour, &displays, config.tick_rate, &notice, send, &stop)
-            .context("starting gangway")?;
+        gangway::start(
+            &harbour,
+            &displays,
+            config.tick_rate,
+            &notice,
+            send,
+            &logbook,
+            &stop,
+        )
+        .context("starting gangway")?;
     } else {
         println!("captain: no harbour; players play through the input port only");
     }
@@ -172,12 +190,12 @@ fn main() -> anyhow::Result<()> {
     let crew = Arc::new(Crew::new(Instant::now(), station));
     crew.restore(totals);
     {
-        let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
+        let (crew, logbook, stop) = (Arc::clone(&crew), Arc::clone(&logbook), Arc::clone(&stop));
         // With harbour, every sailor gets the pin from there.
         let tls_only = config.harbour.is_some();
         thread::Builder::new()
             .name("muster".into())
-            .spawn(move || welcome(muster, &sailors, tls_only, &crew, &stop))
+            .spawn(move || welcome(muster, &sailors, tls_only, &crew, &logbook, &stop))
             .context("starting the muster thread")?;
     }
     {
@@ -201,7 +219,6 @@ fn main() -> anyhow::Result<()> {
             .spawn(move || stats::run(&crew, &notice, stats_file.as_deref(), &stop))
             .context("starting the stats thread")?;
     }
-    let logbook = Logbook::new();
     let launch = bridge::spawn(helm);
     let bridge = Bridge {
         launch: &launch,
@@ -224,6 +241,7 @@ fn welcome(
     sailors: &Captain,
     tls_only: bool,
     crew: &Arc<Crew>,
+    logbook: &Arc<Logbook>,
     stop: &Arc<AtomicBool>,
 ) {
     for stream in muster.incoming() {
@@ -237,7 +255,12 @@ fn welcome(
         let peer = stream
             .peer_addr()
             .map_or_else(|_| "?".to_string(), |a| a.to_string());
-        let (crew, stop, sailors) = (Arc::clone(crew), Arc::clone(stop), sailors.clone());
+        let (crew, logbook, stop, sailors) = (
+            Arc::clone(crew),
+            Arc::clone(logbook),
+            Arc::clone(stop),
+            sailors.clone(),
+        );
         let spawned = thread::Builder::new()
             .name(format!("sailor-{peer}"))
             .spawn(move || {
@@ -261,7 +284,7 @@ fn welcome(
                 let _ = link.socket().set_write_timeout(None);
                 let plain = if link.is_tls() { "" } else { ", without TLS" };
                 println!("captain: sailor {peer} logs in{plain}");
-                match sailor::serve(link, &crew, SILENCE, &stop) {
+                match sailor::serve(link, &crew, &logbook, SILENCE, &stop) {
                     Ok(()) => println!("captain: sailor {peer} done"),
                     Err(e) => eprintln!("captain: sailor {peer}: {e}"),
                 }

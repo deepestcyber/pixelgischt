@@ -20,6 +20,7 @@ use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
 
 use crate::bridge::{Call, Displays};
+use crate::logbook::Logbook;
 use crate::position::Position;
 
 /// How often the mirror looks whether it is to stop.
@@ -131,15 +132,18 @@ impl Notice {
 /// Hands the phones' hails to the bridge on `calls`. Input that finds the
 /// channel full is dropped: it would be stale by the time the bridge took
 /// it. A player coming aboard or asking for something waits for room.
-/// What gangway measured is not used yet (plan 0011, part 5).
-pub fn deck(calls: SyncSender<Call>) -> Deck {
+/// What gangway measured goes into `logbook`.
+pub fn deck(calls: SyncSender<Call>, logbook: Arc<Logbook>) -> Deck {
     Arc::new(move |hail| match hail {
         Hail::Input(input) => match calls.try_send(Call::Input(input)) {
             Ok(()) => Handed::Taken,
             Err(TrySendError::Full(_)) => Handed::Dropped,
             Err(TrySendError::Disconnected(_)) => Handed::Gone,
         },
-        Hail::Telemetry(_) => Handed::Taken,
+        Hail::Telemetry(sample) => {
+            logbook.phone(&sample);
+            Handed::Taken
+        }
         Hail::Aboard {
             player,
             display,
@@ -234,6 +238,7 @@ pub fn start(
     rate: u32,
     notice: &Arc<Notice>,
     calls: SyncSender<Call>,
+    logbook: &Arc<Logbook>,
     stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
     let board = Arc::new(Board::new());
@@ -253,7 +258,11 @@ pub fn start(
     }
     {
         let dock = harbour.dock.clone();
-        let (position, deck, stop) = (Arc::clone(&harbour.position), deck(calls), Arc::clone(stop));
+        let (position, deck, stop) = (
+            Arc::clone(&harbour.position),
+            deck(calls, Arc::clone(logbook)),
+            Arc::clone(stop),
+        );
         let displays = Arc::clone(displays);
         let listed = move |listing: Listing| chart(&displays, listing);
         let ip = move || position.phones();
@@ -420,7 +429,9 @@ mod tests {
     #[test]
     fn the_deck_hands_hails_to_the_bridge() {
         let (calls, bridge) = mpsc::sync_channel(CALLS);
-        let deck = deck(calls);
+        let trace = std::env::temp_dir().join(format!("captain-deck-{}", std::process::id()));
+        let _ = std::fs::remove_file(&trace);
+        let deck = deck(calls, Arc::new(Logbook::tracing(&trace).unwrap()));
         assert_eq!(
             deck(Hail::Aboard {
                 player: 1,
@@ -438,9 +449,20 @@ mod tests {
         );
         assert_eq!(deck(Hail::Input(turn(1))), Handed::Taken);
         assert_eq!(
-            deck(Hail::Telemetry(gangway::meter::Sample::default())),
+            deck(Hail::Telemetry(gangway::meter::Sample {
+                player: 1,
+                received: 60,
+                ..gangway::meter::Sample::default()
+            })),
             Handed::Taken
         );
+        // What gangway measured goes into the trace, not to the bridge.
+        let line = std::fs::read_to_string(&trace).unwrap();
+        assert!(
+            line.contains(r#""kind":"phone","player":1,"received":60"#),
+            "{line}"
+        );
+        let _ = std::fs::remove_file(&trace);
         assert_eq!(
             bridge.try_iter().collect::<Vec<_>>(),
             [
@@ -470,7 +492,7 @@ mod tests {
     #[test]
     fn input_that_finds_the_bridge_behind_is_dropped_and_requests_wait() {
         let (calls, bridge) = mpsc::sync_channel(2);
-        let deck = deck(calls);
+        let deck = deck(calls, Arc::new(Logbook::new()));
         for player in 1..=2 {
             assert_eq!(deck(Hail::Input(turn(player))), Handed::Taken);
         }

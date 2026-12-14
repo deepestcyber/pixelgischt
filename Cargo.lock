@@ -413,6 +413,7 @@ dependencies = [
  "rcgen",
  "sailor",
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
 ]

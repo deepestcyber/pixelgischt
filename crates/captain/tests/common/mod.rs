@@ -175,7 +175,7 @@ impl Captain {
                     let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
                     let handle = thread::spawn(move || {
                         // A sailor shut down by the test ends with an error.
-                        let _ = serve(Link::plain(stream), &crew, SILENCE, &stop);
+                        let _ = serve(Link::plain(stream), &crew, &Logbook::new(), SILENCE, &stop);
                     });
                     serving.lock().unwrap().push(handle);
                 }
@@ -236,7 +236,7 @@ impl Captain {
                     let stream = stream.unwrap();
                     let (crew, stop) = (Arc::clone(&crew), Arc::clone(&stop));
                     let handle = thread::spawn(move || {
-                        let _ = serve(Link::plain(stream), &crew, SILENCE, &stop);
+                        let _ = serve(Link::plain(stream), &crew, &Logbook::new(), SILENCE, &stop);
                     });
                     serving.lock().unwrap().push(handle);
                 }

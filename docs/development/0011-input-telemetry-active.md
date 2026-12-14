@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | gangway: counters per phone, relative delay | done |
 | 3 | The captain: the game loop's counters | done |
 | 4 | The sailor: late batches, the length of a round | done |
-| 5 | The trace file | open |
+| 5 | The trace file | done |
 | 6 | Live in harbour's office | open |
 | 7 | A game night, read | open |
 
@@ -155,7 +155,7 @@ Built:
 
 ## 5. The trace file
 
-Status: open
+Status: done
 
 Goal: a game night to read afterwards.
 
@@ -163,6 +163,27 @@ Goal: a game night to read afterwards.
 - One JSON line per sample: phone, game loop, sailor, each with its time
   and kind. Appended, so a restart adds to the file.
 - A short note in the docs on reading it (such as with `jq`).
+
+Built:
+
+- `--trace FILE` on the captain, appended to and made if missing; the
+  captain says so at its start and does not start when the file cannot
+  be opened.
+- The logbook writes each sample as one line, written whole, so that the
+  threads' lines do not mix: `time` (Unix ms), `kind` (`phone`, `loop`,
+  `sailor`) and the sample's fields, a sailor's with its `name`. A failing
+  write is told once, and again when writing works again; the captain
+  goes on.
+- The phones' samples come in through the deck, the game loop's from the
+  bridge, the sailors' watches from serving each sailor.
+- `serde_json` became a dependency of the captain; it was in the
+  workspace already, through gangway.
+- [trace.md](../trace.md) says what the lines hold and how to read them
+  with `jq`.
+- Tests: every kind as a line, a restart adding to the file, threads
+  writing at once, a file that cannot be made; the deck and a served
+  sailor writing to the trace; the option. Tried with drydock, the
+  captain and a sailor: lines of the game loop and the sailor.
 
 ## 6. Live in harbour's office
 
