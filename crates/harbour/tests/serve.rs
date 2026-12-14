@@ -115,6 +115,16 @@ fn serves_the_page_and_the_titles_of_the_displays_entered() {
     let (status, page) = get(&format!("{base}/d/hall"), None);
     assert_eq!(status, 200);
     assert!(page.contains("RTCPeerConnection"));
+    // What the games say of themselves (ADR 35): the message, the icons by
+    // gangway's name for them, the instructions on the controller.
+    for part in [
+        "message.about",
+        "const ICON = \"icon:\"",
+        "id=\"help\"",
+        "id=\"rules\"",
+    ] {
+        assert!(page.contains(part), "{part}");
+    }
     // The controller has harbour's fonts, from harbour itself.
     for font in [
         "/static/fonts/jersey-10-latin-400-normal.woff2",

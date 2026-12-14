@@ -70,7 +70,24 @@
   #screen input:focus { outline: none; border-color: var(--primary); }
   #screen .item { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
   #screen .item canvas { height: 1.6em; }
-  #leave { position: absolute; right: 6px; top: 6px; z-index: 3; font-size: 14px; padding: 6px 10px; display: none; }
+  #corner { position: absolute; right: 6px; top: 6px; z-index: 3; display: none; gap: 6px; }
+  #corner button { font-size: 14px; padding: 6px 10px; }
+  #help { font: 700 14px "Hack", monospace; padding: 6px 10px; border: var(--line) solid var(--primary);
+    border-radius: 0; background: var(--dark); color: var(--primary); }
+  /* What a game says of itself (ADR 35): its icon, pixel art scaled by whole
+     multiples; a plain square where it has none. */
+  .icon { flex: none; box-sizing: border-box; image-rendering: pixelated; display: block; }
+  .icon.none { border: var(--line) solid var(--forest); }
+  #screen .game { display: flex; gap: 12px; align-items: flex-start; flex: 1; min-width: 0; }
+  #screen .game > div:not(.icon) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #screen .title { display: flex; gap: 12px; align-items: center; }
+  #screen .title h1 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #rules { position: absolute; inset: 0; background: var(--dark); overflow-y: auto; padding: 32px 16px 24px;
+    box-sizing: border-box; z-index: 5; display: none; }
+  #rules h1 { font: 40px/1 var(--pixel); letter-spacing: 0.025em; color: var(--primary); margin: 8px 0 16px; }
+  #rules .about { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 24px; }
+  #rules button { font: 700 16px "Hack", monospace; padding: 10px 16px; border: var(--line) solid var(--primary);
+    border-radius: 0; background: var(--primary); color: var(--dark); }
   #debug { position: absolute; left: 4px; bottom: 4px; z-index: 6; display: none; pointer-events: none;
     font: 12px/1.3 "Hack", ui-monospace, monospace; color: var(--yellow); background: rgba(3, 18, 2, 0.85);
     padding: 4px 6px; white-space: pre; }
@@ -80,8 +97,9 @@
 <div id="state">connecting…</div>
 <div id="pad"></div>
 <div id="turn-phone"></div>
-<button id="leave">Leave</button>
+<div id="corner"><button id="help">How to play</button><button id="leave">Leave</button></div>
 <div id="screen"></div>
+<div id="rules"></div>
 <div id="debug"></div>
 <script>
 "use strict";
@@ -135,6 +153,7 @@ let welcomed = false;
 let player = 0;             // this phone's number, from the welcome
 let status = null;          // the state of play
 let place = null;           // this display's title and description (ADR 32)
+let told = {};              // by game id: what it says of itself (ADR 35), its icon
 
 function game(message) {
   controller = message.controller;
@@ -148,6 +167,47 @@ function game(message) {
   draw(null);
 }
 
+// What the games say of themselves; their icons follow as pieces named
+// "icon:" and the game's id.
+const ICON = "icon:";
+function abouts(list) {
+  for (const id in told) if (told[id].icon && told[id].icon.url) URL.revokeObjectURL(told[id].icon.url);
+  told = {};
+  for (const a of list) {
+    told[a.game] = { ...a, icon: a.icon && { size: a.icon.size, bytes: new Uint8Array(a.icon.size), got: 0, url: null, side: 0 } };
+  }
+  if (status) screen();
+  rules();
+}
+
+// An icon, once all of it came: its side, and a URL for it.
+function iconCame(id, icon) {
+  const blob = new Blob([icon.bytes], { type: "image/png" });
+  createImageBitmap(blob).then((image) => {
+    if (told[id] === undefined || told[id].icon !== icon) return;
+    icon.side = image.width;
+    icon.url = URL.createObjectURL(blob);
+    if (status) screen();
+  }).catch(() => {});
+}
+
+// A game's icon in a box of `box` pixels: its pixels scaled by the largest
+// whole multiple that fits, at least 1.
+function icon(id, box) {
+  const icon = told[id] && told[id].icon;
+  if (!icon || !icon.url) {
+    const none = el("div", undefined, "icon none");
+    none.style.width = none.style.height = box + "px";
+    return none;
+  }
+  const img = el("img", undefined, "icon");
+  img.src = icon.url;
+  img.alt = "";
+  const side = icon.side * Math.max(1, Math.floor(box / icon.side));
+  img.style.width = img.style.height = side + "px";
+  return img;
+}
+
 // A piece of an image: the name's length, the name, offset and size, bytes.
 function chunk(buffer) {
   const data = new Uint8Array(buffer);
@@ -156,6 +216,15 @@ function chunk(buffer) {
   const name = new TextDecoder().decode(data.subarray(1, 1 + len));
   const offset = view.getUint32(1 + len);
   const bytes = data.subarray(9 + len);
+  if (name.startsWith(ICON)) {
+    const id = name.slice(ICON.length);
+    const icon = told[id] && told[id].icon;
+    if (!icon || offset + bytes.length > icon.size) return;
+    icon.bytes.set(bytes, offset);
+    icon.got += bytes.length;
+    if (icon.got >= icon.size) iconCame(id, icon);
+    return;
+  }
   const picture = pictures[name];
   if (!picture || offset + bytes.length > picture.size) return;
   picture.bytes.set(bytes, offset);
@@ -658,6 +727,9 @@ async function connect() {
     } else if (message.status) {
       status = message.status;
       screen();
+      rules();
+    } else if (message.about) {
+      abouts(message.about);
     } else if (message.refused) {
       refused = true;
       say(message.refused.reason);
@@ -694,6 +766,28 @@ async function end() {
   } catch (e) {}
 }
 $("leave").onclick = () => ask("leave");
+
+// The instructions of the game running, over the controller: the game goes
+// on; the controls are covered, so nothing is held while they show.
+let reading = false;
+function rules() {
+  const running = status && status.phase.running;
+  const a = running && told[running.game];
+  const instructions = a ? a.instructions : "";
+  $("help").style.display = instructions ? "" : "none";
+  if (!instructions || !playing()) reading = false;
+  $("rules").style.display = reading ? "block" : "none";
+  if (!reading) return;
+  const g = status.games.find((g) => g.id === running.game);
+  const back = el("button", "Back to the game");
+  back.onclick = () => { reading = false; rules(); };
+  $("rules").replaceChildren(el("h1", g ? g.name : "How to play"), el("div", instructions, "about"), back);
+}
+$("help").onclick = () => {
+  for (const b in buttons) buttons[b][1] = false;
+  reading = true;
+  rules();
+};
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -748,7 +842,7 @@ function screen() {
   const box = $("screen");
   const show = !playing();
   box.style.display = show ? "block" : "none";
-  $("leave").style.display = show ? "none" : "block";
+  $("corner").style.display = show ? "none" : "flex";
   if (!show) return;
   const phase = status.phase;
   const games = Object.fromEntries(status.games.map((g) => [g.id, g]));
@@ -764,12 +858,34 @@ function screen() {
     || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
   const parts = [];
   if (place) parts.push(el("div", place.title, "note"));
+  const described = (g) => told[g.id] || { description: "", authors: [], instructions: "" };
+  // A game in a list: icon, name, what it is, players.
+  const entry = (g) => {
+    const what = el("span", undefined, "game");
+    const text = el("div", g.name);
+    if (described(g).description) text.append(el("div", described(g).description, "note"));
+    text.append(el("div", range(g), "note"));
+    what.append(icon(g.id, 64), text);
+    return what;
+  };
+  // A game's own page: icon and name, what it is, who made it.
+  const heading = (g, title) => {
+    const top = el("div", undefined, "title");
+    top.append(icon(g.id, 64), el("h1", title));
+    const out = [top];
+    const d = described(g);
+    if (d.description) out.push(el("div", d.description, "about"));
+    if (d.authors.length) out.push(el("div", "by " + d.authors.join(", "), "note"));
+    return out;
+  };
+  const howTo = (g) => {
+    const d = described(g);
+    return d.instructions ? [el("h2", "How to play"), el("div", d.instructions, "about")] : [];
+  };
   const offer = (label, request) => {
     for (const g of status.games) {
       const row = el("div", undefined, "row");
-      const what = el("span", g.name);
-      what.append(el("div", range(g), "note"));
-      row.append(what, action(label, request(g)));
+      row.append(entry(g), action(label, request(g)));
       parts.push(row);
     }
     if (!status.games.length) parts.push(el("div", "No games on offer.", "note"));
@@ -778,8 +894,8 @@ function screen() {
     parts.push(el("h1", "Pick a game"));
     offer("Open", (g) => ({ open: g.id }));
   } else if (phase.lobby) {
-    const l = phase.lobby, g = game(l.game);
-    parts.push(el("h1", game(l.game).name), el("div", range(g) + ", gathering " + at(l.display), "note"));
+    const l = phase.lobby, g = { id: l.game, ...game(l.game) };
+    parts.push(...heading(g, g.name), el("div", range(g) + ", gathering " + at(l.display), "note"));
     if (l.invited.length) {
       parts.push(el("div", l.invited.includes(player)
         ? "Play again? Your seat is kept for a while."
@@ -804,9 +920,10 @@ function screen() {
       row.append(action("Leave", "leave", true, true));
     }
     if (row.children.length) parts.push(row);
+    parts.push(...howTo(g));
   } else if (phase.running) {
-    const r = phase.running, g = game(r.game);
-    parts.push(el("h1", g.name), el("div", "is being played " + at(r.display) + ".", "note"),
+    const r = phase.running, g = { id: r.game, ...game(r.game) };
+    parts.push(...heading(g, g.name), el("div", "is being played " + at(r.display) + ".", "note"),
       el("h2", "Playing"), people(r));
     if (r.waiting.length) {
       parts.push(el("h2", "Waiting for a seat"), people({ seats: r.waiting }));
@@ -819,6 +936,7 @@ function screen() {
     } else if (g.late && here(r.display) && !placed) {
       parts.push(action(r.seats.length < g.players[1] ? "Join" : "Wait for a seat", "join"));
     }
+    parts.push(...howTo(g));
   } else if (phase.over) {
     const o = phase.over;
     parts.push(el("h1", game(o.game).name + ": over"));
@@ -837,10 +955,12 @@ function screen() {
   if (phase !== "free") {
     parts.push(el("h2", "Next"));
     for (const w of status.queue) {
-      const g = game(w.game);
+      const g = { id: w.game, ...game(w.game) };
       const row = el("div", undefined, "row");
-      const what = el("span", g.name + " " + at(w.display));
-      what.append(el("div", w.seats.map((s) => s.name).join(", "), "note"));
+      const what = el("span", undefined, "game");
+      const text = el("div", g.name + " " + at(w.display));
+      text.append(el("div", w.seats.map((s) => s.name).join(", "), "note"));
+      what.append(icon(g.id, 32), text);
       row.append(what);
       if (seated(w)) {
         row.append(action("Leave", "leave", true, true));

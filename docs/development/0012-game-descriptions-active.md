@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The manifest: fields, bounds, interface | done |
 | 2 | The captain and gangway: to the phones | done |
-| 3 | The phones: list, lobby, instructions on the controller | open |
+| 3 | The phones: list, lobby, instructions on the controller | done |
 | 4 | harbour's office: kept and shown | open |
 | 5 | The shipped games described | open |
 
@@ -87,7 +87,7 @@ ignores both until part 3.
 
 ## 3. The phones
 
-Status: open
+Status: done
 
 Goal: players see what a game is before they open it, and how to play it
 while they play.
@@ -103,6 +103,17 @@ while they play.
   multiples.
 - Looked at at phone width, with long and missing texts and icons of 8,
   16 and 64 pixels.
+
+Built: the page keeps what the games say of themselves by id and puts the
+icons together from their pieces. The list of games, to open and to
+queue, shows icon (in a box of 64 pixels: 8, 16, 32 and 64 all fill it),
+name, description and players; the lobby and the game others play show
+icon, name, description and authors, and the instructions under "How to
+play"; the queue a small icon. While playing, "How to play" beside
+"Leave" covers the controller with the instructions until "Back to the
+game"; held buttons are let go, and it closes when the game ends. Looked
+at at phone width with a page fed by hand (no browser test exists for
+the page); harbour's test checks that the page has the pieces.
 
 ## 4. harbour's office
 
