@@ -1,9 +1,10 @@
 //! The link to harbour: fetch the phones' offers, post the answers back
 //! (ADR 18). Only outgoing HTTP(S); harbour never calls the captain. The
 //! dock logs in with the captain's key (ADR 31) and keeps the session.
-//! Each answer to a request for offers carries the version of the
-//! installation's list of displays, which admins keep in harbour (ADR 32);
-//! the dock fetches the list when it changes and hands it to the captain.
+//! Each answer to a request for offers carries the versions of the
+//! installation's list of displays and of its games, which admins keep in
+//! harbour (ADR 30, ADR 32); the dock fetches a list when it changes and
+//! hands it to the captain.
 //! The sailors' statistics go to harbour too (ADR 21).
 
 use std::net::IpAddr;
@@ -13,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use pixelgischt::display::Listing;
+use pixelgischt::games::Games;
 use pixelgischt::login::{PUBLIC_KEY, hex, host_of, message, unhex, write_key};
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
@@ -36,6 +38,17 @@ const NAP: Duration = Duration::from_millis(200);
 /// The header with the version of the list of displays, as harbour sends
 /// it.
 const DISPLAYS_VERSION: &str = "Displays-Version";
+
+/// The header with the version of the games, likewise.
+const GAMES_VERSION: &str = "Games-Version";
+
+/// The versions of the lists the captain has, or harbour has: of the
+/// displays and of the games.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub displays: Option<String>,
+    pub games: Option<String>,
+}
 
 /// How often the sailors' statistics go to harbour, at most.
 pub const STATS_INTERVAL: Duration = Duration::from_secs(5);
@@ -224,23 +237,32 @@ impl Dock {
     }
 
     /// Waits for the next offer; `None` when none came in harbour's time
-    /// or the displays are no longer those of version `known`, the one the
-    /// captain has. With it the version of the list of displays, if harbour
-    /// said it.
-    pub fn next(&self, known: Option<&str>) -> Result<(Option<Offer>, Option<String>), DockError> {
+    /// or the displays or games are no longer those of the versions
+    /// `known`, the ones the captain has. With it the versions harbour
+    /// said.
+    pub fn next(&self, known: &Versions) -> Result<(Option<Offer>, Versions), DockError> {
         let url = format!("{}/api/dock", self.base);
         let mut response = self.call(|authorization| {
             let mut request = self.agent.get(&url);
-            if let Some(known) = known {
+            if let Some(known) = &known.displays {
                 request = request.query("displays", known);
+            }
+            if let Some(known) = &known.games {
+                request = request.query("games", known);
             }
             request.header("Authorization", authorization).call()
         })?;
-        let version = response
-            .headers()
-            .get(DISPLAYS_VERSION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let version = Versions {
+            displays: header(DISPLAYS_VERSION),
+            games: header(GAMES_VERSION),
+        };
         match response.status().as_u16() {
             200 => Ok((
                 Some(serde_json::from_str(
@@ -256,6 +278,24 @@ impl Dock {
     /// The installation's displays, oldest first, with their version.
     pub fn displays(&self) -> Result<Listing, DockError> {
         let url = format!("{}/api/displays", self.base);
+        let mut response = self.call(|authorization| {
+            self.agent
+                .get(&url)
+                .header("Authorization", authorization)
+                .call()
+        })?;
+        match response.status().as_u16() {
+            200 => Ok(serde_json::from_str(
+                &response.body_mut().read_to_string()?,
+            )?),
+            status => Err(DockError::Status(status)),
+        }
+    }
+
+    /// The games the installation offers and its figurehead, with their
+    /// version.
+    pub fn games(&self) -> Result<Games, DockError> {
+        let url = format!("{}/api/games", self.base);
         let mut response = self.call(|authorization| {
             self.agent
                 .get(&url)
@@ -406,33 +446,46 @@ pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool)
 /// `ip` gives, at most [`MAX_PHONES`] at once; while it gives none, offers
 /// go unanswered. A phone becomes a player by its ticket,
 /// when it says hello, and hands what it does to `deck`. The list of
-/// displays goes to `listed` first and whenever harbour says it changed.
+/// displays goes to `listed`, the games to `offered`, each first and
+/// whenever harbour says it changed.
 pub fn run(
     dock: &Dock,
     ip: &dyn Fn() -> Option<IpAddr>,
     board: &Arc<Board>,
     deck: &Deck,
     listed: &dyn Fn(Listing),
+    offered: &dyn Fn(Games),
     stop: &Arc<AtomicBool>,
 ) {
     let tickets = Arc::new(Tickets::new());
     let phones = Phones::new();
     let mut full = false;
-    // The version of the list the captain has.
-    let mut known: Option<String> = None;
-    let fetch = |known: &mut Option<String>| match dock.displays() {
+    // The versions of the lists the captain has.
+    let mut known = Versions::default();
+    // Each asked again before or after the next request for offers when
+    // fetching it failed.
+    let fetch_displays = |known: &mut Versions| match dock.displays() {
         Ok(listing) => {
-            *known = Some(listing.version.clone());
+            known.displays = Some(listing.version.clone());
             listed(listing);
         }
-        // Asked again before or after the next request for offers.
         Err(e) => eprintln!("gangway: fetching the displays: {e}"),
     };
-    while !stop.load(Ordering::Relaxed) {
-        if known.is_none() {
-            fetch(&mut known);
+    let fetch_games = |known: &mut Versions| match dock.games() {
+        Ok(games) => {
+            known.games = Some(games.version.clone());
+            offered(games);
         }
-        let (offer, version) = match dock.next(known.as_deref()) {
+        Err(e) => eprintln!("gangway: fetching the games: {e}"),
+    };
+    while !stop.load(Ordering::Relaxed) {
+        if known.displays.is_none() {
+            fetch_displays(&mut known);
+        }
+        if known.games.is_none() {
+            fetch_games(&mut known);
+        }
+        let (offer, version) = match dock.next(&known) {
             Ok(next) => next,
             Err(e) => {
                 eprintln!("gangway: {e}");
@@ -440,8 +493,11 @@ pub fn run(
                 continue;
             }
         };
-        if version.is_some() && version != known {
-            fetch(&mut known);
+        if version.displays.is_some() && version.displays != known.displays {
+            fetch_displays(&mut known);
+        }
+        if version.games.is_some() && version.games != known.games {
+            fetch_games(&mut known);
         }
         let Some(offer) = offer else {
             continue;

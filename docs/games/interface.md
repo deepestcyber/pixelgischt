@@ -376,18 +376,22 @@ The captain may have several displays, `--display NAME=HOST:PORT` each, the
 first `drydock=127.0.0.1:1337` by default; the host is an IP address, IPv6
 in brackets (`[fd00::5]:1337`), or a name. The crew draws on one at a time,
 the first at start. `display NAME` on port 1341 moves it, which ends the
-game and starts it anew there. Games and figurehead can come from a file,
-`--config captain.toml`:
+game and starts it anew there.
 
-```toml
-figurehead = "games/tracer"
-games = ["games/tracer", "games/pirates"]
-```
-
-With harbour, the displays come from there instead
-([ADR 32](../adr/0032-the-installations-settings-kept-in-harbour.md)):
-an admin enters them in the office, with a title and a description the
-phones' page shows, and the captain follows each change.
+With harbour, the displays, the games and the figurehead come from there
+instead ([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md),
+[ADR 32](../adr/0032-the-installations-settings-kept-in-harbour.md)), and
+`--display`, `--game` and `--figurehead` are refused: an admin enters the
+displays in the office, with a title and a description the phones' page
+shows, and the games by their GitHub reference, `owner/repo[/path][@ref]`,
+pinned to a commit or following a branch, at `/admin/games`; each
+installation picks its figurehead on its page. The captain follows each
+change. It loads the games from GitHub into `--cache DIR`
+(`$XDG_CACHE_HOME/pixelgischt/games` or `~/.cache/pixelgischt/games` by
+default), by commit; a game that follows its branch is loaded again each
+time a lobby opens for it. Until a game is loaded it is not on offer, and
+without a figurehead the display keeps what it shows while nothing is
+played.
 
 With phones, harbour joins in, and the captain, started as below in place
 of the one above, holds the phones itself (gangway runs inside it). Sailors
@@ -416,7 +420,9 @@ new address.
 
 The captain waits for a display: in the office, add `drydock` at
 `127.0.0.1:1337` to installation `hall`; its page is then
-`http://127.0.0.1:8787/d/drydock`.
+`http://127.0.0.1:8787/d/drydock`. Games come from GitHub: enter one at
+`/admin/games`, such as `deepestcyber/pixelgischt/games/tracer@main`, and
+pick a figurehead on the installation's page.
 
 A phone needs harbour over HTTPS, so for phones harbour runs on a server
 behind a reverse proxy (`nixosModules.harbour` in `flake.nix`).

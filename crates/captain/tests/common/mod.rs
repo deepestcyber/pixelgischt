@@ -198,10 +198,11 @@ impl Captain {
                     notice: &notice,
                     logbook: &logbook,
                     pace,
+                    stowage: None,
                     stop: &stop,
                 };
                 // The game alone, as the figurehead.
-                let mut quarters = Quarters::new(game, vec![], Rules::default());
+                let mut quarters = Quarters::new(Some(game), vec![], Rules::default());
                 bridge::command(&bridge, &mut quarters);
             })
         };

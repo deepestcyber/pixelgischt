@@ -69,6 +69,9 @@ const MAX_ADDRESSES: usize = 10_000;
 /// each answer to gangway's request for offers.
 pub const DISPLAYS_VERSION: &str = "Displays-Version";
 
+/// The header with the version of the installation's games, likewise.
+pub const GAMES_VERSION: &str = "Games-Version";
+
 /// Statistics older than this are shown as stale: the captain or gangway
 /// is gone.
 pub const STALE: Duration = Duration::from_secs(60);
@@ -275,6 +278,17 @@ impl Harbour {
     ) -> Result<(), displays::DisplayError> {
         displays::add(&self.db, installation, fields)?;
         self.displays_changed()
+    }
+
+    /// Enters a game that was checked, as an admin does in the office.
+    pub fn add_game(
+        &self,
+        checked: &games::Checked,
+        following: bool,
+    ) -> Result<i64, games::GameError> {
+        let id = games::add(&self.db, checked, following)?;
+        self.games_changed();
+        Ok(id)
     }
 
     /// The installation that answers phones at display `name`.
@@ -559,31 +573,33 @@ impl Drop for Withdraw<'_> {
     }
 }
 
-/// The version of the displays' list the captain has, if any.
+/// The versions of the displays' list and of the games the captain has,
+/// if any.
 #[derive(Deserialize)]
 struct Known {
     displays: Option<String>,
+    games: Option<String>,
 }
 
 /// The captain waits for the next offer. It gets 204 when none came in
-/// time, a newer request took over, or the displays changed: while it
-/// waited, or before, when `displays`, the version of the list it has, is
-/// not the one now. Each answer carries the version, so that the captain
-/// fetches the list when it changed.
+/// time, a newer request took over, or the displays or the games changed:
+/// while it waited, or before, when `displays` or `games`, the versions of
+/// the lists it has, are not the ones now. Each answer carries both
+/// versions, so that the captain fetches a list when it changed.
 async fn dock(
     State(harbour): State<Arc<Harbour>>,
     Captain(installation): Captain,
-    Query(Known { displays: known }): Query<Known>,
+    Query(known): Query<Known>,
 ) -> Reply {
     let deadline = Instant::now() + harbour.settings.timing.dock;
     // The revision first: a change after it ends the wait below.
     let revision = harbour.lock().revision;
-    let listing = blocking(&harbour, move |h| displays::listing(&h.db, installation)).await;
-    let version = match listing {
-        Ok(listing) => listing.version,
-        Err(e) => return database_trouble(&e),
+    let now = match versions(&harbour, installation).await {
+        Ok(now) => now,
+        Err(reply) => return reply,
     };
-    let reply = if known.is_some_and(|k| k != version) {
+    let differs = |given: &Option<String>, now: &String| given.as_ref().is_some_and(|g| g != now);
+    let reply = if differs(&known.displays, &now.0) || differs(&known.games, &now.1) {
         Reply::empty(204)
     } else {
         let mine = {
@@ -614,17 +630,29 @@ async fn dock(
             wait(notified, deadline).await;
         }
     };
-    // After a change while waiting, the version now.
-    let version = if reply.status == 204 && harbour.lock().revision != revision {
-        let listing = blocking(&harbour, move |h| displays::listing(&h.db, installation)).await;
-        match listing {
-            Ok(listing) => listing.version,
-            Err(e) => return database_trouble(&e),
+    // After a change while waiting, the versions now.
+    let (displays, games) = if reply.status == 204 && harbour.lock().revision != revision {
+        match versions(&harbour, installation).await {
+            Ok(changed) => changed,
+            Err(reply) => return reply,
         }
     } else {
-        version
+        now
     };
-    reply.with_header(DISPLAYS_VERSION, version)
+    reply
+        .with_header(DISPLAYS_VERSION, displays)
+        .with_header(GAMES_VERSION, games)
+}
+
+/// The versions of the installation's displays and games, or the answer
+/// to give when the database fails.
+async fn versions(harbour: &Arc<Harbour>, installation: Id) -> Result<(String, String), Reply> {
+    blocking(harbour, move |h| {
+        let displays = displays::listing(&h.db, installation).map_err(|e| database_trouble(&e))?;
+        let games = games::listing(&h.db, installation).map_err(|e| database_trouble(&e))?;
+        Ok((displays.version, games.version))
+    })
+    .await
 }
 
 /// The installation's displays, for its captain.

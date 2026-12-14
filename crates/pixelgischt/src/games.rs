@@ -19,6 +19,9 @@ pub struct Games {
 /// A game on offer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
+    /// harbour's number for the entry: it stays when the entry moves on to
+    /// another commit.
+    pub id: i64,
     /// What to load: `owner/repo[/path]@commit` for a pinned entry, the
     /// branch or tag as entered for one that follows.
     pub reference: String,

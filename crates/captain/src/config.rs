@@ -1,18 +1,7 @@
-//! Command line options, and the configuration file they may name:
-//!
-//! ```toml
-//! # Shown while nothing is played; by default games/tracer.
-//! figurehead = "games/tracer"
-//! # The games on offer; by default games/tracer, games/pirates and
-//! # games/irrpixel.
-//! games = ["games/tracer", "games/pirates", "games/irrpixel"]
-//! # Where the sailors' totals are kept; by default nowhere.
-//! stats = "/var/lib/pixelgischt/totals"
-//! ```
-//!
-//! The displays are not in the file: with `--harbour` they come from
-//! harbour, where admins enter them (ADR 32); without, for development,
-//! from `--display`.
+//! Command line options. With `--harbour`, the displays, the games and the
+//! figurehead come from harbour, where admins enter them (ADR 30, ADR 32);
+//! without, for development, from `--display`, `--game` and
+//! `--figurehead`.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -20,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use pixelgischt::display::{check_address, check_name};
-use serde::Deserialize;
 
 /// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
@@ -41,11 +29,6 @@ pub struct Config {
     )]
     pub displays: Vec<(String, String)>,
 
-    /// A TOML file with the figurehead, the games and the file for the
-    /// totals.
-    #[arg(long, value_name = "FILE")]
-    pub config: Option<PathBuf>,
-
     /// Where sailors log in, as HOST:PORT. By default [::]:1339 with
     /// harbour, which sends sailors from the LAN, and 127.0.0.1:1339
     /// without.
@@ -53,14 +36,22 @@ pub struct Config {
     pub given_listen: Option<String>,
 
     /// A game on offer: a directory with a `pixelgischt.toml`; repeat for
-    /// several. Its id is the directory's name. By default games/tracer,
-    /// games/pirates and games/irrpixel.
-    #[arg(long = "game", value_name = "DIRECTORY")]
+    /// several. Its id is the directory's name. Only without harbour, which
+    /// has the games otherwise. By default games/tracer, games/pirates and
+    /// games/irrpixel.
+    #[arg(long = "game", value_name = "DIRECTORY", conflicts_with = "harbour")]
     pub games: Vec<PathBuf>,
 
-    /// The game shown while nothing is played. By default games/tracer.
-    #[arg(long, value_name = "DIRECTORY")]
+    /// The game shown while nothing is played. Only without harbour, which
+    /// names it otherwise. By default games/tracer.
+    #[arg(long, value_name = "DIRECTORY", conflicts_with = "harbour")]
     pub figurehead: Option<PathBuf>,
+
+    /// Where the games harbour lists are kept once loaded from GitHub, by
+    /// commit. By default `$XDG_CACHE_HOME/pixelgischt/games`, or under
+    /// `~/.cache` without that variable.
+    #[arg(long, value_name = "DIRECTORY", requires = "harbour")]
+    pub cache: Option<PathBuf>,
 
     /// The helm that runs the game. By default the one next to the captain.
     #[arg(long, value_name = "PATH")]
@@ -150,28 +141,15 @@ fn display(text: &str) -> Result<(String, String), String> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("reading {0}: {1}")]
-    Read(PathBuf, std::io::Error),
-    #[error("{0}: {1}")]
-    Parse(PathBuf, toml::de::Error),
     #[error("{0}")]
     Displays(String),
     #[error("{0}")]
     Games(String),
+    #[error("no place for the games' cache: neither XDG_CACHE_HOME nor HOME is set")]
+    NoCache,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    #[serde(default)]
-    figurehead: Option<PathBuf>,
-    #[serde(default)]
-    games: Option<Vec<PathBuf>>,
-    #[serde(default)]
-    stats: Option<PathBuf>,
-}
-
-/// The games, as the options or the file give them.
+/// The games, as the options give them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Games {
     pub figurehead: PathBuf,
@@ -203,23 +181,17 @@ impl Config {
         Ok(self.displays.clone())
     }
 
-    /// The figurehead and the games on offer: from the options where
-    /// given, else from the file, else the defaults. Checked: each id once.
+    /// The figurehead and the games on offer without harbour: from the
+    /// options where given, else the defaults. Checked: each id once.
     pub fn games(&self) -> Result<Games, ConfigError> {
-        let file = match &self.config {
-            Some(path) => Some(self.file(path)?),
-            None => None,
-        };
-        let (file_figurehead, file_games) = file.map_or((None, None), |f| (f.figurehead, f.games));
         let figurehead = self
             .figurehead
             .clone()
-            .or(file_figurehead)
             .unwrap_or_else(|| DEFAULT_FIGUREHEAD.into());
-        let games = match (self.games.is_empty(), file_games) {
-            (false, _) => self.games.clone(),
-            (true, Some(games)) => games,
-            (true, None) => DEFAULT_GAMES.iter().map(PathBuf::from).collect(),
+        let games = if self.games.is_empty() {
+            DEFAULT_GAMES.iter().map(PathBuf::from).collect()
+        } else {
+            self.games.clone()
         };
         let mut offered: Vec<(String, PathBuf)> = Vec::new();
         for dir in games {
@@ -239,27 +211,26 @@ impl Config {
         })
     }
 
-    /// The file for the sailors' totals: from the option if given, else
-    /// from the file; none by default.
-    pub fn stats(&self) -> Result<Option<PathBuf>, ConfigError> {
-        if self.stats.is_some() {
-            return Ok(self.stats.clone());
+    /// Where the games from GitHub are kept: as given, or by default.
+    pub fn cache(&self) -> Result<PathBuf, ConfigError> {
+        if let Some(cache) = &self.cache {
+            return Ok(cache.clone());
         }
-        match &self.config {
-            Some(path) => Ok(self.file(path)?.stats),
-            None => Ok(None),
-        }
-    }
-
-    fn file(&self, path: &Path) -> Result<File, ConfigError> {
-        let text =
-            std::fs::read_to_string(path).map_err(|e| ConfigError::Read(path.to_path_buf(), e))?;
-        parse_file(&text, path)
+        let cache = std::env::var("XDG_CACHE_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        default_cache(cache.as_deref(), home.as_deref()).ok_or(ConfigError::NoCache)
     }
 }
 
-fn parse_file(text: &str, path: &Path) -> Result<File, ConfigError> {
-    toml::from_str(text).map_err(|e| ConfigError::Parse(path.into(), e))
+/// `$XDG_CACHE_HOME/pixelgischt/games`, or under `~/.cache` without that
+/// variable. `cache` and `home` are those two variables.
+pub fn default_cache(cache: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let base = match (cache, home) {
+        (Some(cache), _) if !cache.is_empty() => PathBuf::from(cache),
+        (_, Some(home)) if !home.is_empty() => Path::new(home).join(".cache"),
+        _ => return None,
+    };
+    Some(base.join("pixelgischt").join("games"))
 }
 
 fn check(displays: &[(String, String)]) -> Result<(), String> {
@@ -311,14 +282,14 @@ mod tests {
             }
         );
         assert_eq!(config.helm, None);
-        assert_eq!(config.config, None);
+        assert_eq!(config.cache, None);
         assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
         assert_eq!(config.harbour, None);
         assert_eq!(config.announce_phones, None);
         assert_eq!(config.key, None);
         assert_eq!(config.command, None);
-        assert_eq!(config.stats().unwrap(), None);
+        assert_eq!(config.stats, None);
     }
 
     #[test]
@@ -359,7 +330,7 @@ mod tests {
                 games: vec!["pirates".into()],
                 figurehead: Some("games/bow".into()),
                 helm: Some("/opt/helm".into()),
-                config: None,
+                cache: None,
                 tick_rate: 1,
                 input: "0.0.0.0:3".into(),
                 harbour: None,
@@ -465,66 +436,67 @@ mod tests {
             ])
             .is_err()
         );
-        assert!(parse(&["--display", "a=x:1", "--config", "c.toml"]).is_ok());
     }
 
     #[test]
-    fn games_from_options_or_file() {
-        let dir = std::env::temp_dir().join(format!("captain-games-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("captain.toml");
-        std::fs::write(
-            &path,
-            "figurehead = \"games/bow\"\ngames = [\"games/tracer\", \"/opt/pirates\"]\n\
-             stats = \"/var/totals\"\n",
-        )
+    fn games_from_options() {
+        let games = parse(&[
+            "--game",
+            "x/duel",
+            "--game",
+            "/opt/pirates",
+            "--figurehead",
+            "y",
+        ])
+        .unwrap()
+        .games()
         .unwrap();
-        let file = path.to_str().unwrap();
-        let games = parse(&["--config", file]).unwrap().games().unwrap();
-        assert_eq!(
-            games,
-            Games {
-                figurehead: "games/bow".into(),
-                offered: vec![
-                    ("tracer".into(), "games/tracer".into()),
-                    ("pirates".into(), "/opt/pirates".into()),
-                ],
-            }
-        );
-        let stats = parse(&["--config", file]).unwrap().stats().unwrap();
-        assert_eq!(stats, Some(PathBuf::from("/var/totals")));
-        // The options go first.
-        let options = parse(&["--config", file, "--stats", "here"]).unwrap();
-        assert_eq!(options.stats().unwrap(), Some(PathBuf::from("here")));
-        let games = parse(&["--config", file, "--game", "x/duel", "--figurehead", "y"])
-            .unwrap()
-            .games()
-            .unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(games.figurehead, PathBuf::from("y"));
         assert_eq!(
             games.offered,
-            [("duel".to_string(), PathBuf::from("x/duel"))]
+            [
+                ("duel".to_string(), PathBuf::from("x/duel")),
+                ("pirates".to_string(), PathBuf::from("/opt/pirates")),
+            ]
         );
         let twice = parse(&["--game", "a/race", "--game", "b/race"]).unwrap();
         assert!(matches!(twice.games(), Err(ConfigError::Games(_))));
         let nameless = parse(&["--game", "/"]).unwrap();
         assert!(matches!(nameless.games(), Err(ConfigError::Games(_))));
+        // The file is gone.
+        assert!(parse(&["--config", "captain.toml"]).is_err());
     }
 
     #[test]
-    fn bad_files() {
-        let parse_error = |text: &str| {
-            matches!(
-                parse_file(text, Path::new("captain.toml")),
-                Err(ConfigError::Parse(..))
-            )
-        };
-        assert!(parse_error("nonsense"));
-        assert!(!parse_error(""));
-        assert!(parse_error("game = \"x\""));
-        assert!(parse_error("games = \"x\""));
-        // The displays are no longer in the file.
-        assert!(parse_error("[[displays]]\nname = \"a\"\naddress = \"x:1\""));
+    fn with_harbour_the_games_come_from_there() {
+        let harbour = ["--harbour", "https://h.example"];
+        for own in [["--game", "games/tracer"], ["--figurehead", "games/tracer"]] {
+            assert!(
+                parse(&[&harbour[..], &own[..]].concat()).is_err(),
+                "{own:?}"
+            );
+        }
+        let config = parse(&[&harbour[..], &["--cache", "/var/cache/games"][..]].concat()).unwrap();
+        assert_eq!(config.cache().unwrap(), PathBuf::from("/var/cache/games"));
+        // Only with harbour, whose games it keeps.
+        assert!(parse(&["--cache", "/var/cache/games"]).is_err());
+    }
+
+    #[test]
+    fn the_cache_by_default() {
+        assert_eq!(
+            default_cache(Some("/c"), Some("/home/anna")),
+            Some(PathBuf::from("/c/pixelgischt/games"))
+        );
+        assert_eq!(
+            default_cache(Some(""), Some("/home/anna")),
+            Some(PathBuf::from("/home/anna/.cache/pixelgischt/games"))
+        );
+        assert_eq!(
+            default_cache(None, Some("/home/anna")),
+            Some(PathBuf::from("/home/anna/.cache/pixelgischt/games"))
+        );
+        assert_eq!(default_cache(None, Some("")), None);
+        assert_eq!(default_cache(None, None), None);
     }
 }

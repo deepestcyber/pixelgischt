@@ -33,7 +33,9 @@ computer.
   - **pinned**: harbour resolves the reference to its commit when the entry
     is made, and the entry stays on that commit until an admin moves it on;
   - **following**: the entry follows a branch, and each game started from
-    it plays the branch as it is at that moment.
+    it plays the branch as it was when its lobby opened: the captain loads
+    the branch anew then, so that the download does not hold up the game
+    loop. Until it is loaded, the commit loaded before is played.
 - harbour reads the manifest of each entry when it is made or moved, and
   shows its name and its number of players; an entry whose manifest does
   not load is refused.
@@ -55,5 +57,7 @@ computer.
   players get, for better or worse.
 - The loader of ADR 14 has to be built: downloading an archive, limits,
   keeping archives by commit. The captain needs GitHub at the start of a
-  game it has not kept yet; an archive once loaded stays.
+  game it has not kept yet; an archive once loaded stays. A push to a
+  following entry's branch reaches the players with the next lobby opened
+  for it, not with a lobby already open.
 - harbour needs GitHub to resolve and check an entry, not to serve it.

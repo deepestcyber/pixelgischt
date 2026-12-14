@@ -14,4 +14,5 @@ pub mod position;
 pub mod quarters;
 pub mod sailor;
 pub mod stats;
+pub mod stowage;
 pub mod watch;

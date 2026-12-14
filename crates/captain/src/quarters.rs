@@ -5,6 +5,10 @@
 //! (ADR 25), the game over with its outcome, and the lobbies waiting in the
 //! queue for the next game.
 //!
+//! The games on offer and the figurehead may change while the captain runs,
+//! as harbour lists them (ADR 30): a lobby whose game is gone closes, the
+//! game running plays to its end.
+//!
 //! Each game is at a display: the one its opener's phone was opened at.
 //! The quartermaster says which display is active; the bridge moves the
 //! crew there. It asks which game to run and tells it what the players ask
@@ -61,7 +65,7 @@ pub struct Berth {
 /// one before.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wanted {
-    /// The figurehead, while nothing is played.
+    /// The figurehead, while nothing is played and there is one.
     Figurehead { run: u64, dir: PathBuf },
     /// A game, with the players seated when it starts and the settings
     /// chosen in its lobby.
@@ -71,8 +75,8 @@ pub enum Wanted {
         players: Vec<Player>,
         settings: Chosen,
     },
-    /// Nothing: the game is over and its helm gone; the display keeps what
-    /// it shows.
+    /// Nothing: the game is over and its helm gone, or nothing is played
+    /// and there is no figurehead; the display keeps what it shows.
     Hold { run: u64 },
 }
 
@@ -167,8 +171,12 @@ enum State {
 #[derive(Debug)]
 pub struct Quarters {
     rules: Rules,
-    figurehead: PathBuf,
+    figurehead: Option<PathBuf>,
+    /// The games on offer, then those no longer on offer that the game
+    /// running or over still needs.
     games: Vec<Berth>,
+    /// How many of `games` are on offer.
+    offered: usize,
     /// The names players gave, by number.
     names: BTreeMap<u32, String>,
     /// The display each player's phone was opened at.
@@ -183,10 +191,11 @@ pub struct Quarters {
 }
 
 impl Quarters {
-    pub fn new(figurehead: PathBuf, games: Vec<Berth>, rules: Rules) -> Quarters {
+    pub fn new(figurehead: Option<PathBuf>, games: Vec<Berth>, rules: Rules) -> Quarters {
         Quarters {
             rules,
             figurehead,
+            offered: games.len(),
             games,
             names: BTreeMap::new(),
             displays: BTreeMap::new(),
@@ -196,6 +205,71 @@ impl Quarters {
             run: 0,
             events: Vec::new(),
         }
+    }
+
+    /// The games on offer and the figurehead are these now, at `now`. A
+    /// game keeps its place by its id: a lobby, waiting or not, whose game
+    /// is gone closes, and one whose game offers other settings now starts
+    /// over from their defaults. The game running or over plays to its end
+    /// as it started, but there is no rematch of a game gone. A new
+    /// figurehead starts at once while nothing is played.
+    pub fn offer(&mut self, figurehead: Option<PathBuf>, games: Vec<Berth>, now: Instant) {
+        let old = std::mem::replace(&mut self.games, games);
+        self.offered = self.games.len();
+        let find = |games: &[Berth], game: usize| {
+            games[..self.offered]
+                .iter()
+                .position(|b| b.offering.id == old[game].offering.id)
+        };
+        // The settings chosen, kept where the game still offers the same.
+        let keep = |games: &[Berth], game: usize, new: usize, settings: &mut Chosen| {
+            if games[new].offering.settings != old[game].offering.settings {
+                *settings = settings::defaults(&games[new].offering.settings);
+            }
+        };
+        let mut closed = false;
+        match &mut self.state {
+            State::Running { game, .. } | State::Over { game, .. } => {
+                *game = match find(&self.games, *game) {
+                    Some(new) => new,
+                    None => {
+                        self.games.push(old[*game].clone());
+                        self.games.len() - 1
+                    }
+                };
+            }
+            State::Lobby(l) => match find(&self.games, l.game) {
+                Some(new) => {
+                    keep(&self.games, l.game, new, &mut l.settings);
+                    l.game = new;
+                }
+                None => closed = true,
+            },
+            State::Free => {}
+        }
+        let games = &self.games;
+        self.queue.retain_mut(|q| match find(games, q.game) {
+            Some(new) => {
+                keep(games, q.game, new, &mut q.settings);
+                q.game = new;
+                true
+            }
+            None => false,
+        });
+        if closed {
+            self.free(now);
+        }
+        if self.figurehead != figurehead {
+            self.figurehead = figurehead;
+            if matches!(self.state, State::Free | State::Lobby(_)) {
+                self.run += 1;
+            }
+        }
+    }
+
+    /// The games on offer.
+    fn on_offer(&self) -> &[Berth] {
+        &self.games[..self.offered]
     }
 
     /// The display the crew is to play on.
@@ -299,7 +373,7 @@ impl Quarters {
 
     fn open(&mut self, player: u32, id: &str, now: Instant) -> Result<(), String> {
         let game = self
-            .games
+            .on_offer()
             .iter()
             .position(|b| b.offering.id == id)
             .ok_or_else(|| format!("there is no game {id:?}"))?;
@@ -633,7 +707,7 @@ impl Quarters {
         seats.extend(waiting);
         if !self.queue.is_empty() {
             self.next(now, Some((display, seats)));
-        } else if !seats.is_empty() {
+        } else if !seats.is_empty() && game < self.offered {
             self.state = State::Lobby(Lobby {
                 game,
                 display,
@@ -727,9 +801,12 @@ impl Quarters {
             settings: settings.clone(),
         };
         match &self.state {
-            State::Free | State::Lobby(_) => Wanted::Figurehead {
-                run,
-                dir: self.figurehead.clone(),
+            State::Free | State::Lobby(_) => match &self.figurehead {
+                Some(dir) => Wanted::Figurehead {
+                    run,
+                    dir: dir.clone(),
+                },
+                None => Wanted::Hold { run },
             },
             State::Running {
                 game: g,
@@ -787,7 +864,7 @@ impl Quarters {
         };
         Status {
             display: self.active.clone(),
-            games: self.games.iter().map(|b| b.offering.clone()).collect(),
+            games: self.on_offer().iter().map(|b| b.offering.clone()).collect(),
             phase,
             queue: self
                 .queue
@@ -842,7 +919,7 @@ mod tests {
     /// crew at the hall.
     fn quarters() -> (Quarters, Instant) {
         let mut q = Quarters::new(
-            "games/figurehead".into(),
+            Some("games/figurehead".into()),
             vec![berth("duel", [2, 2], false), {
                 let mut race = berth("race", [1, 3], true);
                 race.offering.settings = laps();
@@ -1532,5 +1609,148 @@ mod tests {
         }));
         assert!(!game(1).same(&game(2)));
         assert!(!game(1).same(&Wanted::Hold { run: 1 }));
+    }
+
+    fn set(setting: &str, value: &str) -> Request {
+        Request::Set {
+            setting: setting.into(),
+            value: value.into(),
+        }
+    }
+
+    fn outcome() -> Outcome {
+        Outcome {
+            text: "over".into(),
+            items: vec![],
+        }
+    }
+
+    /// Duel and race as before, the race with other settings when `other`,
+    /// and a new game, tag.
+    fn reoffered(other: bool) -> Vec<Berth> {
+        let mut race = berth("race", [1, 3], true);
+        race.offering.settings = laps();
+        if other {
+            race.offering.settings[0].choices.truncate(1);
+        }
+        vec![
+            berth("tag", [2, 8], true),
+            race,
+            berth("duel", [2, 2], false),
+        ]
+    }
+
+    #[test]
+    fn games_offered_anew_keep_their_lobbies_by_id() {
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(1, set("laps", "10"), t).unwrap();
+        // Duel waits in the queue, with its own seats.
+        q.request(2, open("duel"), t).unwrap();
+        q.offer(Some("games/figurehead".into()), reoffered(false), t);
+        let ids: Vec<_> = q.status().games.iter().map(|g| g.id.clone()).collect();
+        assert_eq!(ids, ["tag", "race", "duel"]);
+        let Phase::Lobby { game, settings, .. } = phase(&q) else {
+            panic!("the lobby closed");
+        };
+        assert_eq!((game.as_str(), settings["laps"]), ("race", 1));
+        assert_eq!(q.status().queue[0].game, "duel");
+        // Other settings: chosen anew from their defaults.
+        q.offer(Some("games/figurehead".into()), reoffered(true), t);
+        let Phase::Lobby { settings, .. } = phase(&q) else {
+            panic!("the lobby closed");
+        };
+        assert_eq!(settings["laps"], 0);
+        // The game opened next is the new one.
+        q.request(3, open("tag"), t).unwrap();
+        assert_eq!(q.status().queue[1].game, "tag");
+    }
+
+    #[test]
+    fn a_lobby_whose_game_is_gone_closes() {
+        let (mut q, t) = quarters();
+        q.request(1, open("race"), t).unwrap();
+        q.request(2, open("duel"), t).unwrap();
+        q.request(3, open("race"), t).unwrap();
+        q.offer(
+            Some("games/figurehead".into()),
+            vec![berth("duel", [2, 2], false)],
+            t,
+        );
+        // The race's lobby and its waiting lobby are gone: duel's comes.
+        assert!(matches!(phase(&q), Phase::Lobby { ref game, opener: 2, .. } if game == "duel"));
+        assert!(q.status().queue.is_empty());
+        assert_eq!(
+            q.request(1, open("race"), t),
+            Err("there is no game \"race\"".into())
+        );
+        // Nothing offered at all: free, and nothing to open.
+        q.offer(None, Vec::new(), t);
+        assert_eq!(phase(&q), Phase::Free);
+        assert!(q.status().games.is_empty());
+        assert!(q.request(1, open("duel"), t).is_err());
+    }
+
+    #[test]
+    fn the_game_running_plays_to_its_end_when_its_game_is_gone() {
+        let (mut q, t) = racing();
+        let run = q.wanted().run();
+        q.offer(
+            Some("games/figurehead".into()),
+            vec![berth("duel", [2, 2], false)],
+            t,
+        );
+        // Still the race, on its directory.
+        match q.wanted() {
+            Wanted::Game { run: r, dir, .. } => {
+                assert_eq!((r, dir), (run, PathBuf::from("games/race")));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(phase(&q), Phase::Running { ref game, .. } if game == "race"));
+        let ids: Vec<_> = q.status().games.iter().map(|g| g.id.clone()).collect();
+        assert_eq!(ids, ["duel"]);
+        assert!(q.request(2, open("race"), t).is_err());
+        // Late joiners still join it, as it was offered.
+        q.request(2, Request::Join, t).unwrap();
+        // After its end, no rematch of a game gone.
+        q.over(run, outcome(), t);
+        q.tick(t + secs(11));
+        assert_eq!(phase(&q), Phase::Free);
+        // Offered again: the race is found once, by its id.
+        q.offer(Some("games/figurehead".into()), reoffered(false), t);
+        let ids: Vec<_> = q.status().games.iter().map(|g| g.id.clone()).collect();
+        assert_eq!(ids, ["tag", "race", "duel"]);
+    }
+
+    #[test]
+    fn a_new_figurehead_starts_at_once_while_nothing_is_played() {
+        let (mut q, t) = quarters();
+        let games = || vec![berth("duel", [2, 2], false)];
+        let run = q.wanted().run();
+        // The same: nothing starts anew.
+        q.offer(Some("games/figurehead".into()), games(), t);
+        assert_eq!(q.wanted().run(), run);
+        q.offer(Some("games/bow".into()), games(), t);
+        assert_eq!(
+            q.wanted(),
+            Wanted::Figurehead {
+                run: run + 1,
+                dir: "games/bow".into()
+            }
+        );
+        // None: the display keeps what it shows.
+        q.offer(None, games(), t);
+        assert_eq!(q.wanted(), Wanted::Hold { run: run + 2 });
+        q.request(1, open("duel"), t).unwrap();
+        assert_eq!(q.wanted(), Wanted::Hold { run: run + 2 });
+        q.offer(Some("games/bow".into()), games(), t);
+        assert!(matches!(q.wanted(), Wanted::Figurehead { .. }));
+        // While a game runs, the game goes on.
+        q.request(2, Request::Join, t).unwrap();
+        let running = q.wanted();
+        assert!(matches!(running, Wanted::Game { .. }));
+        q.offer(None, games(), t);
+        assert!(running.same(&q.wanted()));
     }
 }

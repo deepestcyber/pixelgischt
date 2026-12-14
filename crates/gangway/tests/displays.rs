@@ -1,5 +1,6 @@
-//! The captain gets its displays from harbour (ADR 32): the dock hands it
-//! the list first, and again as soon as an admin changes it.
+//! The captain gets its displays and its games from harbour (ADR 30,
+//! ADR 32): the dock hands it each list first, and again as soon as an
+//! admin changes it.
 
 mod common;
 
@@ -17,6 +18,8 @@ use gangway::{Deck, Handed};
 use harbour::displays::Fields;
 use harbour::{Harbour, Limits, Settings, Timing};
 use pixelgischt::display::Listing;
+use pixelgischt::games::Games;
+use pixelgischt::loader::Reference;
 
 #[test]
 fn the_captain_gets_the_list_and_each_change_of_it() {
@@ -43,6 +46,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
     }
     let stop = Arc::new(AtomicBool::new(false));
     let (to_captain, listings) = mpsc::channel::<Listing>();
+    let (games_to_captain, games) = mpsc::channel::<Games>();
     {
         let stop = Arc::clone(&stop);
         thread::spawn(move || {
@@ -51,6 +55,9 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
             let listed = move |listing| {
                 let _ = to_captain.send(listing);
             };
+            let offered = move |list| {
+                let _ = games_to_captain.send(list);
+            };
             let board = Arc::new(Board::new());
             dock::run(
                 &dock,
@@ -58,6 +65,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
                 &board,
                 &deck,
                 &listed,
+                &offered,
                 &stop,
             );
         });
@@ -75,7 +83,25 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
     let second = listings.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_ne!(second.version, first.version);
     assert_eq!(second.displays[2].name, "cellar");
-    // Nothing new while nothing changes.
+    // The games likewise, none at first.
+    let first = games.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(first.games.is_empty());
+    let checked = harbour::games::Checked {
+        reference: Reference::parse("anna/games/race@main").unwrap(),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        name: "Race".into(),
+        players: [2, 4],
+    };
+    let id = harbour.add_game(&checked, false).unwrap();
+    let second = games.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_ne!(second.version, first.version);
+    assert_eq!(second.games[0].id, id);
+    assert_eq!(
+        second.games[0].reference,
+        "anna/games/race@0123456789abcdef0123456789abcdef01234567"
+    );
+    // Nothing new while nothing changes: neither list.
     assert!(listings.recv_timeout(Duration::from_millis(500)).is_err());
+    assert!(games.try_recv().is_err());
     stop.store(true, Ordering::Relaxed);
 }

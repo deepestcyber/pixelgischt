@@ -334,6 +334,13 @@ answered. A game plays to its end on its display; then, or while only the
 figurehead runs, the crew moves when its display's address changed, or,
 when its display is gone, to the first that answers.
 
+The games work the same way: each answer to `/api/dock` carries the
+version of `GET /api/games` in the header `Games-Version`; gangway sends
+the version it has as `/api/dock?games=VERSION` and fetches the games when
+they differ. The captain loads each game with the loader and offers it by
+harbour's number for its entry; a following entry is loaded again each
+time a lobby opens for it ([ADR 30](adr/0030-games-on-offer-kept-in-harbour.md)).
+
 | Request | Answers |
 | --- | --- |
 | `GET /d/DISPLAY` | the page; 404 for a display no admin entered |
@@ -341,9 +348,9 @@ when its display is gone, to the first that answers.
 | `POST /api/challenge` | 200 with `{"challenge":HEX}`, 64 bytes that count for 60 s and for one login; harbour keeps nothing until they are used |
 | `POST /api/login` | the captain posts `{"key":"ed25519:HEX","challenge":HEX,"signature":HEX}`: 200 with `{"session":TOKEN}`, which counts for 24 h, until the installation's key changes or harbour starts again; 403 for a key no installation has, a wrong signature, or a challenge that is not harbour's, ran out or was used; 400 when it does not parse |
 | `POST /api/offer/DISPLAY` | 200 with the answer; 504 when gangway did not answer in 15 s; 503 when 32 offers already wait; 429 after 10 offers from the address within a minute; 413 over 64 KiB; 400 when it is not `{"sdp":...}`; 404 for a display no admin entered |
-| `GET /api/dock?displays=VERSION` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, when a newer request of the same installation's gangway took over, when the displays changed while it waited, or at once when `VERSION`, if given, is not the list's; either with the header `Displays-Version`; 403 without a session |
+| `GET /api/dock?displays=VERSION&games=VERSION` | 200 with `{"id":...,"sdp":...,"display":...}`; 204 when none came in 25 s, when a newer request of the same installation's gangway took over, when the displays or the games changed while it waited, or at once when a `VERSION` given is not that of its list; either with the headers `Displays-Version` and `Games-Version`; 403 without a session |
 | `GET /api/displays` | the installation's list of displays with its version, as above; 403 without a session |
-| `GET /api/games` | the games the installation offers ([ADR 30](adr/0030-games-on-offer-kept-in-harbour.md)) and its figurehead ([ADR 32](adr/0032-the-installations-settings-kept-in-harbour.md)), as JSON: `{"version": "…", "games": [{"reference": "owner/repo/path@commit", "name": "Race", "players": [2, 4]}], "figurehead": {…} or null}`. `reference` is what to load with the loader of [ADR 14](adr/0014-games-loaded-from-github-by-anyone.md): the commit for a pinned entry, the branch or tag as entered for one that follows. Hidden entries are left out of `games`; the figurehead may be one. `version` changes with any change to the list; a change also ends a waiting `GET /api/dock`. 403 without a session |
+| `GET /api/games` | the games the installation offers ([ADR 30](adr/0030-games-on-offer-kept-in-harbour.md)) and its figurehead ([ADR 32](adr/0032-the-installations-settings-kept-in-harbour.md)), as JSON: `{"version": "…", "games": [{"id": 7, "reference": "owner/repo/path@commit", "name": "Race", "players": [2, 4]}], "figurehead": {…} or null}`. `id` is harbour's number for the entry, which stays when the entry moves on; the captain offers the game by it. `reference` is what to load with the loader of [ADR 14](adr/0014-games-loaded-from-github-by-anyone.md): the commit for a pinned entry, the branch or tag as entered for one that follows. Hidden entries are left out of `games`; the figurehead may be one. `version` changes with any change to the list; a change also ends a waiting `GET /api/dock`. 403 without a session |
 | `POST /api/answer/ID` | 200; 404 when the phone no longer waits, or its offer went to another installation; 403 without a session |
 | `POST /api/crew` | the captain posts `{"address":"HOST:PORT"}`, where sailors reach it, written as a display's address: 200; 400 for a bad address; 403 without a session. harbour keeps it while it runs, so the captain posts it every minute, and at once when it changed |
 | `GET /api/crew/INSTALLATION` | for anyone, as sailors run by anyone ask: 200 with `{"address":...,"pin":"sha256:..."}`, the address `null` while the captain has not posted it, the pin that of the installation's key; 404 for an installation that is not there or has no key |

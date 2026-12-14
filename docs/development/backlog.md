@@ -11,8 +11,8 @@ From plan [0008](0008-harbour-administration-active.md), part 10a
 commit, and never removes any. (harbour loads into a directory of its own
 for each check and removes it, since part 10b.)
 
-- **The captain** (part 10c) loads a following entry anew at each game
-  start; every new commit of its author stays, archive and game, up to
+- **The captain** (part 10c) loads a following entry anew each time a
+  lobby opens for it; every new commit of its author stays, archive and game, up to
   32 MiB each. It needs a rule to clean up, never touching the game that
   runs: the last N commits per repository, or a size limit for the whole
   cache, least recently used first.

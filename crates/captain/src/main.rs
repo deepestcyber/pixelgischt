@@ -22,7 +22,9 @@ use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
 use captain::stats;
+use captain::stowage::{self, Stowage};
 use pixelgischt::link::{Captain, Link, LinkError};
+use pixelgischt::loader::Loader;
 use pixelgischt::login::{pin, write_key, write_pin};
 use pixelgischt::manifest::Manifest;
 use pixelgischt::quarters::Offering;
@@ -72,7 +74,7 @@ fn main() -> anyhow::Result<()> {
     let displays = Arc::new(Displays::new(list, |display| {
         display::survey(display).map_err(|e| e.to_string())
     }));
-    let stats_file = config.stats()?;
+    let stats_file = config.stats.clone();
     let totals = match &stats_file {
         Some(path) => stats::load(path)?,
         None => {
@@ -80,25 +82,32 @@ fn main() -> anyhow::Result<()> {
             Vec::new()
         }
     };
-    let games = config.games()?;
-    let mut berths = Vec::new();
-    for (id, dir) in games.offered {
-        let manifest =
-            Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
-        println!("captain: offering {id}: {}", manifest.name);
-        let settings = manifest.offered_settings();
-        berths.push(Berth {
-            offering: Offering {
-                id,
-                name: manifest.name,
-                players: manifest.players,
-                late: manifest.late,
-                settings,
-            },
-            dir,
-        });
-    }
-    let mut quarters = Quarters::new(games.figurehead, berths, Rules::default());
+    // With harbour, the games come from there, loaded from GitHub (ADR 30);
+    // until they are, there are none and no figurehead.
+    let stowage = Arc::new(Stowage::new());
+    let mut quarters = if config.harbour.is_some() {
+        Quarters::new(None, Vec::new(), Rules::default())
+    } else {
+        let games = config.games()?;
+        let mut berths = Vec::new();
+        for (id, dir) in games.offered {
+            let manifest =
+                Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
+            println!("captain: offering {id}: {}", manifest.name);
+            let settings = manifest.offered_settings();
+            berths.push(Berth {
+                offering: Offering {
+                    id,
+                    name: manifest.name,
+                    players: manifest.players,
+                    late: manifest.late,
+                    settings,
+                },
+                dir,
+            });
+        }
+        Quarters::new(Some(games.figurehead), berths, Rules::default())
+    };
     let listen = config.listen();
     let muster =
         TcpListener::bind(&listen).with_context(|| format!("listening for sailors on {listen}"))?;
@@ -168,10 +177,24 @@ fn main() -> anyhow::Result<()> {
                 .spawn(move || position::keep(&position, &look, &listen, &dock, &stop))
                 .context("starting the position thread")?;
         }
+        {
+            let cache = config.cache()?;
+            println!("captain: games from GitHub kept in {}", cache.display());
+            let (stowage, stop) = (Arc::clone(&stowage), Arc::clone(&stop));
+            thread::Builder::new()
+                .name("stowage".into())
+                .spawn(move || {
+                    let loader = Loader::new(cache);
+                    let load = |reference: &_| loader.load(reference).map_err(|e| e.to_string());
+                    stowage::run(&stowage, &load, stowage::RETRY, &stop);
+                })
+                .context("starting the stowage thread")?;
+        }
         let harbour = Harbour { dock, position };
         gangway::start(
             &harbour,
             &displays,
+            &stowage,
             config.tick_rate,
             &notice,
             send,
@@ -233,6 +256,7 @@ fn main() -> anyhow::Result<()> {
         notice: &notice,
         logbook: &logbook,
         pace: Pace::at(config.tick_rate),
+        stowage: config.harbour.is_some().then_some(&*stowage),
         stop: &stop,
     };
     bridge::command(&bridge, &mut quarters);

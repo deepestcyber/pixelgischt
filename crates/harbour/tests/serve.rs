@@ -27,6 +27,20 @@ fn start(timing: Timing) -> (String, String) {
 /// harbour with one installation and its displays hall and foyer, and its
 /// captain's session.
 fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, String) {
+    let (base, session, _) = start_harbour_with(timing, limits, forwarded);
+    (base, session)
+}
+
+/// The same, with harbour itself.
+fn start_harbour(timing: Timing) -> (String, String, Arc<Harbour>) {
+    start_harbour_with(timing, Limits::default(), false)
+}
+
+fn start_harbour_with(
+    timing: Timing,
+    limits: Limits,
+    forwarded: bool,
+) -> (String, String, Arc<Harbour>) {
     let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let addr = server.local_addr().expect("an address");
     let captain = Captain::new();
@@ -39,10 +53,13 @@ fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, Strin
         },
         &captain.public(),
     );
-    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    {
+        let harbour = Arc::clone(&harbour);
+        thread::spawn(move || harbour::serve(server, &harbour));
+    }
     let base = format!("http://{addr}");
     let session = captain.log_in(&base);
-    (base, session)
+    (base, session, harbour)
 }
 
 fn agent() -> Agent {
@@ -267,8 +284,13 @@ fn a_new_key_ends_the_old_ones_sessions() {
 /// gangway's request for offers: its status and the version of the
 /// displays it says.
 fn dock_version(base: &str, session: &str) -> (u16, String) {
+    dock_versions(base, session, "").0
+}
+
+/// The same, with `query`, and the version of the games too.
+fn dock_versions(base: &str, session: &str, query: &str) -> ((u16, String), String) {
     let response = agent()
-        .get(format!("{base}{DOCK}"))
+        .get(format!("{base}{DOCK}{query}"))
         .header("Authorization", &format!("Bearer {session}"))
         .call()
         .expect("harbour answers");
@@ -277,7 +299,61 @@ fn dock_version(base: &str, session: &str) -> (u16, String) {
         .get(harbour::DISPLAYS_VERSION)
         .map(|v| v.to_str().expect("ASCII").to_string())
         .unwrap_or_default();
-    (response.status().as_u16(), version)
+    let games = response
+        .headers()
+        .get(harbour::GAMES_VERSION)
+        .map(|v| v.to_str().expect("ASCII").to_string())
+        .unwrap_or_default();
+    ((response.status().as_u16(), version), games)
+}
+
+#[test]
+fn the_captain_fetches_its_games_when_their_version_changes() {
+    let (base, session, harbour) = start_harbour(quick());
+    let (status, body) = get(&format!("{base}/api/games"), Some(&session));
+    assert_eq!(status, 200);
+    let listing = json(&body);
+    assert_eq!(listing["games"], json!([]));
+    let old = listing["version"].as_str().unwrap().to_string();
+    let ((status, _), version) = dock_versions(&base, &session, "");
+    assert_eq!((status, version.as_str()), (204, old.as_str()));
+    // A change ends the dock's wait at once, with the new version.
+    let waiting = {
+        let (base, session) = (base.clone(), session.clone());
+        thread::spawn(move || {
+            let started = std::time::Instant::now();
+            (dock_versions(&base, &session, ""), started.elapsed())
+        })
+    };
+    thread::sleep(Duration::from_millis(200));
+    let checked = harbour::games::Checked {
+        reference: pixelgischt::loader::Reference::parse("anna/games/race").unwrap(),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        name: "Race".into(),
+        players: [2, 4],
+    };
+    let id = harbour.add_game(&checked, false).unwrap();
+    let (((status, _), version), waited) = waiting.join().unwrap();
+    assert_eq!(status, 204);
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert_ne!(version, old);
+    let listing = json(&get(&format!("{base}/api/games"), Some(&session)).1);
+    assert_eq!(listing["version"], version.as_str());
+    assert_eq!(listing["games"][0]["id"], id);
+    assert_eq!(
+        listing["games"][0]["reference"],
+        "anna/games/race@0123456789abcdef0123456789abcdef01234567"
+    );
+    // A dock that knows older games does not wait at all; one that knows
+    // these waits its time.
+    let started = std::time::Instant::now();
+    let ((status, _), now) = dock_versions(&base, &session, &format!("?games={old}"));
+    assert_eq!((status, now.as_str()), (204, version.as_str()));
+    assert!(started.elapsed() < Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    let ((status, _), _) = dock_versions(&base, &session, &format!("?games={version}"));
+    assert_eq!(status, 204);
+    assert!(started.elapsed() >= quick().dock, "{:?}", started.elapsed());
 }
 
 #[test]

@@ -62,6 +62,6 @@ fn the_dock_logs_in_once_its_key_is_registered() {
         key
     })
     .unwrap();
-    assert!(again.next(None).is_ok());
+    assert!(again.next(&gangway::dock::Versions::default()).is_ok());
     std::fs::remove_file(&path).unwrap();
 }

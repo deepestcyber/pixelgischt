@@ -100,6 +100,7 @@ impl Entry {
 
     fn listed(&self) -> Listed {
         Listed {
+            id: self.id,
             reference: self.to_load(),
             name: self.name.clone(),
             players: self.players,

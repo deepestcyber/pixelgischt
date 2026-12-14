@@ -16,6 +16,7 @@ use gangway::dock::{self, Dock};
 use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
+use pixelgischt::games::Games;
 use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
@@ -23,6 +24,7 @@ use pixelgischt::telemetry::Telemetry;
 use crate::bridge::{Call, Displays};
 use crate::logbook::Logbook;
 use crate::position::Position;
+use crate::stowage::Stowage;
 
 /// How often the mirror looks whether it is to stop.
 const LOOK: Duration = Duration::from_millis(100);
@@ -237,6 +239,21 @@ pub fn chart(displays: &Displays, listing: Listing) {
     );
 }
 
+/// harbour lists `games` (ADR 30): they go to `stowage` to be loaded.
+pub fn stow(stowage: &Stowage, games: Games) {
+    let names: Vec<_> = games.games.iter().map(|g| g.name.as_str()).collect();
+    if names.is_empty() {
+        println!("captain: harbour lists no game; an admin enters them in the office");
+    } else {
+        println!("captain: harbour lists the games {}", names.join(", "));
+    }
+    match &games.figurehead {
+        Some(figurehead) => println!("captain: harbour's figurehead is {}", figurehead.name),
+        None => println!("captain: harbour names no figurehead"),
+    }
+    stowage.list(games);
+}
+
 /// harbour, logged in to with the captain's key, and where the phones
 /// find gangway.
 #[derive(Clone)]
@@ -251,12 +268,15 @@ pub struct Harbour {
 /// Starts gangway in the captain: the mirror of `notice`, the statistics
 /// for harbour, and the dock, which serves the phones at the
 /// installation's displays and hands what they do to `calls`. The list of
-/// displays from harbour goes to `displays`, first and on each change. The
+/// displays from harbour goes to `displays`, its games to `stowage`, each
+/// first and on each change. The
 /// phones turn their state into input `rate` times a second. Runs until
 /// `stop` is set.
+#[allow(clippy::too_many_arguments)] // What gangway works with, plainly.
 pub fn start(
     harbour: &Harbour,
     displays: &Arc<Displays>,
+    stowage: &Arc<Stowage>,
     rate: u32,
     notice: &Arc<Notice>,
     calls: SyncSender<Call>,
@@ -287,10 +307,12 @@ pub fn start(
         );
         let displays = Arc::clone(displays);
         let listed = move |listing: Listing| chart(&displays, listing);
+        let stowage = Arc::clone(stowage);
+        let offered = move |games: Games| stow(&stowage, games);
         let ip = move || position.phones();
         thread::Builder::new()
             .name("dock".into())
-            .spawn(move || dock::run(&dock, &ip, &board, &deck, &listed, &stop))?;
+            .spawn(move || dock::run(&dock, &ip, &board, &deck, &listed, &offered, &stop))?;
     }
     Ok(())
 }

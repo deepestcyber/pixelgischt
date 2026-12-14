@@ -34,6 +34,7 @@ use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 use crate::quarters::{Quarters, Wanted};
+use crate::stowage::{Loaded, Stowage};
 use crate::watch::{self, Watch};
 
 /// What reaches the bridge from the players and the operator.
@@ -257,6 +258,8 @@ pub struct Bridge<'a> {
     /// Where the watch on the game loop writes (ADR 34).
     pub logbook: &'a Logbook,
     pub pace: Pace,
+    /// harbour's games, loaded, if the captain has harbour (ADR 30).
+    pub stowage: Option<&'a Stowage>,
     pub stop: &'a AtomicBool,
 }
 
@@ -302,6 +305,22 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     }
 }
 
+/// The quartermaster offers what was `loaded`; says so when the games on
+/// offer change.
+fn offer(quarters: &mut Quarters, loaded: Loaded) {
+    let before = quarters.status().games;
+    quarters.offer(loaded.figurehead, loaded.berths, Instant::now());
+    let games = quarters.status().games;
+    if games != before {
+        let names: Vec<_> = games.iter().map(|g| g.name.as_str()).collect();
+        if names.is_empty() {
+            println!("captain: no games on offer");
+        } else {
+            println!("captain: offering {}", names.join(", "));
+        }
+    }
+}
+
 fn move_crew(bridge: &Bridge, station: Station) {
     println!(
         "captain: the crew moves to display {} at {}, {}x{}",
@@ -333,6 +352,9 @@ fn hear(
     heard: &mut u32,
 ) -> Option<Station> {
     let mut shift = None;
+    if let Some(loaded) = bridge.stowage.and_then(Stowage::take) {
+        offer(quarters, loaded);
+    }
     for call in bridge.calls.try_iter() {
         *heard = heard.saturating_add(1);
         let now = Instant::now();
@@ -354,8 +376,19 @@ fn hear(
             }
             Call::Request { player, request } => {
                 let asked = format!("{request:?}");
+                let opened = match &request {
+                    Request::Open(id) => Some(id.clone()),
+                    _ => None,
+                };
                 match quarters.request(player, request, now) {
-                    Ok(()) => println!("captain: player {player}: {asked}"),
+                    Ok(()) => {
+                        println!("captain: player {player}: {asked}");
+                        // A game that follows its branch plays it as it
+                        // is now (ADR 30).
+                        if let (Some(stowage), Some(id)) = (bridge.stowage, opened) {
+                            stowage.refresh(&id);
+                        }
+                    }
                     Err(e) => println!("captain: player {player}: {asked}: {e}"),
                 }
             }
@@ -581,7 +614,7 @@ mod tests {
 
     /// Only the figurehead `dir`.
     fn alone(dir: PathBuf) -> Quarters {
-        Quarters::new(dir, vec![], Rules::default())
+        Quarters::new(Some(dir), vec![], Rules::default())
     }
 
     /// Runs the bridge until `stop` is set.
@@ -652,6 +685,7 @@ mod tests {
             notice,
             logbook,
             pace,
+            stowage: None,
             stop,
         };
         command(&bridge, quarters);
@@ -1184,7 +1218,7 @@ mod tests {
             over: Duration::from_millis(300),
             ..Rules::default()
         };
-        let mut quarters = Quarters::new(played("figurehead", 10), vec![race], rules);
+        let mut quarters = Quarters::new(Some(played("figurehead", 10)), vec![race], rules);
         thread::scope(|scope| {
             let _halt = Halt(&stop);
             let (crew, notice, halt) = (&crew, &notice, &stop);
@@ -1240,6 +1274,98 @@ mod tests {
     }
 
     #[test]
+    fn harbours_games_are_offered_once_loaded_and_a_lobby_loads_them_anew() {
+        use crate::stowage::{self, Stowage};
+        use pixelgischt::games::{Games, Listed};
+        use pixelgischt::loader::{Game, Reference};
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck").batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let (stowage, displays, logbook) = (Stowage::new(), displays(), Logbook::new());
+        // GitHub as the test has it: the bow puts its dot at 10, the race
+        // at 20, then at 30 once its branch moved on.
+        let loads = Mutex::new(Vec::<String>::new());
+        let load = |reference: &Reference| -> Result<Game, String> {
+            let text = reference.to_string();
+            let mut loads = loads.lock().unwrap();
+            loads.push(text.clone());
+            let dir = match text.as_str() {
+                "anna/bow" => played("stowed-bow", 10),
+                _ if loads.len() <= 2 => played("stowed-race", 20),
+                _ => {
+                    let dir = played("stowed-race-2", 30);
+                    let manifest = dir.join("pixelgischt.toml");
+                    let text = std::fs::read_to_string(&manifest).unwrap();
+                    std::fs::write(&manifest, text.replace("\"Bridge\"", "\"Race 2\"")).unwrap();
+                    dir
+                }
+            };
+            let manifest = pixelgischt::manifest::Manifest::read(&dir).unwrap();
+            Ok(Game {
+                reference: reference.clone(),
+                commit: "0".repeat(40),
+                dir,
+                manifest,
+            })
+        };
+        let listed = |id: i64, reference: &str| Listed {
+            id,
+            reference: reference.into(),
+            name: String::new(),
+            players: [1, 1],
+        };
+        // Nothing until harbour's games are loaded.
+        let mut quarters = Quarters::new(None, Vec::new(), Rules::default());
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
+            let (displays, logbook, load) = (&displays, &logbook, &load);
+            scope.spawn(move || stowage::run(stowed, load, stowage::RETRY, halt));
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: Some(stowed),
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            stowage.list(Games {
+                version: "1".into(),
+                games: vec![listed(5, "anna/race@main")],
+                figurehead: Some(listed(6, "anna/bow")),
+            });
+            // The figurehead comes, the race is on offer by harbour's id.
+            assert_eq!(placed(&batches), 10);
+            let status = notice.wait(0, Duration::from_secs(5)).unwrap().status;
+            assert_eq!(status.games[0].id, "5");
+            assert_eq!(status.games[0].name, "Bridge");
+            send.send(request(1, Request::Open("5".into()))).unwrap();
+            // The lobby loads the branch anew; the game started after
+            // plays it.
+            let until = Instant::now() + Duration::from_secs(5);
+            while notice.read().status.games[0].name != "Race 2" {
+                assert!(Instant::now() < until, "not loaded anew");
+                thread::sleep(Duration::from_millis(10));
+            }
+            send.send(request(1, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 30);
+            assert_eq!(
+                *loads.lock().unwrap(),
+                ["anna/race@main", "anna/bow", "anna/race@main"]
+            );
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn the_game_starts_with_the_settings_chosen_in_its_lobby() {
         let crew = Crew::new(Instant::now(), hall());
         let batches = crew.join(1, "deck").batches;
@@ -1268,7 +1394,11 @@ mod tests {
             },
             dir,
         };
-        let mut quarters = Quarters::new(played("figurehead", 10), vec![berth], Rules::default());
+        let mut quarters = Quarters::new(
+            Some(played("figurehead", 10)),
+            vec![berth],
+            Rules::default(),
+        );
         thread::scope(|scope| {
             let _halt = Halt(&stop);
             let (crew, notice, halt) = (&crew, &notice, &stop);
@@ -1309,8 +1439,11 @@ mod tests {
             },
             dir: played("race-moved", 20),
         };
-        let mut quarters =
-            Quarters::new(played("figurehead-moved", 10), vec![race], Rules::default());
+        let mut quarters = Quarters::new(
+            Some(played("figurehead-moved", 10)),
+            vec![race],
+            Rules::default(),
+        );
         thread::scope(|scope| {
             let _halt = Halt(&stop);
             let (crew, notice, halt) = (&crew, &notice, &stop);

@@ -40,7 +40,7 @@ Status values: `open`, `in progress`, `done`.
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
 | 10a | Games on offer: the GitHub loader | done |
 | 10b | Games on offer: entries in harbour | done |
-| 10c | Games on offer: the captain offers them, the figurehead | open |
+| 10c | Games on offer: the captain offers them, the figurehead | done |
 
 ## 1. Database
 
@@ -539,9 +539,42 @@ Built:
 
 ### 10c. The captain offers them
 
-Status: open
+Status: done
 
 - The captain fetches the list from harbour and offers only those games
   while it has harbour, loaded with the loader; `--game` and
   `--figurehead` stay for development without it. The TOML file goes
   with its last entries.
+
+Built:
+
+- Each answer to `/api/dock` carries the games' version in the header
+  `Games-Version`; the dock sends the one it has as `?games=VERSION`,
+  fetches `/api/games` when they differ and hands the games to the
+  captain, as it does with the displays. `Listed` gained `id`, harbour's
+  number for the entry, which stays when a pinned entry moves on; the
+  captain offers each game by it.
+- `captain::stowage`: a thread loads what harbour lists with the loader,
+  into `--cache DIR` (by default `$XDG_CACHE_HOME/pixelgischt/games`),
+  and hands the bridge the games that loaded and the figurehead. A pinned
+  entry is loaded once; a following one again each time a lobby opens for
+  it, decided with the user on 2026-12-14 so that a download never holds
+  up the game loop (ADR 30 amended with their consent): until the new
+  commit is loaded, the one before is offered. A game that does not load
+  is left out and tried again after 30 s.
+- `Quarters::offer`: the games and the figurehead change while the
+  captain runs. Games keep their place by id; a lobby, or one waiting in
+  the queue, whose game is gone closes, and one whose game offers other
+  settings now starts over from their defaults; the game running plays to
+  its end, without a rematch when its game is gone. A new figurehead
+  starts at once while nothing is played; without one the display keeps
+  what it shows. With harbour the captain starts with no games and no
+  figurehead.
+- Options: `--config` and its TOML file are gone; `--game` and
+  `--figurehead` are refused with `--harbour`; `--stats` stays until
+  part 8.
+- Tests: the dock's games and their version in harbour and in gangway;
+  the stowage (loading once, anew for a lobby, left out and tried again,
+  forgotten when no longer listed); the quartermaster offering anew; the
+  bridge offering harbour's games once loaded and starting a lobby's game
+  from the branch loaded anew; the options.
