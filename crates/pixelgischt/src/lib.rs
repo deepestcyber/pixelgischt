@@ -11,7 +11,10 @@ pub mod light;
 #[cfg(feature = "link")]
 pub mod link;
 pub mod load;
+#[cfg(feature = "loader")]
+pub mod loader;
 pub mod login;
+pub mod manifest;
 pub mod motion;
 pub mod protocol;
 pub mod quarters;

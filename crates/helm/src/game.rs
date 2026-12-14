@@ -23,7 +23,7 @@ use pixelgischt::protocol::{End, MAX_CELLS, Order};
 use pixelgischt::settings::Chosen;
 
 use crate::deck::{Deck, Light, Limits, Picture, Spec};
-use crate::manifest::{self, Manifest, ManifestError, SettingValue};
+use pixelgischt::manifest::{self, Manifest, ManifestError, SettingValue};
 
 /// How long one call into the script may take.
 #[derive(Clone, Copy, Debug)]
@@ -949,8 +949,8 @@ fn require(lua: &Lua, dir: PathBuf) -> mlua::Result<Function> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::FILE;
-    use crate::manifest::tests::{game_dir, png};
+    use crate::testing::{game_dir, png};
+    use pixelgischt::manifest::FILE;
     use pixelgischt::protocol::NO_TILE;
 
     const START: u64 = 5_000_000;

@@ -1255,7 +1255,7 @@ mod tests {
             + "[settings.x]\nlabel = \"X\"\n\
                choices = [{ value = 20, label = \"Near\" }, { value = 30, label = \"Far\" }]\n";
         std::fs::write(dir.join("pixelgischt.toml"), manifest).unwrap();
-        let offered = helm::manifest::Manifest::read(&dir)
+        let offered = pixelgischt::manifest::Manifest::read(&dir)
             .unwrap()
             .offered_settings();
         let berth = Berth {

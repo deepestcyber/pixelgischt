@@ -10,9 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use helm::game::{Budget, Game};
-use helm::manifest::Manifest;
 use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
 use pixelgischt::game::{Event, Input, Player};
+use pixelgischt::manifest::Manifest;
 use pixelgischt::protocol::{End, Order};
 use pixelgischt::settings::Chosen;
 

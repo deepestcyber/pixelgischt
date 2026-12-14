@@ -3,5 +3,7 @@
 
 pub mod deck;
 pub mod game;
-pub mod manifest;
 pub mod run;
+
+#[cfg(test)]
+mod testing;

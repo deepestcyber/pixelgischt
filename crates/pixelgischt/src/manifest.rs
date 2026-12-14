@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use pixelgischt::Image;
-use pixelgischt::controller::{self, Control, Controller, Layout, Orientation, Picture};
-use pixelgischt::load::{self, LoadError};
-use pixelgischt::settings::{self, Choice, MAX_CHOICES, MAX_SETTINGS, Setting};
+use crate::Image;
+use crate::controller::{self, Control, Controller, Layout, Orientation, Picture};
+use crate::load::{self, LoadError};
+use crate::settings::{self, Choice, MAX_CHOICES, MAX_SETTINGS, Setting};
 use serde::{Deserialize, Deserializer};
 
 /// The manifest's file name.
@@ -469,17 +469,17 @@ fn limit(path: &Path, max: u64) -> Result<(), ManifestError> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use pixelgischt::controller::Kind;
-    use pixelgischt::settings::Chosen;
+    use crate::controller::Kind;
+    use crate::settings::Chosen;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A fresh directory for a test game.
     pub(crate) fn game_dir(files: &[(&str, &[u8])]) -> PathBuf {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "helm-test-{}-{}",
+            "manifest-test-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));

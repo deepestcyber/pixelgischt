@@ -24,6 +24,9 @@ clap = { version = "4.6.10", features = ["derive"] }
 # The captain stores the sailors' totals when it is stopped (ADR 21):
 # SIGINT, and with `termination` SIGTERM and SIGHUP too.
 ctrlc = { version = "3.5.4", features = ["termination"] }
+# gzip for the GitHub loader's archives (ADR 14); the Rust backend,
+# miniz_oxide, so no C.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # Game host (ADR 13): Luau, vendored, so no system Lua is needed.
 mlua = { version = "0.12.3", features = ["luau", "vendored"] }
 # X11 only: on Wayland under GNOME, minifb's Wayland backend gets no window
@@ -51,6 +54,8 @@ sha2 = "0.11.3"
 # WebRTC in gangway (ADR 18): sans-IO, no async runtime. Pinned exactly while
 # before 1.0. Its DTLS still pulls in aws-lc-rs (C) even with rust-crypto.
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+# The GitHub loader reads the repository's archive (ADR 14).
+tar = { version = "0.4.46", default-features = false }
 thiserror = "2.0.21"
 # A plain HTTP server for tests: a harbour that answers as told.
 tiny_http = "0.12.0"

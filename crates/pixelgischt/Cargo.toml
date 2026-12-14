@@ -4,22 +4,34 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The GitHub loader (ADR 14), behind the feature `loader`.
+flate2 = { workspace = true, optional = true }
 png.workspace = true
 postcard.workspace = true
 rand.workspace = true
 rustls = { workspace = true, optional = true }
 serde.workspace = true
 sha2.workspace = true
+tar = { workspace = true, optional = true }
 thiserror.workspace = true
+# Game manifests (ADR 14).
+toml.workspace = true
+ureq = { workspace = true, optional = true, features = ["rustls"] }
 
 [features]
 # The connection between captain and sailors, over TLS or plain: only
 # where it is used, so harbour builds without rustls.
 link = ["dep:rustls"]
+# Loads games from GitHub (ADR 14): harbour checks them, the captain plays
+# them.
+loader = ["dep:flate2", "dep:tar", "dep:ureq"]
 
 [dev-dependencies]
+# Its own loader, for its tests.
+pixelgischt = { path = ".", features = ["loader"] }
 rcgen.workspace = true
 serde_json.workspace = true
+tiny_http.workspace = true
 
 [lints]
 workspace = true

@@ -22,9 +22,9 @@ use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
 use captain::stats;
-use helm::manifest::Manifest;
 use pixelgischt::link::{Captain, Link, LinkError};
 use pixelgischt::login::{pin, write_key, write_pin};
+use pixelgischt::manifest::Manifest;
 use pixelgischt::quarters::Offering;
 
 /// Waits between attempts to reach the display.

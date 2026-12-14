@@ -38,7 +38,9 @@ Status values: `open`, `in progress`, `done`.
 | 7 | Displays in harbour: entered by admins, fetched by the captain | done |
 | 8 | Statistics in harbour, the tick rate in the game | open |
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
-| 10 | Games on offer: the GitHub loader, entries in harbour, figurehead | open |
+| 10a | Games on offer: the GitHub loader | done |
+| 10b | Games on offer: entries in harbour | open |
+| 10c | Games on offer: the captain offers them, the figurehead | open |
 
 ## 1. Database
 
@@ -438,15 +440,76 @@ function, so it follows; an offer before there is one goes unanswered.
 
 ## 10. Games on offer
 
+Goal: admins enter games from GitHub in harbour; the captain offers them,
+and one of them is the figurehead. Split in three parts on 2026-12-14,
+with the user's consent, each with its own tests and commit.
+
+### 10a. The GitHub loader
+
+Status: done
+
+- The loader of ADR 14: a reference `owner/repo[/path][@ref]`, the
+  repository's archive for it in one request, the commit from the
+  archive's pax header, limits on the download, the files and their
+  sizes; kept by commit, so a commit kept is not loaded again.
+- In `pixelgischt`, behind a feature `loader`, so that both harbour (to
+  check an entry) and the captain (to play it) use it. The manifest moves
+  from helm to `pixelgischt`, so harbour reads it without building Luau.
+- New crates, approved by the user on 2026-12-14: `flate2` (gzip,
+  `miniz_oxide`, no C) and `tar`.
+
+Built:
+
+- `pixelgischt::manifest`, moved from helm unchanged; helm, the captain
+  and their tests use it from there. helm's tests got their own helpers
+  for test games (`helm::testing`).
+- `pixelgischt::loader` behind the feature `loader` (`flate2`, `tar`,
+  `ureq` with rustls). `Reference::parse` reads
+  `owner/repo[/path][@ref]`: an owner of letters, digits and `-`;
+  repository and path parts of letters, digits, `.`, `_` and `-`, not `.`
+  or `..`; a ref of such parts between `/`, none starting with `-`; at
+  most 100 bytes each. Without a ref, `HEAD`, the default branch.
+- `Loader::load` downloads `{site}/{owner}/{repo}/archive/{ref}.tar.gz`
+  (at most 32 MiB, 60 s), reads the commit from the global pax header
+  (`comment`), keeps the archive as
+  `CACHE/archives/OWNER/REPO/COMMIT.tar.gz` and takes the game into
+  `CACHE/games/OWNER/REPO/COMMIT/KEY`, `KEY` its path with `/` as `~` and
+  `~` for the root, so that no game's directory holds another's. A
+  reference by a commit kept takes no request; another game of a kept
+  commit is taken from the kept archive. A branch or tag is downloaded
+  again.
+- Taken are the manifest, the game's Luau scripts (for `require`) and
+  the images the manifest names, regular files only, below the game's
+  directory: at most 512 files and 32 MiB, scripts at most 256 KiB and
+  images 4 MiB each as the manifest's limits are. Unpacking stops at
+  256 MiB. The manifest is checked before anything else is taken, and
+  everything it names must come. A game is taken into a directory of its
+  own and renamed into place, so a failed or concurrent load leaves no
+  half game.
+- Errors say why: no such repository or ref, other HTTP status, a failed
+  download, too big, unpacking too big, no commit, no game, a manifest
+  that does not load, a missing or too big file, too many files.
+- Tests against a made-up GitHub (archives built in the test, with the
+  pax header): the game and only its files, kept by commit, the root game,
+  the default branch, every error, a download cut off, an archive that
+  unpacks too big; reading references. Two tests against GitHub itself,
+  ignored by default: GitHub's own example repository (its archive's
+  commit read and kept, no game) passed; a game of this repository, not
+  run yet.
+
+### 10b. Entries in harbour
+
 Status: open
 
-Goal: admins enter games from GitHub in harbour; the captain offers them,
-and one of them is the figurehead.
+- Entries in harbour, pinned or following; checked by their manifest with
+  the loader; hidden or shown; one marked as the installation's
+  figurehead. The office pages for them, and the list for the captain.
 
-- The loader of ADR 14 in the captain: archive by reference, limits, kept
-  by commit.
-- Entries in harbour, pinned or following; checked by their manifest;
-  hidden or shown; one marked as the installation's figurehead.
+### 10c. The captain offers them
+
+Status: open
+
 - The captain fetches the list from harbour and offers only those games
-  while it has harbour; `--game` and `--figurehead` stay for development
-  without it. The TOML file goes with its last entries.
+  while it has harbour, loaded with the loader; `--game` and
+  `--figurehead` stay for development without it. The TOML file goes
+  with its last entries.

@@ -9,7 +9,8 @@ interest, development display, wired LAN only.
 
 Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crates/`:
 
-- `pixelgischt`: shared library (colours, images, broadsides, protocol)
+- `pixelgischt`: shared library (colours, images, broadsides, protocol, game manifests, and
+  the GitHub loader behind the feature `loader`)
 - `captain`: binary, the central process; runs the game through a helm
 - `helm`: game host, runs one Luau game in a sandbox for the captain (library plus binary)
 - `sailor`: binary, writes sprites to the display

@@ -110,9 +110,9 @@ fn fail(out: &mut impl Write, reason: String) -> Result<(), HelmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::FILE;
-    use crate::manifest::tests::game_dir;
+    use crate::testing::game_dir;
     use pixelgischt::game::Input;
+    use pixelgischt::manifest::FILE;
     use pixelgischt::settings::Chosen;
 
     fn commands(commands: &[Command]) -> Vec<u8> {
