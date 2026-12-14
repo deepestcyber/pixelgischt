@@ -39,6 +39,7 @@ fn a_press_reaches_the_captain() {
                 ..Timing::default()
             },
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         &gangway::dock::Signer::public_key(&*key),
     );

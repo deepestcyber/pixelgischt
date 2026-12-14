@@ -33,6 +33,7 @@ fn the_captain_gets_the_list_and_each_change_of_it() {
                 ..Timing::default()
             },
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         &key.public_key(),
     );

@@ -39,7 +39,7 @@ Status values: `open`, `in progress`, `done`.
 | 8 | Statistics in harbour, the tick rate in the game | open |
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
 | 10a | Games on offer: the GitHub loader | done |
-| 10b | Games on offer: entries in harbour | open |
+| 10b | Games on offer: entries in harbour | done |
 | 10c | Games on offer: the captain offers them, the figurehead | open |
 
 ## 1. Database
@@ -499,11 +499,43 @@ Built:
 
 ### 10b. Entries in harbour
 
-Status: open
+Status: done
 
 - Entries in harbour, pinned or following; checked by their manifest with
   the loader; hidden or shown; one marked as the installation's
   figurehead. The office pages for them, and the list for the captain.
+
+Built:
+
+- Migration 5: a table `games` (reference as entered, unique; following
+  or pinned; the commit loaded last; name and fewest and most players
+  from the manifest; hidden; when checked) and a column `figurehead` on
+  `installations`, set to none when its entry goes. At most 200 entries.
+- `harbour::games`: `check` loads an entry with the loader into a
+  directory of its own and removes it afterwards (harbour keeps no games;
+  this settles harbour's half of the backlog's cache entry); an entry
+  that follows may not name a commit. `listing` gives an installation's
+  list as `pixelgischt::games::Games`: the shown entries, each to load by
+  its commit when pinned or as entered when following, the figurehead,
+  which may be hidden, and a version over both.
+- `Settings::github`, where archives come from: `harbour::GITHUB`, or a
+  stand-in in tests.
+- The office: a page `/admin/games`, linked from the front page, with a
+  card per entry (name, reference, short commit, players, pinned or
+  following) and buttons to load it anew ("Move on to the newest" when
+  pinned, "Check again" when following), hide or show it, and remove it
+  after a tick; a form to enter one, pinned or following, that says why
+  an entry is refused. The installation's page has a card to pick the
+  figurehead among all entries, or none.
+- `GET /api/games` for the captain. Every change to the entries or a
+  figurehead ends the docks' wait, as a change of the displays does.
+- Tests: the entries in the database (made, moved, hidden, removed, a
+  bound, the figurehead and its version per installation, gone with its
+  entry); a following entry naming a commit, a wrong reference, GitHub
+  out of reach; through harbour with a stand-in for GitHub: entering,
+  refusing with the reason, admins only, the captain's list, a pinned
+  entry moving on only when asked, hiding, the figurehead, removing.
+  Looked at at phone width.
 
 ### 10c. The captain offers them
 

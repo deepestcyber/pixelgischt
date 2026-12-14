@@ -42,6 +42,7 @@ fn the_statistics_reach_harbours_page() {
             forwarded: false,
             timing: Timing::default(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         &key.public_key(),
     );

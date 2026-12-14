@@ -280,6 +280,11 @@ article.card.row button {
   flex: 1 1 10rem;
   margin: 0;
 }
+/* A button in a form of its own fills its place, as a link does. */
+.links > form > button {
+  width: 100%;
+  margin: 0;
+}
 
 /* The button under a form stands apart from what follows. */
 form > button:last-child {
@@ -306,7 +311,8 @@ dl.facts dd {
   text-align: right;
   overflow-wrap: anywhere;
 }
-article.card > dl.facts + p {
+article.card > dl.facts + p,
+article.card > dl.facts + .links {
   margin-top: 0.75rem;
 }
 

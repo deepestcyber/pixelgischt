@@ -20,6 +20,7 @@ pub mod admins;
 pub mod config;
 pub mod db;
 pub mod displays;
+pub mod games;
 pub mod http;
 pub mod installations;
 pub mod login;
@@ -41,6 +42,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
+pub use pixelgischt::loader::GITHUB;
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
 use serde::{Deserialize, Serialize};
@@ -122,6 +124,9 @@ pub struct Settings {
     pub forwarded: bool,
     pub timing: Timing,
     pub limits: Limits,
+    /// Where games' archives come from (ADR 14): [`GITHUB`], or a stand-in
+    /// in tests.
+    pub github: String,
 }
 
 /// A session description, as phone and gangway exchange it.
@@ -277,6 +282,13 @@ impl Harbour {
         self.lock().displays.get(name).copied()
     }
 
+    /// The games on offer or a figurehead changed: the gangways waiting
+    /// for offers return, to fetch them.
+    fn games_changed(&self) {
+        self.lock().revision += 1;
+        self.changed.notify_waiters();
+    }
+
     /// The displays changed in the database: harbour reads them anew, and
     /// the gangways waiting for offers return, to fetch them.
     fn displays_changed(&self) -> Result<(), displays::DisplayError> {
@@ -307,6 +319,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/login", post(log_in))
         .route("/api/dock", get(dock))
         .route("/api/displays", get(displays_of))
+        .route("/api/games", get(games_of))
         .route("/api/answer/{id}", post(answer))
         .route("/api/stats", get(stats_json).post(post_stats))
         .route("/api/telemetry", post(post_telemetry))
@@ -618,6 +631,18 @@ async fn dock(
 async fn displays_of(State(harbour): State<Arc<Harbour>>, Captain(installation): Captain) -> Reply {
     blocking(&harbour, move |harbour| {
         match displays::listing(&harbour.db, installation) {
+            Ok(listing) => Reply::json(200, &listing),
+            Err(e) => database_trouble(&e),
+        }
+    })
+    .await
+}
+
+/// The games the captain's installation offers, and its figurehead
+/// (ADR 30, ADR 32).
+async fn games_of(State(harbour): State<Arc<Harbour>>, Captain(installation): Captain) -> Reply {
+    blocking(&harbour, move |harbour| {
+        match games::listing(&harbour.db, installation) {
             Ok(listing) => Reply::json(200, &listing),
             Err(e) => database_trouble(&e),
         }

@@ -37,6 +37,7 @@ fn gangway_redeems_an_admins_ticket_once() {
             forwarded: false,
             timing: Timing::default(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )

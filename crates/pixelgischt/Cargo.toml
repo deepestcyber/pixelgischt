@@ -20,7 +20,7 @@ ureq = { workspace = true, optional = true, features = ["rustls"] }
 
 [features]
 # The connection between captain and sailors, over TLS or plain: only
-# where it is used, so harbour builds without rustls.
+# where it is used.
 link = ["dep:rustls"]
 # Loads games from GitHub (ADR 14): harbour checks them, the captain plays
 # them.

@@ -10,7 +10,8 @@ axum.workspace = true
 aws-lc-rs.workspace = true
 argon2.workspace = true
 clap.workspace = true
-pixelgischt.workspace = true
+# Loads games from GitHub to check an entry (ADR 30).
+pixelgischt = { workspace = true, features = ["loader"] }
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -22,6 +23,10 @@ tower-http.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# A stand-in for GitHub in the tests, with archives made there.
+flate2.workspace = true
+tar.workspace = true
+tiny_http.workspace = true
 ureq.workspace = true
 
 [lints]

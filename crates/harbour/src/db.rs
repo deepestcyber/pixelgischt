@@ -64,6 +64,22 @@ const MIGRATIONS: &[&str] = &[
         description TEXT NOT NULL,
         created INTEGER NOT NULL
     );",
+    // 5: the games on offer, entered by admins by their GitHub reference,
+    // and each installation's figurehead (ADR 30, ADR 32, plan 0008 part
+    // 10b).
+    "CREATE TABLE games (
+        id INTEGER PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        following INTEGER NOT NULL,
+        commit_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        fewest INTEGER NOT NULL,
+        most INTEGER NOT NULL,
+        hidden INTEGER NOT NULL,
+        checked INTEGER NOT NULL
+    );
+    ALTER TABLE installations
+        ADD COLUMN figurehead INTEGER REFERENCES games (id) ON DELETE SET NULL;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -154,7 +170,10 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(tables, ["admins", "displays", "installations", "sessions"]);
+        assert_eq!(
+            tables,
+            ["admins", "displays", "games", "installations", "sessions"]
+        );
     }
 
     #[test]

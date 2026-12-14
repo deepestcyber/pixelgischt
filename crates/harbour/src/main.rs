@@ -47,6 +47,7 @@ fn main() -> anyhow::Result<()> {
             forwarded: file.forwarded,
             timing: Timing::default(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )?;

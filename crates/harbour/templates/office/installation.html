@@ -39,6 +39,22 @@
 {%- endmatch %}
 <p><a href="/admin/installations/{{ name|urlencode }}/telemetry">Watch it live</a></p>
 </article>
+<article class="card">
+<header>Figurehead</header>
+<p>Shown while nothing is played.</p>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/figurehead">
+<select name="game" aria-label="Figurehead">
+<option value=""{% if figurehead.is_none() %} selected{% endif %}>None</option>
+{%- for g in games %}
+<option value="{{ g.id }}"{% if figurehead == Some(*g.id) %} selected{% endif %}>{{ g.name }}{% if g.hidden %} (hidden){% endif %}</option>
+{%- endfor %}
+</select>
+<button>Set</button>
+</form>
+{%- if games.is_empty() %}
+<p><small>No games entered yet: <a href="/admin/games">Games</a>.</small></p>
+{%- endif %}
+</article>
 <h2>Displays</h2>
 {%- for d in displays %}
 <article class="card">

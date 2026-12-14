@@ -21,6 +21,7 @@ use serde::Deserialize;
 
 use crate::admins::{self, Admin, AdminError};
 use crate::displays::{self, DisplayError, Fields};
+use crate::games::{self, GameError};
 use crate::http::{self, Client, Reply, blocking};
 use crate::installations::{self, InstallationError};
 use crate::telemetry::{self as live, Live};
@@ -148,6 +149,14 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
         .route("/admin/displays/{name}/remove", post(remove_display))
+        .route(
+            "/admin/installations/{name}/figurehead",
+            post(set_figurehead),
+        )
+        .route("/admin/games", get(games_page).post(add_game))
+        .route("/admin/games/{id}/load", post(load_game))
+        .route("/admin/games/{id}/hidden", post(hide_game))
+        .route("/admin/games/{id}/remove", post(remove_game))
         .route("/admin/admins", get(admins_page).post(add_admin))
         .route("/admin/admins/{name}/remove", post(remove_admin))
         .route("/admin/password", get(password_page).post(change_password))
@@ -484,6 +493,189 @@ async fn remove_display(
     .await
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FigureheadForm {
+    /// An entry's id; empty for none.
+    game: String,
+}
+
+/// Marks an entry as the installation's figurehead, or none.
+async fn set_figurehead(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    Form(form): Form<FigureheadForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        let id = match form.game.trim() {
+            "" => None,
+            id => match id.parse() {
+                Ok(id) => Some(id),
+                Err(_) => return not_here("No such game."),
+            },
+        };
+        match games::set_figurehead(&harbour.db, &name, id) {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other(&installation_url(&name))
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(GameError::NoInstallation(_)) => not_here("No such installation."),
+            Err(_) => not_here("No such game."),
+        }
+    })
+    .await
+}
+
+#[derive(Template)]
+#[template(path = "office/games.html")]
+struct GamesPage<'a> {
+    title: &'a str,
+    message: &'a str,
+    games: Vec<games::Entry>,
+    /// A new entry, as entered.
+    reference: &'a str,
+    following: bool,
+}
+
+/// The games page, with `message` and a new entry as entered.
+fn games_list(
+    harbour: &Harbour,
+    status: u16,
+    message: &str,
+    reference: &str,
+    following: bool,
+) -> Reply {
+    match games::all(&harbour.db) {
+        Ok(games) => Reply::page(
+            status,
+            &GamesPage {
+                title: "Games",
+                message,
+                games,
+                reference,
+                following,
+            },
+        ),
+        Err(e) => trouble(e),
+    }
+}
+
+async fn games_page(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
+    as_admin(&harbour, session, |harbour, _| {
+        games_list(harbour, 200, "", "", false)
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct GameForm {
+    reference: String,
+    /// `follow` for an entry that follows its branch; else it is pinned.
+    mode: String,
+}
+
+/// Enters a game: loads it from GitHub and reads its manifest first.
+async fn add_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<GameForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        let following = form.mode == "follow";
+        let added = games::check(&harbour.settings.github, &form.reference, following)
+            .and_then(|checked| games::add(&harbour.db, &checked, following));
+        match added {
+            Ok(_) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(e) => games_list(harbour, 400, &e.to_string(), &form.reference, following),
+        }
+    })
+    .await
+}
+
+/// Loads entry `id` anew: a pinned one moves on to the newest commit of
+/// its branch or tag, one that follows is checked again.
+async fn load_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        let entry = match games::get(&harbour.db, id) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return not_here("No such game."),
+            Err(e) => return trouble(e),
+        };
+        let loaded = games::check(&harbour.settings.github, &entry.reference, false)
+            .and_then(|checked| games::update(&harbour.db, id, &checked));
+        match loaded {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(e) => games_list(
+                harbour,
+                400,
+                &format!("{}: {e}", entry.reference),
+                "",
+                false,
+            ),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct HiddenForm {
+    /// `yes` to hide, else shown.
+    hidden: String,
+}
+
+async fn hide_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+    Form(form): Form<HiddenForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::hide(&harbour.db, id, form.hidden == "yes") {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such game."),
+        }
+    })
+    .await
+}
+
+async fn remove_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::remove(&harbour.db, id) {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such game."),
+        }
+    })
+    .await
+}
+
 async fn admins_page(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
     as_admin(&harbour, session, |harbour, admin| {
         admins_list(harbour, admin, 200, "", "")
@@ -762,6 +954,9 @@ struct InstallationPage<'a> {
     display_failed: bool,
     /// What the captain measured, in short.
     live: Option<Live>,
+    /// Every game entered, and the figurehead's id.
+    games: Vec<games::Entry>,
+    figurehead: Option<i64>,
 }
 
 /// Installation `name`'s page: its captain's key, where sailors find the
@@ -785,6 +980,10 @@ fn installation_page(
     };
     let address = harbour.lock().crews.get(&id).cloned();
     let live = crate::telemetry_of(harbour, id).map(|(t, age)| live::live(&t, age));
+    let (games, figurehead) = match (games::all(db), games::figurehead(db, id)) {
+        (Ok(games), Ok(figurehead)) => (games, figurehead.map(|f| f.id)),
+        (Err(e), _) | (_, Err(e)) => return trouble(e),
+    };
     let page = InstallationPage {
         title: format!("Installation {name}"),
         message: &shown.message,
@@ -797,6 +996,8 @@ fn installation_page(
         key_failed: shown.key_failed,
         display_failed: shown.display_failed,
         live,
+        games,
+        figurehead,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)

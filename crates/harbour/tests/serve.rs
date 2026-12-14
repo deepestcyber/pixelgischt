@@ -35,6 +35,7 @@ fn start_with(timing: Timing, limits: Limits, forwarded: bool) -> (String, Strin
             forwarded,
             timing,
             limits,
+            github: harbour::GITHUB.into(),
         },
         &captain.public(),
     );
@@ -196,6 +197,7 @@ fn a_captain_logs_in_only_with_its_key_signing_a_fresh_challenge_for_this_harbou
             forwarded: false,
             timing: quick(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )
@@ -244,6 +246,7 @@ fn a_new_key_ends_the_old_ones_sessions() {
             forwarded: false,
             timing: quick(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )
@@ -291,6 +294,7 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
                 ..Timing::default()
             },
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         &captain.public(),
     );
@@ -671,6 +675,7 @@ fn start_two() -> (String, String, String) {
             forwarded: false,
             timing: quick(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )
@@ -755,6 +760,7 @@ fn the_displays_last_after_a_restart() {
             forwarded: false,
             timing: quick(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         Database::open(&path).unwrap(),
     )
@@ -783,6 +789,7 @@ fn sailors_ask_where_their_captain_is() {
             forwarded: false,
             timing: quick(),
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         db,
     )

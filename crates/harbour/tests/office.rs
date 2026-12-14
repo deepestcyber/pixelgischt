@@ -25,6 +25,11 @@ fn start() -> String {
 /// The same, behind a proxy when `forwarded`: the client is then the last
 /// entry of `X-Forwarded-For`.
 fn start_with(forwarded: bool) -> String {
+    start_at(forwarded, harbour::GITHUB)
+}
+
+/// The same, with games' archives from `github`.
+fn start_at(forwarded: bool, github: &str) -> String {
     let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let addr = server.local_addr().expect("an address");
     let db = Database::in_memory().expect("SQLite in memory");
@@ -38,6 +43,7 @@ fn start_with(forwarded: bool) -> String {
                 ..Timing::default()
             },
             limits: Limits::default(),
+            github: github.into(),
         },
         db,
     )
@@ -829,4 +835,305 @@ fn admins_watch_what_each_captain_measured() {
     assert_eq!(outside.status, 403);
     assert!(!outside.body.contains("deck"));
     assert_eq!(live("cellar").status, 404);
+}
+
+/// An archive as GitHub makes it: a global pax header naming `commit`,
+/// everything in one top directory.
+fn archive(commit: &str, files: &[(&str, &str)]) -> Vec<u8> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    let record = format!("comment={commit}\n");
+    let data = format!("{} {record}", record.len() + 3);
+    let mut header = tar::Header::new_ustar();
+    header.set_path("pax_global_header").expect("in the test");
+    header.set_entry_type(tar::EntryType::XGlobalHeader);
+    header.set_size(data.len() as u64);
+    header.set_cksum();
+    tar.append(&header, data.as_bytes()).expect("in the test");
+    for (path, content) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, format!("top/{path}"), content.as_bytes())
+            .expect("in the test");
+    }
+    tar.into_inner()
+        .expect("in the test")
+        .finish()
+        .expect("in the test")
+}
+
+/// Archives by URL path, changed as the test goes.
+type Archives = Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+/// A stand-in for GitHub serving `Archives`.
+fn github() -> (String, Archives) {
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("in the test");
+    let base = format!(
+        "http://{}",
+        server.server_addr().to_ip().expect("in the test")
+    );
+    let archives = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let served = Arc::clone(&archives);
+    thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let found = served
+                .lock()
+                .expect("in the test")
+                .get(request.url())
+                .cloned();
+            let response = match found {
+                Some(bytes) => tiny_http::Response::from_data(bytes),
+                None => tiny_http::Response::from_data(Vec::new()).with_status_code(404),
+            };
+            let _ = request.respond(response);
+        }
+    });
+    (base, archives)
+}
+
+const OLD: &str = "0123456789abcdef0123456789abcdef01234567";
+const NEW: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+fn race(commit: &str, name: &str) -> Vec<u8> {
+    archive(
+        commit,
+        &[
+            (
+                "race/pixelgischt.toml",
+                &format!("name = \"{name}\"\nentry = \"main.luau\"\nplayers = [2, 4]\n"),
+            ),
+            ("race/main.luau", "-- race"),
+            (
+                "idle/pixelgischt.toml",
+                "name = \"Idle\"\nentry = \"i.luau\"\nplayers = [1, 1]\n",
+            ),
+            ("idle/i.luau", "-- idle"),
+        ],
+    )
+}
+
+/// The games as the captain with session `token` gets them.
+fn listed(base: &str, token: &str) -> serde_json::Value {
+    let mut response = agent()
+        .get(format!("{base}/api/games"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .call()
+        .expect("harbour answers");
+    assert_eq!(response.status().as_u16(), 200);
+    serde_json::from_str(&response.body_mut().read_to_string().expect("in the test"))
+        .expect("in the test")
+}
+
+#[test]
+fn admins_enter_games_from_github_and_pick_a_figurehead() {
+    let (site, archives) = github();
+    archives
+        .lock()
+        .unwrap()
+        .insert("/anna/games/archive/main.tar.gz".into(), race(OLD, "Race"));
+    archives
+        .lock()
+        .unwrap()
+        .insert("/anna/games/archive/HEAD.tar.gz".into(), race(OLD, "Race"));
+    let base = start_at(false, &site);
+    let session = login(&base, "anna", PASSWORD);
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    let games_url = format!("{base}/admin/games");
+    // Nobody but admins.
+    assert_eq!(get(&games_url, None).status, 403);
+    assert_eq!(
+        post(&games_url, None, "reference=anna%2Fgames%2Frace").status,
+        403
+    );
+    assert!(
+        get(&format!("{base}/admin"), Some(&session))
+            .body
+            .contains("/admin/games")
+    );
+    // One pinned, one following.
+    let enter = |reference: &str, mode: &str| {
+        let form = format!(
+            "reference={}&mode={mode}",
+            reference.replace('/', "%2F").replace('@', "%40")
+        );
+        post(&games_url, Some(&session), &form)
+    };
+    let pinned = enter("anna/games/race@main", "pin");
+    assert_eq!(pinned.status, 303, "{}", pinned.body);
+    assert_eq!(enter("anna/games/idle", "follow").status, 303);
+    let page = get(&games_url, Some(&session)).body;
+    for shown in [
+        "<header>Race</header>",
+        "anna/games/race@main",
+        "0123456",
+        "2 to 4 players",
+        "pinned",
+        "<header>Idle</header>",
+        "follows its branch",
+        "1 player",
+    ] {
+        assert!(page.contains(shown), "{shown} in {page}");
+    }
+    // What does not do, and says why.
+    for (reference, mode, says) in [
+        (
+            "anna/games/race@main",
+            "pin",
+            "there is an entry for anna/games/race@main already",
+        ),
+        ("anna/../race", "pin", "not a repository name"),
+        (
+            "anna/games/race@0123456789abcdef0123456789abcdef01234567",
+            "follow",
+            "enter it pinned",
+        ),
+        ("anna/nothing@main", "pin", "does not load"),
+        ("anna/games/none@main", "pin", "no pixelgischt.toml"),
+    ] {
+        let refused = enter(reference, mode);
+        assert_eq!(refused.status, 400, "{reference}");
+        assert!(
+            refused.body.contains(&says.replace('/', "&#47;")) || refused.body.contains(says),
+            "{says} in {}",
+            refused.body
+        );
+    }
+    // The captain gets them; nobody else.
+    let hall = hall.log_in(&base);
+    let foyer = foyer.log_in(&base);
+    let list = listed(&base, &hall);
+    assert_eq!(
+        list["games"][0]["reference"],
+        format!("anna/games/race@{OLD}")
+    );
+    assert_eq!(list["games"][0]["name"], "Race");
+    assert_eq!(list["games"][0]["players"], serde_json::json!([2, 4]));
+    assert_eq!(list["games"][1]["reference"], "anna/games/idle");
+    assert!(list["figurehead"].is_null());
+    let status = agent()
+        .get(format!("{base}/api/games"))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(status, 403);
+    // The ids, from the page's forms.
+    let ids: Vec<String> = page
+        .match_indices("/admin/games/")
+        .map(|(i, _)| page[i + 13..].split('/').next().unwrap().to_string())
+        .collect();
+    let (race_id, idle_id) = (ids[0].clone(), ids.last().unwrap().clone());
+    assert_ne!(race_id, idle_id);
+    // The pinned entry moves on only when asked.
+    archives.lock().unwrap().insert(
+        "/anna/games/archive/main.tar.gz".into(),
+        race(NEW, "Race 2"),
+    );
+    assert_eq!(
+        listed(&base, &hall)["games"][0]["reference"],
+        format!("anna/games/race@{OLD}")
+    );
+    let moved = post(
+        &format!("{base}/admin/games/{race_id}/load"),
+        Some(&session),
+        "",
+    );
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    let list = listed(&base, &hall);
+    assert_eq!(
+        list["games"][0]["reference"],
+        format!("anna/games/race@{NEW}")
+    );
+    assert_eq!(list["games"][0]["name"], "Race 2");
+    // Hidden from the offer, still the figurehead of hall.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/games/{idle_id}/hidden"),
+            Some(&session),
+            "hidden=yes"
+        )
+        .status,
+        303
+    );
+    let figurehead = post(
+        &format!("{base}/admin/installations/hall/figurehead"),
+        Some(&session),
+        &format!("game={idle_id}"),
+    );
+    assert_eq!(figurehead.status, 303);
+    let installation = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        installation.contains(&format!(
+            "<option value=\"{idle_id}\" selected>Idle (hidden)</option>"
+        )),
+        "{installation}"
+    );
+    let version = list["version"].clone();
+    let list = listed(&base, &hall);
+    assert_eq!(list["games"].as_array().unwrap().len(), 1);
+    assert_eq!(list["figurehead"]["reference"], "anna/games/idle");
+    assert_ne!(list["version"], version);
+    assert!(listed(&base, &foyer)["figurehead"].is_null());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/hall/figurehead"),
+            Some(&session),
+            "game=9999"
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/cellar/figurehead"),
+            Some(&session),
+            "game="
+        )
+        .status,
+        404
+    );
+    // Shown again; removed, and no figurehead with it.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/games/{idle_id}/hidden"),
+            Some(&session),
+            "hidden=no"
+        )
+        .status,
+        303
+    );
+    assert_eq!(listed(&base, &hall)["games"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/games/{idle_id}/remove"),
+            Some(&session),
+            ""
+        )
+        .status,
+        303
+    );
+    let list = listed(&base, &hall);
+    assert_eq!(list["games"].as_array().unwrap().len(), 1);
+    assert!(list["figurehead"].is_null());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/games/{idle_id}/remove"),
+            Some(&session),
+            ""
+        )
+        .status,
+        404
+    );
+    assert_eq!(
+        post(
+            &format!("{base}/admin/games/{idle_id}/load"),
+            Some(&session),
+            ""
+        )
+        .status,
+        404
+    );
 }

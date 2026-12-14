@@ -28,6 +28,7 @@ fn serve(path: &Path) -> String {
                 ..Timing::default()
             },
             limits: Limits::default(),
+            github: harbour::GITHUB.into(),
         },
         Database::open(path).expect("the database"),
     )
