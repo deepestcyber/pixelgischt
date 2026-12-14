@@ -1,0 +1,108 @@
+# Game descriptions
+
+Status: planned
+
+Games describe themselves: a description, their authors, instructions
+and an icon in the manifest, shown to the players on their phones and to
+admins in harbour's office
+([ADR 35](../adr/0035-games-describe-themselves-in-their-manifest.md)).
+Background: the [game interface](../games/interface.md), the
+[protocol](../protocol.md) between gangway and the phones,
+[ADR 22](../adr/0022-controller-layouts-images-and-phone-capabilities.md)
+(images for the phones), [ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md)
+(games on offer kept in harbour).
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | The manifest: fields, bounds, interface | open |
+| 2 | The captain and gangway: to the phones | open |
+| 3 | The phones: list, lobby, instructions on the controller | open |
+| 4 | harbour's office: kept and shown | open |
+| 5 | The shipped games described | open |
+
+## 1. The manifest
+
+Status: open
+
+Goal: a game can say what it is, who made it, how to play it, and show an
+icon; a manifest that breaks a bound is refused.
+
+- `pixelgischt::manifest`: `description` (at most 280 characters, one
+  paragraph), `authors` (at most 8, each 1 to 64 characters), `instructions`
+  (at most 2000 characters, line breaks kept), all optional and empty by
+  default; `icon`, a path within the game to a PNG, square, 8 to 64 pixels
+  a side, at most 16 KiB, read and checked with the manifest. Control
+  characters other than line breaks in `instructions` are refused; text is
+  trimmed at its ends.
+- Errors that name the field and the bound broken.
+- Tests: each field at its bounds and past them, an icon not square, too
+  small, too large, too many bytes, not a PNG, outside the game.
+- Docs: [interface](../games/interface.md), section Files and Limits.
+
+## 2. The captain and gangway
+
+Status: open
+
+Goal: the phones get each game's description, authors, instructions and
+icon, from the game the captain loaded.
+
+- `Offering` and the status stay as they are: the status is sent on every
+  change, the descriptions need not be.
+- The captain posts the games' descriptions, authors, instructions and
+  icons on gangway's board
+  as a whole, whenever the games on offer change (harbour's list, a
+  following entry loaded anew, `--game` at start), keeping those of a game
+  that runs but is no longer offered (plan 0008 part 10c).
+- gangway sends them to each phone after the welcome and when they
+  change: a `ctl` message
+  `{"about":[{"game":"7","description":"...","authors":["..."],"instructions":"...","icon":{"size":1234}}]}`,
+  the icons following as binary messages like the controller's pictures,
+  named so that they cannot be taken for those (to settle while building,
+  in the protocol).
+- Tests: the board, a phone that gets them after its welcome and again
+  after a change, and not with each status.
+- Docs: [protocol](../protocol.md).
+
+## 3. The phones
+
+Status: open
+
+Goal: players see what a game is before they open it, and how to play it
+while they play.
+
+- The list of games: icon, name, description, players. A game without an
+  icon gets a plain square of the page's style.
+- The lobby and the queue: also the authors and the instructions.
+- The controller: a small button, the same on every layout, that shows the
+  instructions of the game running over the controls; the game goes on,
+  input pauses for that player while they read. Closing it returns to the
+  controls.
+- Icons drawn with `image-rendering: pixelated`, scaled by whole
+  multiples.
+- Looked at at phone width, with long and missing texts and icons of 8,
+  16 and 64 pixels.
+
+## 4. harbour's office
+
+Status: open
+
+Goal: admins see what they offer.
+
+- A migration: description, authors, instructions and icon for each entry
+  of `games`, set when it is entered or checked.
+- The games page: icon, description and authors on each card, the
+  instructions behind a fold.
+- Tests: entering and checking keep them; the page shows them.
+
+## 5. The shipped games described
+
+Status: open
+
+Goal: tracer, pirates and irrpixel show how it is meant.
+
+- Descriptions, authors and instructions for each, written with the user
+  and agreed by them.
+- An icon for each: drawn by the user, or a first one made here for them
+  to replace.
