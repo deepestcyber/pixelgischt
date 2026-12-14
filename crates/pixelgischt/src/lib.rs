@@ -17,6 +17,7 @@ pub mod protocol;
 pub mod quarters;
 pub mod settings;
 pub mod stats;
+pub mod telemetry;
 
 pub use broadside::Broadside;
 pub use color::Color;

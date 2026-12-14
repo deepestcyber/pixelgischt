@@ -213,10 +213,15 @@ fn main() -> anyhow::Result<()> {
         .context("setting the handler for stopping")?;
     }
     {
-        let (crew, notice, stop) = (Arc::clone(&crew), Arc::clone(&notice), Arc::clone(&stop));
+        let (crew, notice, logbook, stop) = (
+            Arc::clone(&crew),
+            Arc::clone(&notice),
+            Arc::clone(&logbook),
+            Arc::clone(&stop),
+        );
         thread::Builder::new()
             .name("stats".into())
-            .spawn(move || stats::run(&crew, &notice, stats_file.as_deref(), &stop))
+            .spawn(move || stats::run(&crew, &notice, &logbook, stats_file.as_deref(), &stop))
             .context("starting the stats thread")?;
     }
     let launch = bridge::spawn(helm);

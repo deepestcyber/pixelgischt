@@ -104,9 +104,66 @@ fn an_older_harbour_takes_no_statistics() {
     };
     let old = Dock::new(&serve(404), TestKey::new()).unwrap();
     assert!(!old.stats(&stats(1)).unwrap());
+    assert!(!old.telemetry(&Default::default()).unwrap());
     let broken = Dock::new(&serve(500), TestKey::new()).unwrap();
     assert!(matches!(
         broken.stats(&stats(1)),
         Err(dock::DockError::Status(500))
     ));
+}
+
+#[test]
+fn the_captains_telemetry_goes_to_harbour_each_time_it_came() {
+    use pixelgischt::telemetry::{LoopSample, Telemetry};
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    // A harbour that logs the captain in and passes on what is posted to
+    // `/api/telemetry`.
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let (posted, bodies) = mpsc::channel();
+    let posted = Mutex::new(posted);
+    thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let response = match request.url() {
+                "/api/challenge" => tiny_http::Response::from_string(r#"{"challenge":"00"}"#),
+                "/api/login" => tiny_http::Response::from_string(r#"{"session":"s"}"#),
+                "/api/telemetry" => {
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let _ = posted.lock().unwrap().send(body);
+                    tiny_http::Response::from_string("{}")
+                }
+                _ => tiny_http::Response::from_string("{}").with_status_code(404),
+            };
+            let _ = request.respond(response);
+        }
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let board = Arc::new(Board::new());
+    {
+        let (board, stop) = (Arc::clone(&board), Arc::clone(&stop));
+        thread::spawn(move || {
+            let dock = Dock::new(&base, TestKey::new()).unwrap();
+            dock::report(&dock, &board, Duration::from_millis(20), &stop);
+        });
+    }
+    let telemetry = |ticks| Telemetry {
+        game_loop: Some(LoopSample {
+            ticks,
+            ..LoopSample::default()
+        }),
+        ..Telemetry::default()
+    };
+    let next = || {
+        let body = bodies.recv_timeout(Duration::from_secs(10)).unwrap();
+        serde_json::from_str::<Telemetry>(&body).unwrap()
+    };
+    board.telemetry(telemetry(30));
+    assert_eq!(next(), telemetry(30));
+    board.telemetry(telemetry(29));
+    assert_eq!(next(), telemetry(29));
+    // Once each: nothing new, nothing posted.
+    assert!(bodies.recv_timeout(Duration::from_millis(200)).is_err());
+    stop.store(true, Ordering::Relaxed);
 }

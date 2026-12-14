@@ -5,8 +5,6 @@
 
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 /// How often a sample is taken.
 pub const EVERY: Duration = Duration::from_secs(1);
 
@@ -14,28 +12,7 @@ pub const EVERY: Duration = Duration::from_secs(1);
 /// faster than this.
 const MAX_TICKS: usize = 1000;
 
-/// One second of the game loop.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct LoopSample {
-    /// Ticks done.
-    pub ticks: u32,
-    /// Ticks left out because the loop was behind.
-    pub missed: u32,
-    /// How long a tick took, from taking the calls to handing on the
-    /// orders; none without ticks.
-    pub tick: Option<Spread>,
-    /// How long the helm took to answer a tick; none without ticks.
-    pub helm: Option<Spread>,
-    /// The most calls taken at once: how many waited for the loop.
-    pub calls: u32,
-}
-
-/// Median and largest, in milliseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Spread {
-    pub median: f32,
-    pub max: f32,
-}
+pub use pixelgischt::telemetry::{LoopSample, Spread};
 
 /// The counters of the game loop.
 #[derive(Debug)]

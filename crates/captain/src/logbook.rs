@@ -1,7 +1,8 @@
 //! The logbook (ADR 34): what the captain measured, kept for whoever reads
-//! it. It keeps the latest sample of the game loop, for harbour's office
-//! later (plan 0011, part 6), and, when given a file, writes every sample
-//! to it as a line of JSON: the trace, to read a game night afterwards.
+//! it. It keeps the latest of the game loop and of each phone, which goes
+//! to harbour's office as [`Telemetry`], and, when given a file, writes
+//! every sample to it as a line of JSON: the trace, to read a game night
+//! afterwards.
 //!
 //! Each line holds the time in milliseconds since the Unix epoch, the kind
 //! of sample and its fields:
@@ -13,17 +14,24 @@
 //!
 //! How to read it: `docs/trace.md`.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gangway::meter;
 use pixelgischt::protocol::Watch;
+use pixelgischt::quarters;
+use pixelgischt::telemetry::{MAX_PHONES, Phone, PhoneReport, Sailor, Spread, Telemetry};
 use serde::Serialize;
 
 use crate::watch::LoopSample;
+
+/// A phone not heard of for this long is gone from the telemetry; gangway
+/// sends a sample of each phone every second.
+pub const GONE: Duration = Duration::from_secs(5);
 
 /// What was measured last.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +44,8 @@ pub struct Latest {
 #[derive(Debug, Default)]
 pub struct Logbook {
     latest: Mutex<Latest>,
+    /// The phones by player: the latest of each, and when it came.
+    phones: Mutex<BTreeMap<u32, (Phone, Instant)>>,
     trace: Option<Mutex<Trace>>,
 }
 
@@ -71,6 +81,7 @@ impl Logbook {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Logbook {
             latest: Mutex::default(),
+            phones: Mutex::default(),
             trace: Some(Mutex::new(Trace {
                 file,
                 path: path.to_path_buf(),
@@ -85,9 +96,69 @@ impl Logbook {
         self.lock().game_loop = Some(sample);
     }
 
+    /// Player `player`'s phone came aboard, under `name` as given.
+    pub fn aboard(&self, player: u32, name: &str) {
+        self.aboard_at(player, name, Instant::now());
+    }
+
+    fn aboard_at(&self, player: u32, name: &str, now: Instant) {
+        let mut phones = lock(&self.phones);
+        if phones.len() >= MAX_PHONES && !phones.contains_key(&player) {
+            return;
+        }
+        let (phone, at) = phones.entry(player).or_insert_with(|| {
+            let phone = Phone {
+                player,
+                ..Phone::default()
+            };
+            (phone, now)
+        });
+        phone.name = Some(quarters::name(name, player));
+        *at = now;
+    }
+
     /// A phone's last second.
     pub fn phone(&self, sample: &meter::Sample) {
         self.trace("phone", None, sample);
+        self.phone_at(sample, Instant::now());
+    }
+
+    fn phone_at(&self, sample: &meter::Sample, now: Instant) {
+        let mut phones = lock(&self.phones);
+        phones.retain(|_, (_, at)| now.saturating_duration_since(*at) < GONE);
+        if phones.len() >= MAX_PHONES && !phones.contains_key(&sample.player) {
+            return;
+        }
+        let (phone, at) = phones.entry(sample.player).or_insert_with(|| {
+            let phone = Phone {
+                player: sample.player,
+                ..Phone::default()
+            };
+            (phone, now)
+        });
+        let spread = |d: meter::Delay| Spread {
+            median: d.median,
+            max: d.max,
+        };
+        let report = sample.report.as_ref().map(|r| PhoneReport {
+            frames: r.frames,
+            sent: r.sent,
+            buffered: r.buffered,
+            rtt: r.rtt,
+            hidden: r.hidden,
+        });
+        *phone = Phone {
+            player: sample.player,
+            name: phone.name.take(),
+            received: sample.received,
+            lost: sample.lost,
+            stale: sample.stale,
+            dropped: sample.dropped,
+            delay: sample.delay.map(spread),
+            // A report comes every 2 seconds; the last one stays.
+            report: report.or(phone.report),
+        };
+        *at = now;
     }
 
     /// What the sailor `name` measured since its last tally.
@@ -98,6 +169,26 @@ impl Logbook {
     /// What was measured last.
     pub fn latest(&self) -> Latest {
         self.lock().clone()
+    }
+
+    /// The latest of everything, for harbour's office, with the `sailors`'
+    /// last watches.
+    pub fn telemetry(&self, sailors: Vec<(String, Watch)>) -> Telemetry {
+        self.telemetry_at(sailors, Instant::now())
+    }
+
+    fn telemetry_at(&self, sailors: Vec<(String, Watch)>, now: Instant) -> Telemetry {
+        let mut phones = lock(&self.phones);
+        phones.retain(|_, (_, at)| now.saturating_duration_since(*at) < GONE);
+        Telemetry {
+            game_loop: self.lock().game_loop.clone(),
+            phones: phones.values().map(|(phone, _)| phone.clone()).collect(),
+            sailors: sailors
+                .into_iter()
+                .take(pixelgischt::stats::MAX_SAILORS)
+                .map(|(name, watch)| Sailor { name, watch })
+                .collect(),
+        }
     }
 
     /// Writes a line of `kind` to the trace, if there is one. A line is
@@ -140,8 +231,12 @@ impl Logbook {
     }
 
     fn lock(&self) -> MutexGuard<'_, Latest> {
-        self.latest.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.latest)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Milliseconds since the Unix epoch; 0 for a clock before it.
@@ -277,6 +372,127 @@ mod tests {
         });
         // Every line reads as JSON.
         assert_eq!(lines(&path).len(), 8 * 200);
+    }
+
+    #[test]
+    fn the_telemetry_holds_the_latest_of_each() {
+        let logbook = Logbook::new();
+        let start = Instant::now();
+        assert_eq!(
+            logbook.telemetry_at(Vec::new(), start),
+            Telemetry::default()
+        );
+        logbook.game_loop(LoopSample {
+            ticks: 30,
+            ..LoopSample::default()
+        });
+        logbook.aboard_at(1, "  Anna\n ", start);
+        let report = gangway::phone::Report {
+            rtt: Some(25.0),
+            buffered: 300,
+            ..gangway::phone::Report::default()
+        };
+        logbook.phone_at(
+            &meter::Sample {
+                player: 1,
+                received: 50,
+                report: Some(report),
+                ..meter::Sample::default()
+            },
+            start,
+        );
+        // The next second has no report: the last one stays.
+        logbook.phone_at(
+            &meter::Sample {
+                player: 1,
+                received: 60,
+                lost: 2,
+                delay: Some(meter::Delay {
+                    median: 3.0,
+                    max: 70.0,
+                }),
+                ..meter::Sample::default()
+            },
+            start + Duration::from_secs(1),
+        );
+        // A phone that never came aboard.
+        logbook.phone_at(
+            &meter::Sample {
+                player: 2,
+                ..meter::Sample::default()
+            },
+            start + Duration::from_secs(2),
+        );
+        let watch = Watch {
+            batches: 3,
+            ..Watch::default()
+        };
+        let telemetry =
+            logbook.telemetry_at(vec![("deck".into(), watch)], start + Duration::from_secs(2));
+        assert_eq!(telemetry.game_loop.unwrap().ticks, 30);
+        assert_eq!(
+            telemetry.phones[0],
+            Phone {
+                player: 1,
+                name: Some("Anna".into()),
+                received: 60,
+                lost: 2,
+                stale: 0,
+                dropped: 0,
+                delay: Some(Spread {
+                    median: 3.0,
+                    max: 70.0,
+                }),
+                report: Some(PhoneReport {
+                    frames: 0.0,
+                    sent: 0.0,
+                    buffered: 300,
+                    rtt: Some(25.0),
+                    hidden: false,
+                }),
+            }
+        );
+        assert_eq!(
+            (telemetry.phones[1].player, &telemetry.phones[1].name),
+            (2, &None)
+        );
+        assert_eq!(
+            telemetry.sailors,
+            [Sailor {
+                name: "deck".into(),
+                watch
+            }]
+        );
+        // Phone 1 falls silent; phone 2 a little later.
+        let later = logbook.telemetry_at(Vec::new(), start + Duration::from_secs(1) + GONE);
+        let players: Vec<_> = later.phones.iter().map(|p| p.player).collect();
+        assert_eq!(players, [2]);
+        assert!(
+            logbook
+                .telemetry_at(Vec::new(), start + Duration::from_secs(9))
+                .phones
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_telemetry_holds_a_bounded_number_of_phones() {
+        let logbook = Logbook::new();
+        let now = Instant::now();
+        for player in 0..(MAX_PHONES as u32 * 2) {
+            logbook.aboard_at(player, "x", now);
+            logbook.phone_at(
+                &meter::Sample {
+                    player,
+                    ..meter::Sample::default()
+                },
+                now,
+            );
+        }
+        assert_eq!(
+            logbook.telemetry_at(Vec::new(), now).phones.len(),
+            MAX_PHONES
+        );
     }
 
     #[test]

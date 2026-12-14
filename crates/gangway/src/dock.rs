@@ -15,6 +15,7 @@ use std::time::Duration;
 use pixelgischt::display::Listing;
 use pixelgischt::login::{PUBLIC_KEY, hex, host_of, message, unhex, write_key};
 use pixelgischt::stats::Stats;
+use pixelgischt::telemetry::Telemetry;
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
 use ureq::{Agent, Body};
@@ -334,32 +335,63 @@ impl Dock {
             status => Err(DockError::Status(status)),
         }
     }
+
+    /// Posts the latest of what the captain measured (ADR 34); false when
+    /// harbour takes none, as an older one.
+    pub fn telemetry(&self, telemetry: &Telemetry) -> Result<bool, DockError> {
+        let body = serde_json::to_string(telemetry)?;
+        let response = self.post("/api/telemetry", &body)?;
+        match response.status().as_u16() {
+            200 => Ok(true),
+            404 => Ok(false),
+            status => Err(DockError::Status(status)),
+        }
+    }
 }
 
-/// Posts the sailors' statistics on `board` to harbour each time they
-/// came, at most every `interval`, until `stop` is set.
-pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool) {
-    let mut sent = 0;
-    let mut refused = false;
-    while !stop.load(Ordering::Relaxed) {
-        if let (n, Some(stats)) = board.latest_stats()
-            && n != sent
-        {
-            match dock.stats(&stats) {
-                Ok(true) => {
-                    sent = n;
-                    refused = false;
-                }
-                Ok(false) => {
-                    // Once is enough to say.
-                    if !refused {
-                        eprintln!("gangway: harbour takes no statistics");
-                    }
-                    refused = true;
-                    sent = n;
-                }
-                Err(e) => eprintln!("gangway: posting the statistics: {e}"),
+/// What was last posted of one kind, and whether harbour refused it.
+#[derive(Default)]
+struct Posting {
+    sent: u64,
+    refused: bool,
+}
+
+impl Posting {
+    /// Posts version `n` with `post` unless it went out already; `what`
+    /// says what it is when posting fails or harbour takes none.
+    fn post(&mut self, n: u64, what: &str, post: impl FnOnce() -> Result<bool, DockError>) {
+        if n == self.sent {
+            return;
+        }
+        match post() {
+            Ok(true) => {
+                self.sent = n;
+                self.refused = false;
             }
+            Ok(false) => {
+                // Once is enough to say.
+                if !self.refused {
+                    eprintln!("gangway: harbour takes no {what}");
+                }
+                self.refused = true;
+                self.sent = n;
+            }
+            Err(e) => eprintln!("gangway: posting the {what}: {e}"),
+        }
+    }
+}
+
+/// Posts the sailors' statistics and the captain's telemetry on `board`
+/// to harbour each time they came, at most every `interval`, until `stop`
+/// is set.
+pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool) {
+    let (mut stats, mut telemetry) = (Posting::default(), Posting::default());
+    while !stop.load(Ordering::Relaxed) {
+        if let (n, Some(latest)) = board.latest_stats() {
+            stats.post(n, "statistics", || dock.stats(&latest));
+        }
+        if let (n, Some(latest)) = board.latest_telemetry() {
+            telemetry.post(n, "telemetry", || dock.telemetry(&latest));
         }
         // Short naps, so stopping does not wait a whole interval.
         let next = std::time::Instant::now() + interval;

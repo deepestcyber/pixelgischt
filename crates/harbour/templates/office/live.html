@@ -1,0 +1,59 @@
+{%- match live %}
+{%- when None %}
+<p>No numbers from the captain yet. It sends them every few seconds while it runs with harbour.</p>
+{%- when Some(live) %}
+{%- if live.stale %}
+<p class="stale">No news from the captain for {{ live.age }} s: these are its last numbers.</p>
+{%- endif %}
+<h2>Game loop</h2>
+{%- match live.game_loop %}
+{%- when Some(l) %}
+<article class="card">
+<header>Last second{% if l.behind %} <span class="warn">behind</span>{% endif %}</header>
+<dl class="facts">
+<dt>Ticks</dt><dd>{{ l.ticks }}</dd>
+<dt>Missed</dt><dd>{{ l.missed }}</dd>
+<dt>Tick</dt><dd>{{ l.tick }}</dd>
+<dt>Helm</dt><dd>{{ l.helm }}</dd>
+<dt>Calls waiting</dt><dd>{{ l.calls }}</dd>
+</dl>
+</article>
+{%- when None %}
+<p>No game ran yet.</p>
+{%- endmatch %}
+<h2>Phones</h2>
+{%- for p in live.phones %}
+<article class="card">
+<header>{{ p.title }}{% if p.trouble %} <span class="warn">trouble</span>{% endif %}</header>
+<dl class="facts">
+<dt>Delay</dt><dd>{{ p.delay }}</dd>
+<dt>Round trip</dt><dd>{{ p.rtt }}</dd>
+<dt>States</dt><dd>{{ p.received }}</dd>
+<dt>Lost</dt><dd>{{ p.lost }}</dd>
+<dt>Stale</dt><dd>{{ p.stale }}</dd>
+<dt>Dropped</dt><dd>{{ p.dropped }}</dd>
+<dt>Sent</dt><dd>{{ p.sent }}</dd>
+<dt>Buffered</dt><dd>{{ p.buffered }}</dd>
+{%- if p.hidden %}
+<dt>Page</dt><dd>was hidden</dd>
+{%- endif %}
+</dl>
+</article>
+{%- else %}
+<p>No phone is connected.</p>
+{%- endfor %}
+<h2>Sailors</h2>
+{%- for s in live.sailors %}
+<article class="card">
+<header>{{ s.name }}</header>
+<dl class="facts">
+<dt>Batches</dt><dd>{{ s.batches }}</dd>
+<dt>Late</dt><dd>{{ s.late }}</dd>
+<dt>Round</dt><dd>{{ s.round }}</dd>
+</dl>
+</article>
+{%- else %}
+<p>No sailor said how it keeps up yet.</p>
+{%- endfor %}
+<p><small>Delay is above each phone's best of the last 10 s; times are median / largest. The phone's round trip, buffer and rate come from the phone every 2 s. Late: how late a sailor drew the captain's batches. Round: how long until a sailor's pixel comes again.</small></p>
+{%- endmatch %}

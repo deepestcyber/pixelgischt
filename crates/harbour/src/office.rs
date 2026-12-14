@@ -23,6 +23,7 @@ use crate::admins::{self, Admin, AdminError};
 use crate::displays::{self, DisplayError, Fields};
 use crate::http::{self, Client, Reply, blocking};
 use crate::installations::{self, InstallationError};
+use crate::telemetry::{self as live, Live};
 use crate::{Harbour, MAX_ADDRESSES};
 
 /// The session cookie's name.
@@ -143,6 +144,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations", post(make_installation))
         .route("/admin/installations/{name}", get(installation))
         .route("/admin/installations/{name}/key", post(register_key))
+        .route("/admin/installations/{name}/telemetry", get(telemetry))
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
         .route("/admin/displays/{name}/remove", post(remove_display))
@@ -758,6 +760,8 @@ struct InstallationPage<'a> {
     fields: Fields,
     key_failed: bool,
     display_failed: bool,
+    /// What the captain measured, in short.
+    live: Option<Live>,
 }
 
 /// Installation `name`'s page: its captain's key, where sailors find the
@@ -780,6 +784,7 @@ fn installation_page(
         Err(e) => return trouble(e),
     };
     let address = harbour.lock().crews.get(&id).cloned();
+    let live = crate::telemetry_of(harbour, id).map(|(t, age)| live::live(&t, age));
     let page = InstallationPage {
         title: format!("Installation {name}"),
         message: &shown.message,
@@ -791,9 +796,44 @@ fn installation_page(
         fields: shown.fields,
         key_failed: shown.key_failed,
         display_failed: shown.display_failed,
+        live,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)
+}
+
+#[derive(Template)]
+#[template(path = "office/telemetry.html")]
+struct TelemetryPage<'a> {
+    title: String,
+    message: &'a str,
+    name: &'a str,
+    live: Option<Live>,
+}
+
+/// What installation `name`'s captain measured last; the page renews
+/// itself.
+async fn telemetry(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _admin| {
+        let id = match installations::by_name(&harbour.db, &name) {
+            Ok(Some((id, _))) => id,
+            Ok(None) => return not_here("No such installation."),
+            Err(e) => return trouble(e),
+        };
+        let live = crate::telemetry_of(harbour, id).map(|(t, age)| live::live(&t, age));
+        let page = TelemetryPage {
+            title: format!("Telemetry of {name}"),
+            message: "",
+            name: &name,
+            live,
+        };
+        Reply::page(200, &page)
+    })
+    .await
 }
 
 #[derive(Template)]

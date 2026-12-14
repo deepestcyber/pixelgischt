@@ -9,6 +9,7 @@ use std::time::Instant;
 use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
 use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
+use pixelgischt::telemetry::Telemetry;
 
 /// The game's ticks a second until the captain says.
 pub const RATE: u32 = 30;
@@ -28,6 +29,8 @@ pub struct Board {
     game: Mutex<Game>,
     /// The statistics, counted each time they come.
     stats: Mutex<(u64, Option<Arc<Stats>>)>,
+    /// The latest of what the captain measured, counted the same way.
+    telemetry: Mutex<(u64, Option<Arc<Telemetry>>)>,
 }
 
 /// The game running, as far as the phones are concerned.
@@ -60,6 +63,7 @@ impl Default for Board {
             rate: AtomicU32::new(RATE),
             game: Mutex::default(),
             stats: Mutex::default(),
+            telemetry: Mutex::default(),
         }
     }
 }
@@ -106,6 +110,19 @@ impl Board {
     /// changes each time it does.
     pub fn latest_stats(&self) -> (u64, Option<Arc<Stats>>) {
         lock(&self.stats).clone()
+    }
+
+    /// Posts the latest of what the captain measured (ADR 34).
+    pub fn telemetry(&self, telemetry: Telemetry) {
+        let mut posted = lock(&self.telemetry);
+        posted.0 += 1;
+        posted.1 = Some(Arc::new(telemetry));
+    }
+
+    /// What the captain measured last, if it sent any, and a number that
+    /// changes each time it does.
+    pub fn latest_telemetry(&self) -> (u64, Option<Arc<Telemetry>>) {
+        lock(&self.telemetry).clone()
     }
 
     /// Posts the state of play.

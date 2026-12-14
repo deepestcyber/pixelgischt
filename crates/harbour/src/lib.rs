@@ -25,6 +25,7 @@ pub mod installations;
 pub mod login;
 pub mod office;
 pub mod pages;
+pub mod telemetry;
 pub mod tickets;
 
 pub use http::{router, serve};
@@ -41,6 +42,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use pixelgischt::stats::Stats;
+use pixelgischt::telemetry::Telemetry;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
@@ -147,6 +149,9 @@ struct Dock {
     docks: u64,
     /// The sailors' statistics as gangway posted them last, and when.
     stats: Option<(Arc<Stats>, Instant)>,
+    /// What the captain measured, as gangway posted it last, and when
+    /// (ADR 34); for admins only.
+    telemetry: Option<(Arc<Telemetry>, Instant)>,
 }
 
 /// What goes on: offers, answers, sessions, tickets, failed logins.
@@ -304,6 +309,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/displays", get(displays_of))
         .route("/api/answer/{id}", post(answer))
         .route("/api/stats", get(stats_json).post(post_stats))
+        .route("/api/telemetry", post(post_telemetry))
         .route("/api/crew", post(announce))
         .route("/api/crew/{name}", get(crew))
         .route("/api/operator", post(operator))
@@ -685,6 +691,37 @@ async fn post_stats(
     harbour.lock().docks.entry(installation).or_default().stats =
         Some((Arc::new(stats), Instant::now()));
     Reply::json(200, &serde_json::json!({}))
+}
+
+/// The captain posts what it measured (ADR 34). harbour keeps only the
+/// latest, in memory, for the office.
+async fn post_telemetry(
+    State(harbour): State<Arc<Harbour>>,
+    Captain(installation): Captain,
+    body: Body,
+) -> Reply {
+    let telemetry: Telemetry = match read_json(body).await {
+        Ok(telemetry) => telemetry,
+        Err(reply) => return reply,
+    };
+    if let Err(e) = telemetry.check() {
+        return Reply::error(400, &e);
+    }
+    harbour
+        .lock()
+        .docks
+        .entry(installation)
+        .or_default()
+        .telemetry = Some((Arc::new(telemetry), Instant::now()));
+    Reply::json(200, &serde_json::json!({}))
+}
+
+/// What installation `id`'s captain measured last, with how many seconds
+/// ago; none before it posted any.
+fn telemetry_of(harbour: &Harbour, id: Id) -> Option<(Arc<Telemetry>, u64)> {
+    let state = harbour.lock();
+    let (telemetry, at) = state.docks.get(&id)?.telemetry.as_ref()?;
+    Some((Arc::clone(telemetry), at.elapsed().as_secs()))
 }
 
 /// The captain tells where it takes sailors (ADR 29): `HOST:PORT`, as a

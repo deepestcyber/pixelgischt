@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | The captain: the game loop's counters | done |
 | 4 | The sailor: late batches, the length of a round | done |
 | 5 | The trace file | done |
-| 6 | Live in harbour's office | open |
+| 6 | Live in harbour's office | done |
 | 7 | A game night, read | open |
 
 ## 1. The phone
@@ -187,7 +187,7 @@ Built:
 
 ## 6. Live in harbour's office
 
-Status: open
+Status: done
 
 Goal: the admin sees it during the game, on the phone.
 
@@ -196,6 +196,37 @@ Goal: the admin sees it during the game, on the phone.
 - The installation's page in the office shows them: per player delay,
   loss, buffer and round trip; the game loop; the sailors' backlog.
   Admins only.
+
+Built:
+
+- `pixelgischt::telemetry`: `Telemetry { game_loop, phones, sailors }`
+  with `check()`, the shape that goes to harbour; the game loop's
+  `LoopSample` and `Spread` moved here from the captain.
+- The captain's logbook keeps the latest of each phone, with the name it
+  came aboard with (from the deck) and its last report, and forgets a
+  phone not heard of for 5 s. The stats thread builds the `Telemetry`
+  with the sailors' watches every 2 s and posts it on the notice; the
+  mirror puts it on gangway's board, and `dock::report` posts it to
+  harbour's `POST /api/telemetry` beside the statistics, each time it
+  changed, at most every 5 s. A separate message, not part of the
+  public statistics.
+- harbour keeps the latest per installation, in memory. The
+  installation's page shows a short line (phones, sailors, a game loop
+  behind) and links to `/admin/installations/{name}/telemetry`, a page
+  of its own that renews every 2 s: the game loop, a card per phone
+  (delay, round trip, states, lost, stale, dropped, sent, buffered,
+  hidden), a card per sailor (batches, late, round). A phone with
+  dropped input, a delay of 100 ms or more, bytes buffered or a hidden
+  page is marked as trouble; numbers older than 10 s as stale. Its own
+  page, so that the installation's forms are not reloaded under the
+  admin's fingers.
+- Tests: the check and JSON of `Telemetry`; the logbook's phones (names,
+  the last report kept, forgetting, a bound); the mirror; gangway posting
+  it each time it came and an older harbour; harbour's view of it;
+  admins watching a captain's numbers, escaped, on its installation
+  only, nobody else. Tried with harbour, a captain, a sailor and drydock
+  on this machine: the game loop and the sailor show up; a screenshot at
+  phone width with a made-up phone added.
 
 ## 7. A game night, read
 

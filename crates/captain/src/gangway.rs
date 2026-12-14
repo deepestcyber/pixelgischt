@@ -18,6 +18,7 @@ use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
 use pixelgischt::quarters::Status;
 use pixelgischt::stats::Stats;
+use pixelgischt::telemetry::Telemetry;
 
 use crate::bridge::{Call, Displays};
 use crate::logbook::Logbook;
@@ -45,6 +46,8 @@ pub struct Posted {
     pub status: Arc<Status>,
     /// The sailors' statistics.
     pub stats: Arc<Stats>,
+    /// The latest of what the captain measured (ADR 34).
+    pub telemetry: Arc<Telemetry>,
 }
 
 /// The controller of the game running and what the game set on it, posted
@@ -108,6 +111,16 @@ impl Notice {
         }
     }
 
+    /// Posts the latest of what the captain measured.
+    pub fn telemetry(&self, telemetry: Telemetry) {
+        let mut posted = self.lock();
+        if *posted.telemetry != telemetry {
+            posted.telemetry = Arc::new(telemetry);
+            posted.version += 1;
+            self.changed.notify_all();
+        }
+    }
+
     /// What is posted.
     pub fn read(&self) -> Posted {
         self.lock().clone()
@@ -148,14 +161,17 @@ pub fn deck(calls: SyncSender<Call>, logbook: Arc<Logbook>) -> Deck {
             player,
             display,
             name,
-        } => calls
-            .send(Call::Aboard {
-                player,
-                display,
-                name,
-            })
-            .is_ok()
-            .into(),
+        } => {
+            logbook.aboard(player, &name);
+            calls
+                .send(Call::Aboard {
+                    player,
+                    display,
+                    name,
+                })
+                .is_ok()
+                .into()
+        }
         Hail::Request { player, request } => {
             calls.send(Call::Request { player, request }).is_ok().into()
         }
@@ -174,6 +190,9 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     if *told.stats != Stats::default() {
         board.stats((*told.stats).clone());
     }
+    if *told.telemetry != Telemetry::default() {
+        board.telemetry((*told.telemetry).clone());
+    }
     while !stop.load(Ordering::Relaxed) {
         let Some(posted) = notice.wait(told.version, LOOK) else {
             continue;
@@ -189,6 +208,9 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
         }
         if posted.stats != told.stats {
             board.stats((*posted.stats).clone());
+        }
+        if posted.telemetry != told.telemetry {
+            board.telemetry((*posted.telemetry).clone());
         }
         told = posted;
     }
@@ -401,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn the_board_mirrors_the_state_of_play_and_the_statistics() {
+    fn the_board_mirrors_the_state_of_play_the_statistics_and_the_telemetry() {
         let (notice, board, stop) = mirrored();
         let running = Status {
             display: "hall".into(),
@@ -423,6 +445,23 @@ mod tests {
         notice.stats(stats.clone());
         until(&board, |b| b.latest_stats().1.is_some());
         assert_eq!(board.latest_stats().1.as_deref(), Some(&stats));
+        // And what the captain measured.
+        let telemetry = Telemetry {
+            game_loop: Some(pixelgischt::telemetry::LoopSample {
+                ticks: 30,
+                ..Default::default()
+            }),
+            ..Telemetry::default()
+        };
+        notice.telemetry(telemetry.clone());
+        until(&board, |b| b.latest_telemetry().1.is_some());
+        assert_eq!(board.latest_telemetry().1.as_deref(), Some(&telemetry));
+        // The same again is no news.
+        let (n, _) = board.latest_telemetry();
+        notice.telemetry(telemetry);
+        notice.status(Status::default());
+        until(&board, |b| *b.game().status == Status::default());
+        assert_eq!(board.latest_telemetry().0, n);
         stop.store(true, Ordering::Relaxed);
     }
 

@@ -741,3 +741,92 @@ fn behind_the_proxy_sailors_follow_harbour_over_https() {
         "{body}"
     );
 }
+
+/// Posts `telemetry` as the captain with session `token`; the status.
+fn post_telemetry(base: &str, token: &str, telemetry: &str) -> u16 {
+    agent()
+        .post(format!("{base}/api/telemetry"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(telemetry)
+        .expect("harbour answers")
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn admins_watch_what_each_captain_measured() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    let live = |name: &str| {
+        get(
+            &format!("{base}/admin/installations/{name}/telemetry"),
+            Some(&session),
+        )
+    };
+    // Nothing yet.
+    let page = live("hall");
+    assert_eq!(page.status, 200);
+    assert!(
+        page.body.contains("No numbers from the captain yet"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains(r#"<meta http-equiv="refresh" content="2">"#)
+    );
+    let installation = get(&format!("{base}/admin/installations/hall"), Some(&session));
+    assert!(
+        installation
+            .body
+            .contains("/admin/installations/hall/telemetry")
+    );
+    // Only a captain posts, and only what passes the check.
+    let telemetry = r#"{"game_loop":{"ticks":30,"missed":3,"tick":{"median":1.5,"max":48.0},"helm":null,"calls":9},
+        "phones":[{"player":2,"name":"<b>Bo</b>","received":60,"lost":1,"stale":0,"dropped":5,
+          "delay":{"median":4.0,"max":250.0},"report":{"frames":60.0,"sent":60.0,"buffered":512,"rtt":31.0,"hidden":true}}],
+        "sailors":[{"name":"deck","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}]}"#;
+    assert_eq!(post_telemetry(&base, "no-captains-session", telemetry), 403);
+    let hall = hall.log_in(&base);
+    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}]}"#;
+    assert_eq!(post_telemetry(&base, &hall, bad), 400);
+    assert_eq!(post_telemetry(&base, &hall, telemetry), 200);
+    // The admin sees it, escaped, on hall's page only.
+    let page = live("hall").body;
+    for shown in [
+        "<span class=\"warn\">behind</span>",
+        "1.5 / 48 ms",
+        "&#60;b&#62;Bo&#60;/b&#62; (player 2)",
+        "<span class=\"warn\">trouble</span>",
+        "4.0 / 250 ms",
+        "31 ms",
+        "512 B",
+        "was hidden",
+        "<header>deck</header>",
+        "0.5 / 12 ms",
+        "800 ms",
+    ] {
+        assert!(page.contains(shown), "{shown} in {page}");
+    }
+    assert!(!page.contains("<b>Bo"));
+    assert!(
+        live("foyer")
+            .body
+            .contains("No numbers from the captain yet")
+    );
+    let installation = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(installation.contains("1 phone, 1 sailor"), "{installation}");
+    assert!(
+        installation.contains("the game loop is behind"),
+        "{installation}"
+    );
+    // Admins only; no such installation.
+    let outside = get(&format!("{base}/admin/installations/hall/telemetry"), None);
+    assert_eq!(outside.status, 403);
+    assert!(!outside.body.contains("deck"));
+    assert_eq!(live("cellar").status, 404);
+}

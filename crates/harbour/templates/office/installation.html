@@ -28,6 +28,17 @@
 <p><code>sailor --harbour {{ sailors }}</code></p>
 <p>{% match address %}{% when Some(address) %}It takes them at <code>{{ address }}</code>.{% when None %}The captain has not said where it takes them yet.{% endmatch %}</p>
 </article>
+<article class="card">
+<header>Telemetry</header>
+{%- match live %}
+{%- when Some(live) %}
+<p>{% if live.stale %}<span class="stale">No news for {{ live.age }} s.</span>{% else %}Live from the captain.{% endif %}
+{{ live.phones.len() }} phone{% if live.phones.len() != 1 %}s{% endif %}, {{ live.sailors.len() }} sailor{% if live.sailors.len() != 1 %}s{% endif %}{% if let Some(l) = live.game_loop %}{% if l.behind %}; <span class="warn">the game loop is behind</span>{% endif %}{% endif %}.</p>
+{%- when None %}
+<p>No numbers from the captain yet.</p>
+{%- endmatch %}
+<p><a href="/admin/installations/{{ name|urlencode }}/telemetry">Watch it live</a></p>
+</article>
 <h2>Displays</h2>
 {%- for d in displays %}
 <article class="card">

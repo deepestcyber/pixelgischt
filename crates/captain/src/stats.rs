@@ -27,6 +27,7 @@ use pixelgischt::stats::{MAX_SAILORS, MAX_TOTALS, Sailor, Stats, Total};
 
 use crate::crew::{Aboard, Crew, SailorId};
 use crate::gangway::Notice;
+use crate::logbook::Logbook;
 
 /// The first line of the file.
 const HEADER: &str = "# pixelgischt sailor totals: name pixels bytes first last";
@@ -197,9 +198,16 @@ pub fn store_totals(crew: &Crew, path: &Path) -> io::Result<()> {
     store(path, &crew.totals().1)
 }
 
-/// Every [`TALLY_INTERVAL`] until `stop` is set: posts the statistics on
-/// `notice`, and stores the totals at `path`, if given, when they changed.
-pub fn run(crew: &Crew, notice: &Notice, path: Option<&Path>, stop: &AtomicBool) {
+/// Every [`TALLY_INTERVAL`] until `stop` is set: posts the statistics and
+/// the telemetry from `logbook` on `notice`, and stores the totals at
+/// `path`, if given, when they changed.
+pub fn run(
+    crew: &Crew,
+    notice: &Notice,
+    logbook: &Logbook,
+    path: Option<&Path>,
+    stop: &AtomicBool,
+) {
     let mut rates = Rates::new();
     let mut stored = crew.totals().0;
     while !stop.load(Ordering::Relaxed) {
@@ -215,6 +223,7 @@ pub fn run(crew: &Crew, notice: &Notice, path: Option<&Path>, stop: &AtomicBool)
         }
         let game = game(&notice.read().status);
         notice.stats(gather(crew.station().name, game, sailors, totals));
+        notice.telemetry(logbook.telemetry(crew.watches()));
         thread::sleep(TALLY_INTERVAL);
     }
 }

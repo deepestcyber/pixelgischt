@@ -1,0 +1,10 @@
+{% extends "office/base.html" %}
+{% block head %}
+<meta http-equiv="refresh" content="2">
+{%- endblock %}
+{% block account %}{% include "office/account.html" %}{% endblock %}
+{% block page %}
+<p><a href="/admin/installations/{{ name|urlencode }}">Back</a></p>
+{% include "office/live.html" %}
+<p><small>The page renews every 2 s.</small></p>
+{% endblock %}
