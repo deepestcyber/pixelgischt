@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The phone: its time in each state, a report, `#debug` | done |
 | 2 | gangway: counters per phone, relative delay | done |
 | 3 | The captain: the game loop's counters | done |
-| 4 | The sailor: what waits to be written | open |
+| 4 | The sailor: late batches, the length of a round | done |
 | 5 | The trace file | open |
 | 6 | Live in harbour's office | open |
 | 7 | A game night, read | open |
@@ -126,14 +126,32 @@ Built:
 
 ## 4. The sailor
 
-Status: open
+Status: done
 
 Goal: whether the crew keeps up with drawing.
 
-- The sailor's report gains the largest number of bytes waiting to be
-  written to the display since the last report; optional, so an older
-  sailor still logs in.
+- With each tally, a new report `Watch`: how late the sailor carried out
+  the captain's batches (each ends with `Tick { n, t }`), by the
+  captain's clock, median and largest; and how long a round of its
+  broadsides takes at the rate it writes. A new message, last of the
+  reports, so an older sailor still logs in.
 - The captain takes it into the sailor's sample.
+
+Built:
+
+- The first idea, bytes waiting to be written, does not fit the sailor:
+  it has no such queue, and the kernel's socket buffer cannot be read in
+  safe Rust. ADR 34 was amended with the user's consent.
+- `Report::Watch(Watch { batches, late_median, late_max, round })`, sent
+  by the ping thread right after each `Tally`. `sailor::watch::Lateness`
+  notes, as each batch is carried out, the captain's time then less the
+  time of its `Tick`; the round is the bytes of the fleet's broadsides at
+  the rate the tally counted since the last report.
+- The captain keeps each sailor's last watch in the crew
+  (`Crew::watch`, `Crew::watches`); it goes with the sailor.
+- Tests: the lateness and the round with made-up numbers, a flood; the
+  watch right after its tally; the captain taking it and losing it with
+  the sailor; a sailor end to end whose watch reaches the captain.
 
 ## 5. The trace file
 

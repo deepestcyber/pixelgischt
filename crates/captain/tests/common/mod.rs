@@ -29,10 +29,11 @@ use pixelgischt::protocol::{ProtocolError, SILENCE};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{CaptainError, Leave, Orders, login, obey, ping};
+use sailor::captain::{CaptainError, Leave, Logs, Orders, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
 use sailor::output::{self, Aim, Tally};
+use sailor::watch::Lateness;
 
 pub fn game(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -311,9 +312,18 @@ impl Sailor {
             })
         };
         let clock = Instant::now();
+        let lateness = Arc::new(Lateness::new());
         let pinging = {
             let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop));
-            thread::spawn(move || ping(&mut out, clock, &tally, &stop))
+            let (lateness, fleet) = (Arc::clone(&lateness), Arc::clone(&fleet));
+            thread::spawn(move || {
+                let logs = Logs {
+                    tally: &tally,
+                    lateness: &lateness,
+                    fleet: &fleet,
+                };
+                ping(&mut out, clock, &logs, &stop)
+            })
         };
         let obeying = {
             let stream = stream.try_clone().unwrap();
@@ -327,6 +337,7 @@ impl Sailor {
                     &mut battery,
                     &fleet,
                     &mut Clock::new(clock),
+                    &lateness,
                     PACE,
                 )
             })

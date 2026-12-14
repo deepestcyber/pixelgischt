@@ -23,6 +23,7 @@ use sailor::config::Config;
 use sailor::fleet::Fleet;
 use sailor::mover::{self, Mover};
 use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF, Tally};
+use sailor::watch::Lateness;
 
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
@@ -166,6 +167,8 @@ struct Crew {
     fleet: Arc<Fleet>,
     orders: Orders,
     tally: Arc<Tally>,
+    /// How late the captain's batches were carried out (ADR 34).
+    lateness: Arc<Lateness>,
     /// Sprites drawn anew per second, as they move or animate.
     frame_rate: u32,
     stop: Arc<AtomicBool>,
@@ -192,6 +195,7 @@ impl Crew {
             fleet,
             orders: Orders::default(),
             tally: Arc::clone(tally),
+            lateness: Arc::new(Lateness::new()),
             frame_rate: config.frame_rate,
             stop,
             handles,
@@ -203,11 +207,21 @@ impl Crew {
     fn serve(&mut self, link: &Link, clock: Instant) -> anyhow::Result<Leave> {
         let stop = Arc::new(AtomicBool::new(false));
         let mut out = BufWriter::new(link.writer().context("cloning the connection")?);
-        let (pinging, tally) = (Arc::clone(&stop), Arc::clone(&self.tally));
+        let (pinging, tally, lateness, fleet) = (
+            Arc::clone(&stop),
+            Arc::clone(&self.tally),
+            Arc::clone(&self.lateness),
+            Arc::clone(&self.fleet),
+        );
         let pinger = thread::Builder::new()
             .name("ping".into())
             .spawn(move || {
-                if let Err(e) = captain::ping(&mut out, clock, &tally, &pinging) {
+                let logs = captain::Logs {
+                    tally: &tally,
+                    lateness: &lateness,
+                    fleet: &fleet,
+                };
+                if let Err(e) = captain::ping(&mut out, clock, &logs, &pinging) {
                     eprintln!("sailor: pinging the captain: {e}");
                 }
             })
@@ -227,6 +241,7 @@ impl Crew {
             &mut self.battery,
             &self.fleet,
             &mut Clock::new(clock),
+            &self.lateness,
             pace,
         );
         stop.store(true, Ordering::Relaxed);

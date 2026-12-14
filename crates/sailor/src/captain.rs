@@ -24,6 +24,7 @@ use crate::clock::Clock;
 use crate::fleet::Fleet;
 pub use crate::orders::Orders;
 use crate::output::Tally;
+use crate::watch::Lateness;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptainError {
@@ -129,18 +130,29 @@ pub const BURST: u32 = 5;
 /// The gap between the pings of a [`BURST`].
 pub const BURST_GAP: Duration = Duration::from_millis(50);
 
+/// What the sailor tells the captain beside its pings: what it wrote, how
+/// late its batches were, and the broadsides it draws (ADR 21, ADR 34).
+pub struct Logs<'a> {
+    pub tally: &'a Tally,
+    pub lateness: &'a Lateness,
+    pub fleet: &'a Fleet,
+}
+
 /// Sends a [`BURST`] of pings, then one every [`PING_INTERVAL`], with the
 /// time since `clock`, until `stop` is set or writing fails. With a ping
-/// every [`TALLY_INTERVAL`] goes what `tally` counted since this started:
-/// since the login.
+/// every [`TALLY_INTERVAL`] goes what the tally counted since this started
+/// (since the login), then the sailor's watch over that time: how late its
+/// batches were, and how long its round takes at the rate it wrote.
 pub fn ping(
     out: &mut impl Write,
     clock: Instant,
-    tally: &Tally,
+    logs: &Logs,
     stop: &AtomicBool,
 ) -> Result<(), ProtocolError> {
+    let tally = logs.tally;
     let base = tally.read();
     let mut tallied = Instant::now();
+    let mut last = base;
     let mut sent = 0;
     while !stop.load(Ordering::Relaxed) {
         write_frame(
@@ -158,6 +170,12 @@ pub fn ping(
                     bytes: bytes - base.1,
                 },
             )?;
+            #[allow(clippy::cast_precision_loss)]
+            // Why: a rate in bytes a second needs no more than an f64 holds.
+            let rate = bytes.saturating_sub(last.1) as f64 / tallied.elapsed().as_secs_f64();
+            let watch = logs.lateness.report(logs.fleet, rate);
+            write_frame(out, &Report::Watch(watch))?;
+            last = (pixels, bytes);
             tallied = Instant::now();
         }
         out.flush()?;
@@ -200,7 +218,9 @@ type Incoming = Result<Option<(Order, u64)>, ProtocolError>;
 ///
 /// What the captain ordered stays in `orders`, to
 /// [`abandon`](Orders::abandon) once it is gone. Pongs go into `clock`,
-/// whose own clock must be the one the pings were sent with.
+/// whose own clock must be the one the pings were sent with. How late each
+/// batch was carried out goes into `lateness`.
+#[allow(clippy::too_many_arguments)] // What obeying works on, plainly.
 pub fn obey(
     input: &mut (impl Read + Send),
     close: impl FnOnce(),
@@ -208,6 +228,7 @@ pub fn obey(
     battery: &mut Battery,
     fleet: &Fleet,
     clock: &mut Clock,
+    lateness: &Lateness,
     pace: Pace,
 ) -> Result<Leave, CaptainError> {
     let (send, incoming) = mpsc::channel::<Incoming>();
@@ -223,7 +244,7 @@ pub fn obey(
                 }
             }
         });
-        let helmed = helm(&incoming, orders, battery, fleet, clock, pace);
+        let helmed = helm(&incoming, orders, battery, fleet, clock, lateness, pace);
         close();
         helmed
     })
@@ -236,11 +257,13 @@ fn helm(
     battery: &mut Battery,
     fleet: &Fleet,
     clock: &mut Clock,
+    lateness: &Lateness,
     pace: Pace,
 ) -> Result<Leave, CaptainError> {
     let mut heard = Instant::now();
-    // Complete batches not carried out yet, and the one coming in.
-    let mut batches: VecDeque<Vec<Order>> = VecDeque::new();
+    // Complete batches not carried out yet, each with its tick's time, and
+    // the one coming in.
+    let mut batches: VecDeque<(Vec<Order>, u64)> = VecDeque::new();
     let mut batch = Vec::new();
     // The captain's time never runs back here, even when the estimate does.
     let mut now = 0;
@@ -255,7 +278,9 @@ fn helm(
                 }
                 report(clock);
             }
-            Ok(Ok(Some((Order::Tick { .. }, _)))) => batches.push_back(mem::take(&mut batch)),
+            Ok(Ok(Some((Order::Tick { t, .. }, _)))) => {
+                batches.push_back((mem::take(&mut batch), t));
+            }
             // Between games: what is left of the game is the caller's to
             // take off.
             Ok(Ok(Some((
@@ -288,10 +313,11 @@ fn helm(
         };
         now = now.max(time);
         let mut changed = false;
-        while let Some(batch) = batches.pop_front() {
+        while let Some((batch, t)) = batches.pop_front() {
             for order in batch {
                 orders.carry_out(order, battery)?;
             }
+            lateness.batch(t, time);
             changed = true;
         }
         let frame_due = Instant::now() >= next_frame;
@@ -427,7 +453,17 @@ mod tests {
                 Ok(())
             }
         }
-        ping(&mut Once(&mut wire, &stop), clock, &Tally::new(), &stop).unwrap();
+        ping(
+            &mut Once(&mut wire, &stop),
+            clock,
+            &Logs {
+                tally: &Tally::new(),
+                lateness: &Lateness::new(),
+                fleet: &Fleet::new(vec![]),
+            },
+            &stop,
+        )
+        .unwrap();
         let mut input = &wire[..];
         let Some(Report::Ping { sent }) = read_frame(&mut input).unwrap() else {
             panic!("no ping");
@@ -455,7 +491,17 @@ mod tests {
             }
         }
         let mut noted = Noted(Vec::new(), &stop);
-        ping(&mut noted, Instant::now(), &Tally::new(), &stop).unwrap();
+        ping(
+            &mut noted,
+            Instant::now(),
+            &Logs {
+                tally: &Tally::new(),
+                lateness: &Lateness::new(),
+                fleet: &Fleet::new(vec![]),
+            },
+            &stop,
+        )
+        .unwrap();
         assert_eq!(noted.0.len(), BURST as usize);
         for gap in noted.0.windows(2).map(|w| w[1] - w[0]) {
             assert!(gap >= BURST_GAP && gap < PING_INTERVAL / 2, "{gap:?}");
@@ -489,21 +535,39 @@ mod tests {
         }
         let mut out = Tallied(Vec::new(), &tally, &stop);
         let started = Instant::now();
-        ping(&mut out, Instant::now(), &tally, &stop).unwrap();
+        let (lateness, fleet) = (Lateness::new(), Fleet::new(vec![]));
+        lateness.batch(1_000_000, 1_004_000);
+        let logs = Logs {
+            tally: &tally,
+            lateness: &lateness,
+            fleet: &fleet,
+        };
+        ping(&mut out, Instant::now(), &logs, &stop).unwrap();
         assert!(started.elapsed() >= TALLY_INTERVAL);
         let mut input = &out.0[..];
         let mut pings = 0;
         let mut tallies = Vec::new();
+        let mut watches = Vec::new();
         while let Some(report) = read_frame::<Report>(&mut input).unwrap() {
             match report {
                 Report::Ping { .. } => pings += 1,
                 Report::Tally { pixels, bytes } => tallies.push((pixels, bytes)),
+                Report::Watch(watch) => {
+                    // Right after its tally.
+                    assert_eq!(watches.len() + 1, tallies.len());
+                    watches.push(watch);
+                }
                 Report::Hello { .. } => panic!("hello"),
             }
         }
         // One line a ping, before the tally that went with the last.
         let lines = pings - 1;
         assert_eq!(tallies, [(lines, lines * 14)]);
+        // The watch: the batch 4 ms late; nothing drawn, so no round.
+        assert_eq!(watches.len(), 1);
+        assert_eq!(watches[0].batches, 1);
+        assert!((watches[0].late_max - 4.0).abs() < 0.01, "{watches:?}");
+        assert_eq!(watches[0].round, Some(0.0));
     }
 
     const PACE: Pace = Pace {
@@ -527,6 +591,7 @@ mod tests {
             battery,
             &fleet,
             clock,
+            &Lateness::new(),
             pace,
         )
     }
@@ -601,6 +666,7 @@ mod tests {
             &mut battery,
             &fleet,
             &mut Clock::new(Instant::now()),
+            &Lateness::new(),
             PACE,
         )
         .unwrap();
@@ -663,6 +729,7 @@ mod tests {
             &mut battery,
             &fleet,
             &mut Clock::new(Instant::now()),
+            &Lateness::new(),
             PACE,
         );
         // The batch is never carried out without a clock: Welcome is held

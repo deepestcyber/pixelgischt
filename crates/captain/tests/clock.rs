@@ -20,10 +20,11 @@ use pixelgischt::protocol::SILENCE;
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{BURST, Orders, Pace, login, obey, ping};
+use sailor::captain::{BURST, Logs, Orders, Pace, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
 use sailor::output::Tally;
+use sailor::watch::Lateness;
 
 const PACE: Pace = Pace {
     silence: SILENCE,
@@ -63,7 +64,18 @@ fn the_sailor_knows_the_captains_clock() {
     let stop_sailor = Arc::new(AtomicBool::new(false));
     let pinging = {
         let (mut out, stop) = (stream.try_clone().unwrap(), Arc::clone(&stop_sailor));
-        thread::spawn(move || ping(&mut out, sailor_clock, &Tally::new(), &stop))
+        thread::spawn(move || {
+            ping(
+                &mut out,
+                sailor_clock,
+                &Logs {
+                    tally: &Tally::new(),
+                    lateness: &Lateness::new(),
+                    fleet: &Fleet::new(Vec::new()),
+                },
+                &stop,
+            )
+        })
     };
     let obeying = thread::spawn(move || {
         let mut battery = Battery::new(Vec::new(), painter, Color::BLACK);
@@ -78,6 +90,7 @@ fn the_sailor_knows_the_captains_clock() {
             &mut battery,
             &fleet,
             &mut clock,
+            &Lateness::new(),
             PACE,
         );
         (obeyed, clock)

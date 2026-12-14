@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
-use pixelgischt::protocol::Order;
+use pixelgischt::protocol::{Order, Watch};
 use pixelgischt::stats::Total;
 
 use crate::chart::Chart;
@@ -89,6 +89,8 @@ struct Member {
     /// Opaque pixels of the sprites it draws.
     load: u64,
     sprites: BTreeSet<u32>,
+    /// What it measured last (ADR 34).
+    watch: Option<Watch>,
 }
 
 #[derive(Debug, Default)]
@@ -176,6 +178,7 @@ impl Crew {
                 bytes: 0,
                 load: 0,
                 sprites: BTreeSet::new(),
+                watch: None,
             },
         );
         inner.count(name, 0, 0, since);
@@ -284,6 +287,23 @@ impl Crew {
         member.bytes = bytes;
         let name = member.name.clone();
         inner.count(&name, new.0, new.1, now);
+    }
+
+    /// Sailor `id` says how it keeps up (ADR 34).
+    pub fn watch(&self, id: SailorId, watch: Watch) {
+        if let Some(member) = self.lock().sailors.get_mut(&id) {
+            member.watch = Some(watch);
+        }
+    }
+
+    /// What the sailors logged in measured last, by name, the first to
+    /// log in first; those that said nothing yet are left out.
+    pub fn watches(&self) -> Vec<(String, Watch)> {
+        self.lock()
+            .sailors
+            .values()
+            .filter_map(|m| m.watch.map(|w| (m.name.clone(), w)))
+            .collect()
     }
 
     /// The sailors logged in, the first to log in first.

@@ -3,6 +3,9 @@
 
 mod common;
 
+use std::thread;
+use std::time::{Duration, Instant};
+
 use common::{Captain, Display, Sailor, game};
 
 const SIZE: (u32, u32) = (64, 48);
@@ -34,4 +37,32 @@ fn sailors_come_and_go_while_the_game_runs() {
     third.finish().unwrap();
     let report = display.closed();
     assert_eq!(report.counts.invalid, 0, "invalid lines");
+}
+
+#[test]
+fn a_sailor_tells_the_captain_how_it_keeps_up() {
+    let display = Display::new(SIZE);
+    let captain = Captain::new(game("tracer"), &display, SIZE);
+    let sailor = Sailor::new(captain.addr, 1);
+    display.wait_until("the pattern", |d| d.lit() > 0);
+    // With its tally, every 2 seconds: the batches it carried out and how
+    // late, and its round at the rate it wrote.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let watch = loop {
+        if let Some((_, watch)) = captain
+            .crew
+            .watches()
+            .into_iter()
+            .find(|(_, w)| w.batches > 0 && w.round.is_some())
+        {
+            break watch;
+        }
+        assert!(Instant::now() < deadline, "no watch from the sailor");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(watch.late_median >= 0.0 && watch.late_median <= watch.late_max);
+    assert!(watch.late_max < 1000.0, "{watch:?}");
+    assert!(watch.round.unwrap() > 0.0, "{watch:?}");
+    sailor.sink();
+    captain.stop();
 }

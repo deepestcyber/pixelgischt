@@ -71,6 +71,25 @@ pub enum Report {
     /// The `PX` lines and bytes the sailor wrote to the display since it
     /// logged in, every [`TALLY_INTERVAL`].
     Tally { pixels: u64, bytes: u64 },
+    /// What the sailor measured since its last tally, sent with each
+    /// (ADR 34). Last of the reports, so that a sailor without it still
+    /// logs in.
+    Watch(Watch),
+}
+
+/// Whether a sailor keeps up (ADR 34), over the time since its last tally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Watch {
+    /// Batches carried out.
+    pub batches: u32,
+    /// How late they were carried out, by the captain's clock, in
+    /// milliseconds: median and largest; 0 without batches.
+    pub late_median: f32,
+    pub late_max: f32,
+    /// How long a round of its broadsides takes at the rate it wrote, in
+    /// milliseconds: how long until a pixel comes again; none when it wrote
+    /// nothing.
+    pub round: Option<f32>,
 }
 
 /// From captain to sailor.
@@ -449,6 +468,13 @@ mod tests {
             pixels: 1 << 40,
             bytes: u64::MAX,
         });
+        round_trip(Report::Watch(Watch {
+            batches: 50,
+            late_median: 3.5,
+            late_max: 120.25,
+            round: Some(840.0),
+        }));
+        round_trip(Report::Watch(Watch::default()));
     }
 
     #[test]

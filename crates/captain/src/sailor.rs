@@ -152,8 +152,8 @@ pub fn refuse_plain(link: Link, silent: Duration) -> Result<(), SailorError> {
     Err(SailorError::Plain)
 }
 
-/// Answers the pings of sailor `id` and takes its tallies, until it closes
-/// the connection or falls silent.
+/// Answers the pings of sailor `id` and takes its tallies and watches,
+/// until it closes the connection or falls silent.
 fn listen(
     input: &mut impl io::Read,
     out: &Mutex<impl Write>,
@@ -175,6 +175,7 @@ fn listen(
                 out.flush()?;
             }
             Some(Report::Tally { pixels, bytes }) => crew.tally(id, pixels, bytes),
+            Some(Report::Watch(watch)) => crew.watch(id, watch),
             Some(Report::Hello { .. }) => return Err(SailorError::HelloAgain),
         }
     }
@@ -235,6 +236,7 @@ fn silence(e: ProtocolError) -> SailorError {
 mod tests {
     use super::*;
     use crate::crew::Station;
+    use pixelgischt::protocol::Watch;
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::time::Instant;
@@ -434,9 +436,17 @@ mod tests {
             },
         )
         .unwrap();
+        let watch = Watch {
+            batches: 100,
+            late_median: 2.0,
+            late_max: 40.0,
+            round: Some(500.0),
+        };
+        write_frame(&mut sailor, &Report::Watch(watch)).unwrap();
         // The ping after it shows the tally was read.
         write_frame(&mut sailor, &Report::Ping { sent: 1 }).unwrap();
         while !matches!(next(&mut sailor), Order::Pong { .. }) {}
+        assert_eq!(crew.watches(), [("anna".to_string(), watch)]);
         let roster = crew.roster();
         assert_eq!(roster.len(), 1);
         assert_eq!(
@@ -447,6 +457,8 @@ mod tests {
         handle.join().unwrap().unwrap();
         let totals = crew.totals().1;
         assert_eq!((totals[0].name.as_str(), totals[0].pixels), ("anna", 12));
+        // Gone, and its watch with it.
+        assert_eq!(crew.watches(), []);
     }
 
     #[test]

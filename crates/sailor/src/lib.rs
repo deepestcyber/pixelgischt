@@ -11,4 +11,5 @@ pub mod fleet;
 pub mod mover;
 pub mod orders;
 pub mod output;
+pub mod watch;
 pub mod world;

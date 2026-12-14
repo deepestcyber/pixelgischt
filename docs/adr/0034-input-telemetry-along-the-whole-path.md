@@ -6,6 +6,9 @@ Date: 2026-12-12
 
 Accepted
 
+Amended on 2026-12-12, with the user's consent: the sailor reports how
+late its batches are and how long its round takes, not bytes waiting.
+
 Builds on [ADR 18](0018-controllers-over-webrtc-through-harbour-and-gangway.md)
 (phones over WebRTC), [ADR 19](0019-controller-input-as-state-at-a-fixed-rate.md)
 (input as state at a fixed rate), [ADR 21](0021-sailor-statistics-self-reported-summed-by-the-captain.md)
@@ -60,8 +63,14 @@ against each other.
 - **The captain** counts per second: ticks done and missed, the tick's
   duration and the time spent in helm (median and largest), and the
   largest number of calls waiting in the queue.
-- **The sailor** adds to its report how much waits to be written to the
-  display, in bytes, the largest since the last report.
+- **The sailor** reports, with its tally, how late it carried out the
+  captain's batches, by the captain's clock, which it knows from its
+  pings (median and largest), and how long a round of its broadsides
+  takes at the rate it writes: how long until a pixel comes again. A
+  sailor has no queue of bytes waiting to be written: it streams its
+  broadsides round after round and takes up what is new at its next
+  write, and what the kernel holds in the socket cannot be read in safe
+  Rust.
 - **Two ways to read it:**
   - The captain writes the samples to a **trace file** as JSON lines, one
     line per sample, when given a path (`--trace PATH`); off by default.
