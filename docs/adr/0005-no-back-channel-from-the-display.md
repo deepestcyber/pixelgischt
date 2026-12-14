@@ -6,6 +6,10 @@ Date: 2026-12-04
 
 Accepted
 
+Amended by [ADR 36](0036-the-captain-takes-soundings-of-the-display.md):
+the captain reads samples back to measure what its crew holds; games stay
+blind.
+
 ## Context
 
 Other clients draw on the same Pixelflut canvas, so how visible a sprite is

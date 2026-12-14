@@ -1,0 +1,82 @@
+# 36. The captain takes soundings of the display
+
+Date: 2026-12-14
+
+## Status
+
+Accepted
+
+Amends [ADR 5](0005-no-back-channel-from-the-display.md) (no back channel
+from the display). Builds on
+[ADR 11](0011-several-sailors-draw-a-sprite.md) (several sailors draw a
+sprite), [ADR 32](0032-the-installations-settings-kept-in-harbour.md)
+(the figurehead) and
+[ADR 34](0034-input-telemetry-along-the-whole-path.md) (telemetry).
+
+## Context
+
+ADR 5 keeps pixelgischt blind: nothing reads from the display, and
+neither engine nor games measure the fog. The blindness is the game.
+
+Yet nobody knows how much a crew can show on a given display. The answer
+depends on the sailors' connections, on how hard the other clients flood
+the display, and on the display's size, and it changes during an event.
+Game authors need a number to design for ("about N pixels stay
+visible"), and the people running an installation need it to judge
+whether their crew suffices. Pixelflut can read pixels back
+(`PX <x> <y>` answers with the colour there), so the crew can measure it.
+
+How much of a sprite must survive for people to still recognise it is not
+known either. It is a question of perception, not of the network, and
+has to be found out by looking.
+
+## Decision
+
+- **Only the captain measures, and only for itself.** Games stay blind:
+  the game interface gets nothing of it, and no game can ask for it.
+  ADR 5 holds for games and for the engine while a game plays.
+- **A sounding** is the captain's measurement of the display:
+  - The crew draws a rectangle of one plain colour as a sprite, spread
+    over the sailors as any sprite is, so that it shows what the crew as
+    a whole holds.
+  - After the rectangle has had time to settle, one sailor reads a
+    random sample of its pixels back from the display and tells the
+    captain how many of them had the rectangle's colour: the **share**
+    the crew holds at that size.
+  - The rectangle grows step by step, from small to the whole display,
+    its colour changing between two from step to step, so that what
+    is left of the step before does not count.
+  - From the shares over the sizes the captain finds the **reach**: the
+    largest number of pixels the crew can draw that still keeps the
+    share at or above the **threshold**.
+- **The threshold** is the share of a sprite's pixels that must be ours
+  for people to recognise it. It is found with a perception test on test
+  images, made for this, and set in the captain's configuration with a
+  default from that test.
+- **Soundings run only while nothing is played**: once at start, then
+  again at a set interval in place of the figurehead, which pauses for
+  the few seconds a sounding takes. Never during a lobby or a game; a
+  lobby opened during a sounding ends it at once.
+- **The captain reports it**: each sounding, its shares by size and the
+  reach go to the log and with the telemetry to harbour (ADR 34), whose
+  office shows the latest to admins.
+- A display that does not answer reads gives no sounding; the captain
+  says so in the log and carries on.
+
+## Consequences
+
+- Game authors and operators get a number for what a crew can show on a
+  display, measured on the display itself.
+- The blindness stays part of the games: no game can react to the fog.
+  The concept's "No back channel" holds for the games only, and says so.
+- Reading takes a little of one sailor's connection for a few seconds, a
+  few hundred pixels per step; while a sounding runs, the figurehead
+  does not show.
+- The protocol between captain and sailors gains an order to read and a
+  report of what was read; sailors read on their connection to the
+  display, which until now was written only.
+- A sounding is a snapshot: the other clients change, and so does the
+  reach. It describes the display at that time, not for good.
+- The threshold depends on what is drawn (a filled block, an outline,
+  text, pixel art) and on the kind of fog; one number is a simplification
+  that the perception test should show to be good enough, or not.
