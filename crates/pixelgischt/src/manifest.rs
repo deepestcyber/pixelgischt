@@ -1020,6 +1020,20 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_games_say_what_they_are() {
+        let games = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games");
+        for game in ["tracer", "pirates", "irrpixel"] {
+            let dir = games.join(game);
+            let about = Manifest::read(&dir).unwrap().about(&dir).unwrap();
+            assert!(!about.description.is_empty(), "{game}");
+            assert_eq!(about.authors, ["kratenko"], "{game}");
+            assert!(!about.instructions.is_empty(), "{game}");
+            assert!(!about.instructions.starts_with('\n'), "{game}");
+            assert!(about.icon.is_some(), "{game}");
+        }
+    }
+
+    #[test]
     fn an_icon_is_square_small_and_a_png() {
         let icon = |file: &[u8]| {
             let dir = game_dir(&[

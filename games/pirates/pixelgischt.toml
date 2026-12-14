@@ -5,6 +5,22 @@ entry = "main.luau"
 players = [1, 8]
 late = true
 
+# What the game says of itself on the phones and in harbour (ADR 35); the
+# icon is drawn by draw.py.
+description = "Up to eight sailing ships fight in the fog of the display. Sail with the wind, fire broadsides, sink the others. Come and go at any time."
+authors = ["kratenko"]
+icon = "icon.png"
+instructions = """
+Steer by turning your phone like a wheel, or with the rudder buttons if it has no motion sensor.
+
+Port and Starboard fire the guns on that side; they need a few seconds to reload.
+
+The wind's arrow shows where it blows. You sail fastest with the wind across, slowly before it and hardly at all into it. It turns now and then.
+
+Ships and balls leaving the display come back on the other side.
+
+Sunk: sail again, or go ashore to make room. Your kills count from none again."""
+
 # Chosen in the lobby: at "Large" the ships, balls and all else on the
 # display are twice the size, drawn at twice the resolution, and twice as
 # fast.

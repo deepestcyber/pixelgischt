@@ -201,3 +201,25 @@ for scale in (1, 2):
     write(f"bar_{scale}.png", bar(scale))
     write(f"wind_{scale}.png", wind(scale))
 write("chart.png", chart(16, 9))
+
+
+def icon():
+    """The game's icon for the phones and harbour (ADR 35), 32 pixels square: a
+    red ship heading north-east on the sea, a ball flying from its side."""
+    n = 32
+    sea = (20, 50, 110, 255)
+    crest = (70, 120, 200, 255)
+    pixels = [[crest if (x * 3 + y * 5) % 23 == 0 or (x * 7 + y * 2) % 29 == 0 else sea for x in range(n)] for y in range(n)]
+    hull = ship(SAILS["red"], 1)[28]
+    for y in range(24):
+        for x in range(24):
+            if hull[y][x][3]:
+                pixels[y + 6][x + 2] = hull[y][x]
+    for x, y in [(25, 22), (26, 22), (25, 23), (26, 23)]:
+        pixels[y][x] = (30, 30, 30, 255)
+    for x, y in [(28, 25), (29, 26), (27, 27), (30, 24)]:
+        pixels[y][x] = WHITE
+    return pixels
+
+
+write("icon.png", [icon()])

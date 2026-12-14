@@ -5,6 +5,18 @@ name = "Irrpixel"
 entry = "main.luau"
 players = [1, 1]
 
+# What the game says of itself on the phones and in harbour (ADR 35); the
+# icon is drawn by draw.py.
+description = "Find the way out of a dark maze, new every game. You see only around you and your torches, and the fog takes what you saw."
+authors = ["kratenko"]
+icon = "icon.png"
+instructions = """
+Walk with the eight arrows, held.
+
+Torch sets one down where you stand. You have five, and they dim and go out.
+
+The way out is the green door in the outer wall. The clock runs until you reach it."""
+
 # Drawn by draw.py, each at the scales 1 to 4: the tiles of the maze
 # (floor, wall, exit), 8 pixels at scale 1; the player; a torch's flame,
 # flickering. The game takes the scale that fits the display.

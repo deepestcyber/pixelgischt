@@ -127,3 +127,30 @@ for k in SCALES:
     write(f"player_{k}.png", [scaled(picture(PLAYER), k)])
     write(f"torch_{k}.png", [scaled(picture(f), k) for f in FLAMES])
     write(f"digits_{k}.png", [scaled(glyph(FONT[c]), k) for c in "0123456789:"])
+
+
+def icon():
+    """The game's icon for the phones and harbour (ADR 35), 32 pixels square: a
+    corner of the maze lit round the player and a torch, the green door at the
+    edge, all else in the dark."""
+    plan = ["WWEW", "W..W", "W.WW", "W..W"]
+    paint = {"W": wall, ".": floor, "E": exit_}
+    pixels = [[paint[plan[y // TILE][x // TILE]](x % TILE, y % TILE) for x in range(4 * TILE)] for y in range(4 * TILE)]
+    lights = [(12, 20, 15), (19, 28, 10)]  # x, y, reach
+    for y in range(4 * TILE):
+        for x in range(4 * TILE):
+            lit = max(max(0.0, 1 - ((x - lx) ** 2 + (y - ly) ** 2) ** 0.5 / reach) for lx, ly, reach in lights)
+            if plan[y // TILE][x // TILE] == "E":
+                lit = max(lit, 0.8)
+            r, g, b, a = pixels[y][x]
+            k = min(1.0, lit * 1.6)
+            pixels[y][x] = (round(r * k), round(g * k), round(b * k), a)
+    for sprite, (left, top) in [(picture(PLAYER), (10, 18)), (picture(FLAMES[0]), (18, 26))]:
+        for v, row in enumerate(sprite):
+            for u, colour in enumerate(row):
+                if colour[3]:
+                    pixels[top + v][left + u] = colour
+    return pixels
+
+
+write("icon.png", [icon()])

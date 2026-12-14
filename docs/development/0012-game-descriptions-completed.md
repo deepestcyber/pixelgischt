@@ -1,6 +1,6 @@
 # Game descriptions
 
-Status: active
+Status: completed
 
 Games describe themselves: a description, their authors, instructions
 and an icon in the manifest, shown to the players on their phones and to
@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | The captain and gangway: to the phones | done |
 | 3 | The phones: list, lobby, instructions on the controller | done |
 | 4 | harbour's office: kept and shown | done |
-| 5 | The shipped games described | open |
+| 5 | The shipped games described | done |
 
 ## 1. The manifest
 
@@ -138,7 +138,7 @@ and the instructions under "How to play". Looked at at phone width.
 
 ## 5. The shipped games described
 
-Status: open
+Status: done
 
 Goal: tracer, pirates and irrpixel show how it is meant.
 
@@ -146,3 +146,10 @@ Goal: tracer, pirates and irrpixel show how it is meant.
   and agreed by them.
 - An icon for each: drawn by the user, or a first one made here for them
   to replace.
+
+Built: the three manifests carry the texts the user agreed, with
+kratenko as author. Tracer's icon is its test pattern (16 pixels);
+pirates and irrpixel draw a first icon of 32 pixels in their `draw.py`
+(a red ship on the sea; a corner of the maze lit round the player and a
+torch, the green door at its edge). A test reads all four from each
+shipped game.

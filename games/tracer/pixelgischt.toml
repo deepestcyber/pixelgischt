@@ -4,6 +4,16 @@ entry = "main.luau"
 players = [1, 8]
 late = true
 
+# What the game says of itself on the phones and in harbour (ADR 35); the
+# test pattern is its icon too.
+description = "A test pattern crosses the display and bounces off its edges. Any player can send it back the way it came."
+authors = ["kratenko"]
+icon = "pattern.png"
+instructions = """
+Tap anywhere on your phone: the pattern turns round.
+
+Watch where it goes, and how the fog of the other clients eats it."""
+
 [images.pattern]
 file = "pattern.png"
 
