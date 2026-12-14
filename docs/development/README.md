@@ -35,3 +35,8 @@ Update the file as part of the work: a part is not done until its status and
 notes are updated.
 
 Decisions with lasting effect go into [ADRs](../adr/), not here.
+
+## Backlog
+
+[backlog.md](backlog.md) notes things to do that are not planned yet, so
+that they are not lost. When one is taken up, it moves into a plan.
