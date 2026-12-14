@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use pixelgischt::games::{Games, Listed};
 use pixelgischt::loader::{Game, Reference};
-use pixelgischt::quarters::Offering;
+use pixelgischt::quarters::{About, Offering};
 
 use crate::quarters::Berth;
 
@@ -178,6 +178,11 @@ pub fn run(
 /// The game of entry `id` as the quartermaster offers it.
 fn berth(id: i64, game: Game) -> Berth {
     let settings = game.manifest.offered_settings();
+    // The loader checked the icon already.
+    let about = game.manifest.about(&game.dir).unwrap_or_else(|e| {
+        eprintln!("captain: game {id}: {e}");
+        About::default()
+    });
     Berth {
         offering: Offering {
             id: id.to_string(),
@@ -187,6 +192,7 @@ fn berth(id: i64, game: Game) -> Berth {
             settings,
         },
         dir: game.dir,
+        about,
     }
 }
 
@@ -227,7 +233,10 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("pixelgischt.toml"),
-                format!("name = \"{name}\"\nentry = \"main.luau\"\nplayers = [1, 3]\n"),
+                format!(
+                    "name = \"{name}\"\nentry = \"main.luau\"\nplayers = [1, 3]\n\
+                     description = \"Load {n}.\"\nauthors = [\"Anna\"]\n"
+                ),
             )
             .unwrap();
             let manifest = pixelgischt::manifest::Manifest::read(&dir).unwrap();
@@ -316,6 +325,9 @@ mod tests {
             [("7", race.as_str()), ("3", "anna/games/idle #1")]
         );
         assert_eq!(loaded.berths[0].offering.players, [1, 3]);
+        // What it says of itself, from the game loaded.
+        assert_eq!(loaded.berths[0].about.description, "Load 1.");
+        assert_eq!(loaded.berths[0].about.authors, ["Anna"]);
         assert!(loaded.figurehead.unwrap().ends_with("anna_bow/1"));
         // A new list loads only what is new.
         stowage.list(games(vec![listed(7, &pinned)], None));

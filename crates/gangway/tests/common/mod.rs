@@ -13,7 +13,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use gangway::dock::Signer;
 use gangway::link::{Happening, Link};
-use gangway::phone::{CONTROL, INPUT, ToPhone};
+use gangway::phone::{AboutInfo, CONTROL, INPUT, ToPhone};
 use pixelgischt::login::PUBLIC_KEY;
 use pixelgischt::quarters::Status;
 use str0m::change::SdpPendingOffer;
@@ -46,10 +46,13 @@ pub struct Phone {
     pending: Option<SdpPendingOffer>,
     pub ctl: Option<ChannelId>,
     pub input: Option<ChannelId>,
-    /// Messages that came on `ctl`, but the state of play.
+    /// Messages that came on `ctl`, but the state of play and what the
+    /// games say of themselves.
     pub said: Vec<ToPhone>,
     /// The states of play that came on `ctl`.
     pub statuses: Vec<Status>,
+    /// What the games say of themselves, each time it came.
+    pub abouts: Vec<Vec<AboutInfo>>,
     /// Binary messages that came on `ctl`: the images.
     pub chunks: Vec<Vec<u8>>,
     pub seq: u64,
@@ -78,6 +81,7 @@ impl Phone {
             input: None,
             said: Vec::new(),
             statuses: Vec::new(),
+            abouts: Vec::new(),
             chunks: Vec::new(),
             seq: 0,
         };
@@ -104,6 +108,7 @@ impl Phone {
                         data,
                     } if Some(id) == self.ctl => match serde_json::from_slice(&data).unwrap() {
                         ToPhone::Status(status) => self.statuses.push(status),
+                        ToPhone::About(about) => self.abouts.push(about),
                         said => self.said.push(said),
                     },
                     Happening::Data {

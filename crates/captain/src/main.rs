@@ -93,8 +93,8 @@ fn main() -> anyhow::Result<()> {
         for (id, dir) in games.offered {
             let manifest =
                 Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
-            manifest
-                .icon(&dir)
+            let about = manifest
+                .about(&dir)
                 .with_context(|| format!("reading game {}", dir.display()))?;
             println!("captain: offering {id}: {}", manifest.name);
             let settings = manifest.offered_settings();
@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
                     settings,
                 },
                 dir,
+                about,
             });
         }
         Quarters::new(Some(games.figurehead), berths, Rules::default())

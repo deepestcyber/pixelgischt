@@ -4,7 +4,7 @@
 //! The page opens two channels: `ctl`, reliable and ordered, for greeting,
 //! the controller, what the game sets and the game's images; `input`,
 //! unreliable and unordered, for the state of its controls on every frame.
-//! Messages are JSON, the images binary. Once per tick of the game, gangway
+//! Messages are JSON, the images and the games' icons binary. Once per tick of the game, gangway
 //! brings the phone up to date and turns the newest state into input.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -124,6 +124,43 @@ pub enum ToPhone {
     Set(BTreeMap<String, Setting>),
     /// The state of play: after `welcome` and whenever it changes.
     Status(Status),
+    /// What the games say of themselves (ADR 35): after `welcome` and
+    /// whenever it changes; the icons follow in binary messages, each named
+    /// [`ICON`] and the game's id.
+    About(Vec<AboutInfo>),
+}
+
+/// The prefix of an icon's name in the binary messages: no picture's name
+/// has a colon.
+pub const ICON: &str = "icon:";
+
+/// What a game says of itself, as the phone gets it.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct AboutInfo {
+    pub game: String,
+    pub description: String,
+    pub authors: Vec<String>,
+    pub instructions: String,
+    /// The icon's size in bytes, if the game has one.
+    pub icon: Option<IconInfo>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct IconInfo {
+    pub size: usize,
+}
+
+/// The binary messages that carry the icon of `game`, if its name fits.
+fn icon_chunks(game: &str, png: &[u8]) -> Vec<Vec<u8>> {
+    let name = format!("{ICON}{game}");
+    if name.len() > usize::from(u8::MAX) {
+        return Vec::new();
+    }
+    chunks(&Picture {
+        name,
+        frames: 1,
+        png: png.to_vec(),
+    })
 }
 
 /// An image the phone gets, in binary messages of up to [`CHUNK`] bytes:
@@ -320,38 +357,48 @@ impl Rate {
     }
 }
 
+/// What a message to the phone is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    /// Part of a picture of the game's controller.
+    Picture,
+    /// Part of a game's icon.
+    Icon,
+}
+
 /// What waits to go to the phone on `ctl`, in order: text and binary
 /// messages. The channel takes only so much at a time.
 #[derive(Debug, Default)]
 struct Outbox {
-    messages: VecDeque<(bool, Vec<u8>)>,
+    messages: VecDeque<(Kind, Vec<u8>)>,
     bytes: usize,
 }
 
 impl Outbox {
     fn text(&mut self, message: &ToPhone) {
         let text = serde_json::to_vec(message).expect("plain messages encode");
-        self.push(false, text);
+        self.push(Kind::Text, text);
     }
 
-    fn push(&mut self, binary: bool, data: Vec<u8>) {
+    fn push(&mut self, kind: Kind, data: Vec<u8>) {
         self.bytes += data.len();
-        self.messages.push_back((binary, data));
+        self.messages.push_back((kind, data));
     }
 
-    /// Forgets the images waiting.
-    fn drop_binary(&mut self) {
-        self.messages.retain(|(binary, _)| !binary);
+    /// Forgets the binary messages of `kind` waiting: their news is old.
+    fn drop(&mut self, kind: Kind) {
+        self.messages.retain(|(k, _)| *k != kind);
         self.bytes = self.messages.iter().map(|(_, d)| d.len()).sum();
     }
 
     /// Hands the channel what it takes.
     fn flush(&mut self, link: &mut Link, id: ChannelId) -> Result<(), PhoneError> {
-        while let Some((binary, data)) = self.messages.front() {
-            let taken = if *binary {
-                link.send_binary(id, data)?
-            } else {
+        while let Some((kind, data)) = self.messages.front() {
+            let taken = if *kind == Kind::Text {
                 link.send(id, data)?
+            } else {
+                link.send_binary(id, data)?
             };
             if !taken {
                 break;
@@ -371,6 +418,8 @@ impl Outbox {
 struct Shown {
     /// The state of play.
     status: Option<std::sync::Arc<Status>>,
+    /// What the games say of themselves; it outlasts games.
+    about: Option<std::sync::Arc<Vec<(String, quarters::About)>>>,
     /// The game and the board's version.
     seen: Option<(u64, u64)>,
     layout: Option<String>,
@@ -396,8 +445,29 @@ fn update(
         return true;
     }
     let game = board.game();
+    if shown.about.as_ref() != Some(&game.about) {
+        outbox.drop(Kind::Icon);
+        outbox.text(&ToPhone::About(
+            game.about
+                .iter()
+                .map(|(id, about)| AboutInfo {
+                    game: id.clone(),
+                    description: about.description.clone(),
+                    authors: about.authors.clone(),
+                    instructions: about.instructions.clone(),
+                    icon: about.icon.as_ref().map(|png| IconInfo { size: png.len() }),
+                })
+                .collect(),
+        ));
+        for (id, about) in game.about.iter() {
+            for chunk in about.icon.iter().flat_map(|png| icon_chunks(id, png)) {
+                outbox.push(Kind::Icon, chunk);
+            }
+        }
+        shown.about = Some(std::sync::Arc::clone(&game.about));
+    }
     if shown.seen.is_none_or(|(n, _)| n != game.n) {
-        outbox.drop_binary();
+        outbox.drop(Kind::Picture);
         outbox.text(&ToPhone::Game {
             controller: (*game.controller).clone(),
             pictures: game
@@ -412,10 +482,14 @@ fn update(
         });
         for picture in game.pictures.iter() {
             for chunk in chunks(picture) {
-                outbox.push(true, chunk);
+                outbox.push(Kind::Picture, chunk);
             }
         }
-        *shown = Shown::default();
+        // What the games say of themselves stays shown.
+        *shown = Shown {
+            about: shown.about.take(),
+            ..Shown::default()
+        };
         // A new game learns of the phone's sensor.
         if !tell_motion(deck, player, motion) {
             return false;

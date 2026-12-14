@@ -17,7 +17,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The manifest: fields, bounds, interface | done |
-| 2 | The captain and gangway: to the phones | open |
+| 2 | The captain and gangway: to the phones | done |
 | 3 | The phones: list, lobby, instructions on the controller | open |
 | 4 | harbour's office: kept and shown | open |
 | 5 | The shipped games described | open |
@@ -52,7 +52,7 @@ tabs are refused like other control characters.
 
 ## 2. The captain and gangway
 
-Status: open
+Status: done
 
 Goal: the phones get each game's description, authors, instructions and
 icon, from the game the captain loaded.
@@ -73,6 +73,17 @@ icon, from the game the captain loaded.
 - Tests: the board, a phone that gets them after its welcome and again
   after a change, and not with each status.
 - Docs: [protocol](../protocol.md).
+
+Built: `pixelgischt::quarters::About` (description, authors,
+instructions, the icon's bytes), made by `Manifest::about`. Each `Berth`
+carries it; `Quarters::about` lists it by id for the games on offer and
+the one that runs but is no longer offered. The bridge posts it on the
+notice at start and after each new offer, the mirror on gangway's board,
+where it outlasts games like the state of play. gangway's phone thread
+sends `about` when it changes and the icons in binary messages named
+`icon:ID`; its outbox tells pictures from icons, so that a new game drops
+only the pictures waiting and a new `about` only the icons. The page
+ignores both until part 3.
 
 ## 3. The phones
 

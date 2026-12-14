@@ -271,6 +271,7 @@ pub struct Bridge<'a> {
 /// controller of each game that starts and what it sets go on `notice`.
 pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     quarters.moved(&bridge.crew.station().name);
+    bridge.notice.about(quarters.about());
     let mut n = 0;
     while !bridge.stop.load(Ordering::Relaxed) {
         let wanted = quarters.wanted();
@@ -305,11 +306,12 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     }
 }
 
-/// The quartermaster offers what was `loaded`; says so when the games on
-/// offer change.
-fn offer(quarters: &mut Quarters, loaded: Loaded) {
+/// The quartermaster offers what was `loaded`, and `notice` tells what the
+/// games say of themselves; says so when the games on offer change.
+fn offer(quarters: &mut Quarters, notice: &Notice, loaded: Loaded) {
     let before = quarters.status().games;
     quarters.offer(loaded.figurehead, loaded.berths, Instant::now());
+    notice.about(quarters.about());
     let games = quarters.status().games;
     if games != before {
         let names: Vec<_> = games.iter().map(|g| g.name.as_str()).collect();
@@ -353,7 +355,7 @@ fn hear(
 ) -> Option<Station> {
     let mut shift = None;
     if let Some(loaded) = bridge.stowage.and_then(Stowage::take) {
-        offer(quarters, loaded);
+        offer(quarters, bridge.notice, loaded);
     }
     for call in bridge.calls.try_iter() {
         *heard = heard.saturating_add(1);
@@ -599,7 +601,7 @@ fn sail(
 mod tests {
     use super::*;
     use crate::quarters::{Berth, Rules};
-    use pixelgischt::quarters::{Offering, Phase};
+    use pixelgischt::quarters::{About, Offering, Phase};
     use std::sync::Arc;
 
     /// Stops the bridge when dropped: also when a test fails, so that its
@@ -1213,6 +1215,7 @@ mod tests {
                 late: true,
             },
             dir: played("race", 20),
+            about: About::default(),
         };
         let rules = Rules {
             over: Duration::from_millis(300),
@@ -1345,6 +1348,15 @@ mod tests {
             assert_eq!(placed(&batches), 10);
             let status = notice.wait(0, Duration::from_secs(5)).unwrap().status;
             assert_eq!(status.games[0].id, "5");
+            // What the games say of themselves goes to the phones with
+            // them.
+            let about: Vec<_> = notice
+                .read()
+                .about
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect();
+            assert_eq!(about, ["5"]);
             assert_eq!(status.games[0].name, "Bridge");
             send.send(request(1, Request::Open("5".into()))).unwrap();
             // The lobby loads the branch anew; the game started after
@@ -1393,6 +1405,7 @@ mod tests {
                 settings: offered,
             },
             dir,
+            about: About::default(),
         };
         let mut quarters = Quarters::new(
             Some(played("figurehead", 10)),
@@ -1438,6 +1451,7 @@ mod tests {
                 late: false,
             },
             dir: played("race-moved", 20),
+            about: About::default(),
         };
         let mut quarters = Quarters::new(
             Some(played("figurehead-moved", 10)),

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use pixelgischt::controller::MOTION;
 use pixelgischt::game::{Event, Input, Outcome, Player};
-use pixelgischt::quarters::{self, Offering, Phase, Request, Status, Waiting};
+use pixelgischt::quarters::{self, About, Offering, Phase, Request, Status, Waiting};
 use pixelgischt::settings::{self, Chosen};
 
 /// Lobbies waiting in the queue, at most.
@@ -54,11 +54,12 @@ impl Default for Rules {
     }
 }
 
-/// A game on offer and its directory.
+/// A game on offer, its directory and what it says of itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Berth {
     pub offering: Offering,
     pub dir: PathBuf,
+    pub about: About,
 }
 
 /// The game the bridge should run. `run` counts the runs: a new one ends the
@@ -265,6 +266,15 @@ impl Quarters {
                 self.run += 1;
             }
         }
+    }
+
+    /// What each game says of itself, by its id: those on offer and the
+    /// one that runs but is no longer offered, whose players still read it.
+    pub fn about(&self) -> Vec<(String, About)> {
+        self.games
+            .iter()
+            .map(|b| (b.offering.id.clone(), b.about.clone()))
+            .collect()
     }
 
     /// The games on offer.
@@ -898,6 +908,7 @@ mod tests {
                 settings: Vec::new(),
             },
             dir: PathBuf::from(format!("games/{id}")),
+            about: About::default(),
         }
     }
 
@@ -1710,6 +1721,9 @@ mod tests {
         assert!(matches!(phase(&q), Phase::Running { ref game, .. } if game == "race"));
         let ids: Vec<_> = q.status().games.iter().map(|g| g.id.clone()).collect();
         assert_eq!(ids, ["duel"]);
+        // Its players still read what it says of itself.
+        let about: Vec<_> = q.about().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(about, ["duel", "race"]);
         assert!(q.request(2, open("race"), t).is_err());
         // Late joiners still join it, as it was offered.
         q.request(2, Request::Join, t).unwrap();

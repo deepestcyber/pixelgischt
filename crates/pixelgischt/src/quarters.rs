@@ -51,6 +51,18 @@ pub struct Waiting {
     pub settings: Chosen,
 }
 
+/// What a game says of itself, from its manifest (ADR 35): told to the
+/// phones apart from the state of play, as it changes only with the games
+/// on offer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    pub description: String,
+    pub authors: Vec<String>,
+    pub instructions: String,
+    /// The icon's PNG file, if the game has one.
+    pub icon: Option<std::sync::Arc<Vec<u8>>>,
+}
+
 /// A game on offer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offering {

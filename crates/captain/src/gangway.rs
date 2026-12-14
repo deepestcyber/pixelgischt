@@ -17,7 +17,7 @@ use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
 use pixelgischt::games::Games;
-use pixelgischt::quarters::Status;
+use pixelgischt::quarters::{About, Status};
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
 
@@ -46,6 +46,8 @@ pub struct Posted {
     pub rig: Rig,
     /// The state of play.
     pub status: Arc<Status>,
+    /// What the games say of themselves, by their ids (ADR 35).
+    pub about: Arc<Vec<(String, About)>>,
     /// The sailors' statistics.
     pub stats: Arc<Stats>,
     /// The latest of what the captain measured (ADR 34).
@@ -98,6 +100,16 @@ impl Notice {
         let mut posted = self.lock();
         if *posted.status != status {
             posted.status = Arc::new(status);
+            posted.version += 1;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Posts what the games say of themselves.
+    pub fn about(&self, about: Vec<(String, About)>) {
+        let mut posted = self.lock();
+        if *posted.about != about {
+            posted.about = Arc::new(about);
             posted.version += 1;
             self.changed.notify_all();
         }
@@ -187,6 +199,7 @@ pub fn deck(calls: SyncSender<Call>, logbook: Arc<Logbook>) -> Deck {
 pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     let mut told = notice.read();
     board.status((*told.status).clone());
+    board.about((*told.about).clone());
     board.post((*told.controller).clone(), (*told.pictures).clone());
     board.rig(told.rig.clone());
     if *told.stats != Stats::default() {
@@ -201,6 +214,9 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
         };
         if posted.status != told.status {
             board.status((*posted.status).clone());
+        }
+        if posted.about != told.about {
+            board.about((*posted.about).clone());
         }
         if posted.game != told.game {
             board.post((*posted.controller).clone(), (*posted.pictures).clone());
@@ -425,6 +441,40 @@ mod tests {
         until(&board, |b| b.game().n == before + 1);
         assert_eq!(*board.game().controller, controller("fire"));
         assert_eq!(hull_of(&board), None);
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn the_board_mirrors_what_the_games_say_of_themselves() {
+        let notice = Arc::new(Notice::new());
+        let race = |description: &str| {
+            vec![(
+                "race".to_string(),
+                About {
+                    description: description.into(),
+                    ..About::default()
+                },
+            )]
+        };
+        // Posted before the mirror starts, and after.
+        notice.about(race("Round the buoys."));
+        let (board, stop) = (Arc::new(Board::new()), Arc::new(AtomicBool::new(false)));
+        {
+            let (notice, board, stop) =
+                (Arc::clone(&notice), Arc::clone(&board), Arc::clone(&stop));
+            thread::spawn(move || mirror(&notice, &board, &stop));
+        }
+        until(&board, |b| *b.game().about == race("Round the buoys."));
+        let version = notice.read().version;
+        // The same again is no news.
+        notice.about(race("Round the buoys."));
+        assert_eq!(notice.read().version, version);
+        notice.about(race("Twice round."));
+        until(&board, |b| *b.game().about == race("Twice round."));
+        // A new game keeps it.
+        notice.post(controller("turn"), vec![]);
+        until(&board, |b| *b.game().controller == controller("turn"));
+        assert_eq!(*board.game().about, race("Twice round."));
         stop.store(true, Ordering::Relaxed);
     }
 

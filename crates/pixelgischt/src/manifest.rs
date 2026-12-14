@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::Image;
 use crate::controller::{self, Control, Controller, Layout, Orientation, Picture};
 use crate::load::{self, LoadError};
+use crate::quarters::About;
 use crate::settings::{self, Choice, MAX_CHOICES, MAX_SETTINGS, Setting};
 use serde::{Deserialize, Deserializer};
 
@@ -356,7 +357,7 @@ impl Manifest {
     pub fn read(dir: &Path) -> Result<Manifest, ManifestError> {
         let text = read_text(dir, FILE)?;
         let mut manifest: Manifest = toml::from_str(&text)?;
-        manifest.about().map_err(ManifestError::About)?;
+        manifest.check_about().map_err(ManifestError::About)?;
         if manifest.name.trim().is_empty() {
             return Err(ManifestError::NoName);
         }
@@ -392,7 +393,7 @@ impl Manifest {
 
     /// Trims and checks description, authors and instructions; line breaks
     /// in the instructions become `\n`.
-    fn about(&mut self) -> Result<(), String> {
+    fn check_about(&mut self) -> Result<(), String> {
         // No control characters but, where allowed, line breaks.
         let plain = |text: &str, breaks: bool| {
             text.chars()
@@ -436,6 +437,16 @@ impl Manifest {
             ));
         }
         Ok(())
+    }
+
+    /// What the game says of itself, its icon read and checked.
+    pub fn about(&self, dir: &Path) -> Result<About, ManifestError> {
+        Ok(About {
+            description: self.description.clone(),
+            authors: self.authors.clone(),
+            instructions: self.instructions.clone(),
+            icon: self.icon(dir)?.map(std::sync::Arc::new),
+        })
     }
 
     /// The icon's PNG file, if the game has one: square, from [`MIN_ICON`]
@@ -959,6 +970,25 @@ mod tests {
         assert_eq!(manifest.authors, ["Anna", "Bo Ström"]);
         assert_eq!(manifest.instructions, "Tilt to steer.\n\nPress to fire.");
         assert_eq!(manifest.icon.as_deref(), Some("img/icon.png"));
+        // All of it together, the icon read.
+        let dir = game_dir(&[
+            (
+                FILE,
+                b"name = \"x\"\nentry = \"m\"\ndescription = \"d\"\n\
+                  authors = [\"a\"]\ninstructions = \"i\"\nicon = \"i.png\"\n",
+            ),
+            ("i.png", &png(8, 8)),
+        ]);
+        assert_eq!(
+            Manifest::read(&dir).unwrap().about(&dir).unwrap(),
+            About {
+                description: "d".into(),
+                authors: vec!["a".into()],
+                instructions: "i".into(),
+                icon: Some(std::sync::Arc::new(png(8, 8))),
+            }
+        );
+        assert_eq!(bare.about(Path::new("/nowhere")).unwrap(), About::default());
         // At their bounds, counted in characters.
         let at = |field: &str, n: usize| format!("{field} = \"{}\"", "ö".repeat(n));
         assert!(about(&at("description", MAX_DESCRIPTION)).is_ok());

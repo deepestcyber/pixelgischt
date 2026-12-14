@@ -210,6 +210,7 @@ which gangway turns the phones' state into input; then
 | `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): at start, and again whenever a game starts. |
 | `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
 | `Status` | `Status { display, games, phase, queue }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`, `settings`: each `{ name, label, choices: [{ value, label }], default }`, the default an index into the choices), the phase: `Free`; `Lobby { game, display, opener, seats, invited, settings }`, `invited` the last game's players for whom seats are kept, `settings` the index of the choice of each setting by its name; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats, settings }`. Seats as `{ number, name }` in the order they came. At start, and whenever it changes. |
+| `About` | `Vec<(String, About)>` | What each game says of itself ([ADR 35](adr/0035-games-describe-themselves-in-their-manifest.md)), by its id: `description`, `authors`, `instructions` and the icon's PNG file, if any, from the manifest of the game the captain loaded. The games on offer and one that runs but is no longer offered. At start, and whenever the games on offer change. |
 | `Stats` | `Stats { display, game, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs), per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. Once there are any, and every 2 seconds while they change. |
 
 gangway holds at most 64 phones; further offers get no answer. A phone
@@ -266,6 +267,13 @@ opened by the page, with JSON messages
     page shows the controller only to a player seated in the game running;
     everyone else sees the games, the lobby, the game being played or its
     end.
+  - `{"about":[{"game":"7","description":"...","authors":["Anna"],"instructions":"...","icon":{"size":1234}}]}`:
+    what each game says of itself, from the captain's `About`, after the
+    welcome and when it changes, not with each `status` or `game`;
+    `icon` is `null` for a game without one. Each icon follows in binary
+    messages like a picture's, named `icon:` and the game's id; no
+    picture's name has a colon. Icons still waiting when it changes are
+    not sent.
   - `{"layout":"battle"}` (`null` for none): the layout to show, after
     each `game` and when it changes; for a phone without a motion sensor
     the fallback of a layout with a wheel.

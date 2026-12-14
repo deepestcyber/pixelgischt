@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
-use pixelgischt::quarters::Status;
+use pixelgischt::quarters::{About, Status};
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
 
@@ -47,6 +47,9 @@ pub struct Game {
     cooldowns: HashMap<u64, Instant>,
     /// The state of play; it outlasts games.
     pub status: Arc<Status>,
+    /// What each game says of itself, by its id (ADR 35); it outlasts
+    /// games too.
+    pub about: Arc<Vec<(String, About)>>,
 }
 
 /// What one player is to see: their layout, fallback taken, and the
@@ -95,6 +98,7 @@ impl Board {
             controller: Arc::new(controller),
             pictures: Arc::new(pictures),
             status: Arc::clone(&game.status),
+            about: Arc::clone(&game.about),
             ..Game::default()
         };
     }
@@ -130,6 +134,15 @@ impl Board {
         let mut game = lock(&self.game);
         if *game.status != status {
             game.status = Arc::new(status);
+            game.version += 1;
+        }
+    }
+
+    /// Posts what the games say of themselves, by their ids.
+    pub fn about(&self, about: Vec<(String, About)>) {
+        let mut game = lock(&self.game);
+        if *game.about != about {
+            game.about = Arc::new(about);
             game.version += 1;
         }
     }

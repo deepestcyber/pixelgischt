@@ -18,14 +18,15 @@ use common::{LOCAL, Phone};
 use gangway::board::{Board, Tickets};
 use gangway::link::Link;
 use gangway::phone::{
-    self, CHUNK, MAX_MESSAGE, MAX_RATE, PhoneError, PictureInfo, ToPhone, VERSION,
+    self, AboutInfo, CHUNK, ICON, IconInfo, MAX_MESSAGE, MAX_RATE, PhoneError, PictureInfo,
+    ToPhone, VERSION,
 };
 use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{
     Change, Control, Controller, Kind, Layout, MOTION, Orientation, Picture, Rig, Setting, Value,
 };
 use pixelgischt::game::Input;
-use pixelgischt::quarters::{Phase, Request, Status};
+use pixelgischt::quarters::{About, Phase, Request, Status};
 
 const TICKET: &str = "ticket0123456789";
 
@@ -484,6 +485,94 @@ fn a_motion_sensor_brings_the_wheel() {
     // The rocker steers; the wheel's name is the same.
     phone.state_with(r#"{}"#, r#"{"rudder":-1}"#);
     assert_eq!(next(&mut phone, &input), event(1, "rudder", -1.0));
+    gangway.stop(served);
+}
+
+/// The names of the binary messages that came, each once, in order.
+fn chunk_names(phone: &Phone) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for chunk in &phone.chunks {
+        let len = usize::from(chunk[0]);
+        let name = String::from_utf8(chunk[1..1 + len].to_vec()).unwrap();
+        if names.last() != Some(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+#[test]
+fn the_phone_gets_what_the_games_say_of_themselves_once() {
+    let icon: Vec<u8> = (0..CHUNK + 3).map(|i| (i % 251) as u8).collect();
+    let picture = Picture {
+        name: "ship".into(),
+        frames: 1,
+        png: vec![1, 2, 3],
+    };
+    let (gangway, _input) = Gangway::new(turn(), vec![picture.clone()]);
+    let race = About {
+        description: "Round the buoys.".into(),
+        authors: vec!["Anna".into()],
+        instructions: "Tilt to steer.\nPress to fire.".into(),
+        icon: Some(Arc::new(icon.clone())),
+    };
+    gangway.board.about(vec![
+        ("7".into(), race.clone()),
+        ("tracer".into(), About::default()),
+    ]);
+    let (mut phone, served) = gangway.connect();
+    phone.hello(VERSION, TICKET);
+    phone.game();
+    phone.pump_until(|p| !p.abouts.is_empty() && p.chunks.len() == 3);
+    assert_eq!(
+        phone.abouts[0],
+        [
+            AboutInfo {
+                game: "7".into(),
+                description: "Round the buoys.".into(),
+                authors: vec!["Anna".into()],
+                instructions: "Tilt to steer.\nPress to fire.".into(),
+                icon: Some(IconInfo { size: icon.len() }),
+            },
+            AboutInfo {
+                game: "tracer".into(),
+                description: String::new(),
+                authors: Vec::new(),
+                instructions: String::new(),
+                icon: None,
+            },
+        ]
+    );
+    // The icon comes in chunks like a picture, named so that no picture
+    // is taken for it.
+    assert_eq!(chunk_names(&phone), [format!("{ICON}7"), "ship".into()]);
+    let got: Vec<u8> = phone
+        .chunks
+        .iter()
+        .filter(|c| c[1..].starts_with(ICON.as_bytes()))
+        .flat_map(|c| c[1 + ICON.len() + 1 + 8..].to_vec())
+        .collect();
+    assert_eq!(got, icon);
+    // Not again with the state of play or a new game.
+    gangway.board.status(Status {
+        display: "hall".into(),
+        ..Status::default()
+    });
+    phone.pump_until(|p| p.statuses.iter().any(|s| s.display == "hall"));
+    gangway.board.post(ship(), vec![picture]);
+    assert!(matches!(phone.next(), ToPhone::Game { .. }));
+    phone.pump_until(|p| p.chunks.len() == 4);
+    thread::sleep(Duration::from_millis(200));
+    phone.pump_until(|_| true);
+    assert_eq!(phone.abouts.len(), 1);
+    assert_eq!(chunk_names(&phone), [format!("{ICON}7"), "ship".into()]);
+    // Again when it changes.
+    gangway
+        .board
+        .about(vec![("7".into(), About { icon: None, ..race })]);
+    phone.pump_until(|p| p.abouts.len() == 2);
+    assert_eq!(phone.abouts[1].len(), 1);
+    assert_eq!(phone.abouts[1][0].icon, None);
     gangway.stop(served);
 }
 
