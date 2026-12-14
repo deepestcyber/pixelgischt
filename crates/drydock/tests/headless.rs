@@ -9,11 +9,14 @@ use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 struct Drydock {
     child: Child,
+    /// What drydock wrote to standard error so far.
+    stderr: Arc<Mutex<String>>,
     pixelflut: SocketAddr,
     control: SocketAddr,
     dir: PathBuf,
@@ -33,12 +36,27 @@ impl Drydock {
             .arg(&dir)
             .args(extra)
             .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        {
+            let (mut from, to) = (child.stderr.take().unwrap(), Arc::clone(&stderr));
+            thread::spawn(move || {
+                let mut buffer = [0; 4096];
+                while let Ok(n @ 1..) = std::io::Read::read(&mut from, &mut buffer) {
+                    to.lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&buffer[..n]));
+                }
+            });
+        }
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        stdout.read_line(&mut line).unwrap();
+        // The rest is read and dropped: a closed pipe would make drydock's
+        // next line on stdout fail, and drydock with it.
+        thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
         let addr = |after: &str| -> SocketAddr {
             let rest = &line[line.find(after).unwrap() + after.len()..];
             rest.split([',', ' ']).next().unwrap().parse().unwrap()
@@ -47,6 +65,7 @@ impl Drydock {
             pixelflut: addr("Pixelflut on "),
             control: addr("control on "),
             child,
+            stderr,
             dir: fs::canonicalize(&dir).unwrap(),
         }
     }
@@ -219,4 +238,16 @@ fn stats_count_connections_pixels_and_fog() {
         );
         thread::sleep(Duration::from_millis(200));
     }
+}
+
+#[test]
+fn drydock_answers_after_printing_more_than_its_first_line() {
+    // Statistics every 50 ms: lines on stdout after the first, which the
+    // tests read; drydock must not die of writing them.
+    let drydock = Drydock::start("prints", &["--stats-interval", "0.05"]);
+    thread::sleep(Duration::from_millis(300));
+    let answer = drydock.control("SCREENSHOT");
+    assert!(answer.starts_with("OK "), "{answer}");
+    let stderr = drydock.stderr.lock().unwrap().clone();
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }

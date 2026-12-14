@@ -1,0 +1,47 @@
+{% extends "office/base.html" %}
+{% block account %}{% include "office/account.html" %}{% endblock %}
+{% block page %}
+<p><a href="/admin">Back</a></p>
+<p>Every installation offers these games, but the hidden ones. Each installation picks its figurehead on its page.</p>
+{%- for g in games %}
+<article class="card">
+<header>{{ g.name }}{% if g.hidden %} <small>(hidden)</small>{% endif %}</header>
+<dl class="facts">
+<dt>From</dt><dd><code>{{ g.reference }}</code></dd>
+<dt>Commit</dt><dd><code>{{ g.short_commit() }}</code></dd>
+<dt>Plays</dt><dd>{{ g.players_text() }}</dd>
+<dt>Kind</dt><dd>{% if g.following %}follows its branch{% else %}pinned{% endif %}</dd>
+</dl>
+<nav class="links">
+<form method="post" action="/admin/games/{{ g.id }}/load">
+<button class="secondary">{% if g.following %}Check again{% else %}Move on to the newest{% endif %}</button>
+</form>
+<form method="post" action="/admin/games/{{ g.id }}/hidden">
+<input type="hidden" name="hidden" value="{% if g.hidden %}no{% else %}yes{% endif %}">
+<button class="secondary">{% if g.hidden %}Show{% else %}Hide{% endif %}</button>
+</form>
+</nav>
+<details>
+<summary>Remove</summary>
+<form method="post" action="/admin/games/{{ g.id }}/remove">
+<label><input type="checkbox" required> Remove {{ g.name }}; an installation that has it as its figurehead has none then</label>
+<button class="secondary">Remove</button>
+</form>
+</details>
+</article>
+{%- else %}
+<p>None yet.</p>
+{%- endfor %}
+<details{% if !reference.is_empty() %} open{% endif %}>
+<summary>New game</summary>
+<form method="post" action="/admin/games">
+<label>From GitHub <input name="reference" value="{{ reference }}" placeholder="owner/repo/path@main" required autocomplete="off" autocapitalize="off" spellcheck="false">
+<small><code>owner/repo[/path][@branch, tag or commit]</code>; harbour loads it and reads its manifest</small></label>
+<fieldset>
+<label><input type="radio" name="mode" value="pin"{% if !following %} checked{% endif %}> Pinned: stays on the commit it has now</label>
+<label><input type="radio" name="mode" value="follow"{% if following %} checked{% endif %}> Follows its branch: each game plays it as it is then</label>
+</fieldset>
+<button>Enter</button>
+</form>
+</details>
+{% endblock %}
