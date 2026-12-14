@@ -26,6 +26,22 @@ pub const MAX_IMAGES: usize = 256;
 /// Most players a game may seat.
 pub const MAX_PLAYERS: u32 = 64;
 
+/// Most characters of the description (ADR 35).
+pub const MAX_DESCRIPTION: usize = 280;
+
+/// Most authors, and most characters of each.
+pub const MAX_AUTHORS: usize = 8;
+pub const MAX_AUTHOR: usize = 64;
+
+/// Most characters of the instructions.
+pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// The fewest and most pixels a side of the icon, and most bytes of its
+/// file.
+pub const MIN_ICON: u32 = 8;
+pub const MAX_ICON: u32 = 64;
+pub const MAX_ICON_FILE: u64 = 16 * 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
     #[error("reading {path}: {source}")]
@@ -60,6 +76,10 @@ pub enum ManifestError {
     Players([u32; 2]),
     #[error("{FILE}: settings: {0}")]
     Settings(String),
+    #[error("{FILE}: {0}")]
+    About(String),
+    #[error("icon {path}: {problem}")]
+    Icon { path: String, problem: String },
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -91,6 +111,18 @@ pub struct Manifest {
     /// (ADR 27).
     #[serde(default, deserialize_with = "game_settings")]
     pub settings: Vec<GameSetting>,
+    /// What the game is, in one paragraph (ADR 35).
+    #[serde(default)]
+    pub description: String,
+    /// Who made it.
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// How to play it, with line breaks.
+    #[serde(default)]
+    pub instructions: String,
+    /// A square PNG within the game, checked by [`Manifest::icon`].
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// A setting with the values of its choices, which only the game sees.
@@ -323,7 +355,8 @@ impl Manifest {
     /// Reads the manifest in `dir`.
     pub fn read(dir: &Path) -> Result<Manifest, ManifestError> {
         let text = read_text(dir, FILE)?;
-        let manifest: Manifest = toml::from_str(&text)?;
+        let mut manifest: Manifest = toml::from_str(&text)?;
+        manifest.about().map_err(ManifestError::About)?;
         if manifest.name.trim().is_empty() {
             return Err(ManifestError::NoName);
         }
@@ -351,7 +384,90 @@ impl Manifest {
         for image in manifest.images.values() {
             within(dir, &image.file)?;
         }
+        if let Some(icon) = &manifest.icon {
+            within(dir, icon)?;
+        }
         Ok(manifest)
+    }
+
+    /// Trims and checks description, authors and instructions; line breaks
+    /// in the instructions become `\n`.
+    fn about(&mut self) -> Result<(), String> {
+        // No control characters but, where allowed, line breaks.
+        let plain = |text: &str, breaks: bool| {
+            text.chars()
+                .all(|c| !c.is_control() || (breaks && c == '\n'))
+        };
+        self.description = self.description.trim().to_string();
+        if !plain(&self.description, false) {
+            return Err(
+                "description: one paragraph, without line breaks or control characters".into(),
+            );
+        }
+        let n = self.description.chars().count();
+        if n > MAX_DESCRIPTION {
+            return Err(format!(
+                "description: {n} characters, more than the {MAX_DESCRIPTION} allowed"
+            ));
+        }
+        if self.authors.len() > MAX_AUTHORS {
+            return Err(format!(
+                "{} authors, more than the {MAX_AUTHORS} allowed",
+                self.authors.len()
+            ));
+        }
+        for author in &mut self.authors {
+            *author = author.trim().to_string();
+            let n = author.chars().count();
+            if n == 0 || n > MAX_AUTHOR || !plain(author, false) {
+                return Err(format!(
+                    "author {author:?}: 1 to {MAX_AUTHOR} characters, without control characters"
+                ));
+            }
+        }
+        self.instructions = self.instructions.replace("\r\n", "\n").trim().to_string();
+        if !plain(&self.instructions, true) {
+            return Err("instructions: no control characters but line breaks".into());
+        }
+        let n = self.instructions.chars().count();
+        if n > MAX_INSTRUCTIONS {
+            return Err(format!(
+                "instructions: {n} characters, more than the {MAX_INSTRUCTIONS} allowed"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The icon's PNG file, if the game has one: square, from [`MIN_ICON`]
+    /// to [`MAX_ICON`] pixels a side, at most [`MAX_ICON_FILE`] bytes.
+    pub fn icon(&self, dir: &Path) -> Result<Option<Vec<u8>>, ManifestError> {
+        let Some(icon) = &self.icon else {
+            return Ok(None);
+        };
+        let path = within(dir, icon)?;
+        let problem = |problem: String| ManifestError::Icon {
+            path: icon.clone(),
+            problem,
+        };
+        let png = fs::read(&path).map_err(|source| ManifestError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        if png.len() as u64 > MAX_ICON_FILE {
+            return Err(problem(format!(
+                "{} bytes, more than the {MAX_ICON_FILE} allowed",
+                png.len()
+            )));
+        }
+        let image = load::read_png(std::io::Cursor::new(&png))
+            .map_err(|e| problem(format!("not a PNG we read: {e}")))?;
+        let (width, height) = (image.width(), image.height());
+        if width != height || !(MIN_ICON..=MAX_ICON).contains(&width) {
+            return Err(problem(format!(
+                "{width}x{height} pixels; square, {MIN_ICON} to {MAX_ICON} a side"
+            )));
+        }
+        Ok(Some(png))
     }
 
     /// The settings as the players see them.
@@ -809,6 +925,118 @@ mod tests {
             "x".repeat(MAX_TEXT as usize)
         );
         assert!(matches!(read(&big), Err(ManifestError::TooBig { .. })));
+    }
+
+    /// The manifest in a game of its own, read.
+    fn about(text: &str) -> Result<Manifest, ManifestError> {
+        let text = format!("name = \"x\"\nentry = \"m\"\n{text}");
+        Manifest::read(&game_dir(&[(FILE, text.as_bytes())]))
+    }
+
+    fn refused(text: &str) -> bool {
+        matches!(about(text), Err(ManifestError::About(_)))
+    }
+
+    #[test]
+    fn reads_what_a_game_says_of_itself() {
+        // None of it is needed.
+        let bare = about("").unwrap();
+        assert_eq!(
+            (bare.description.as_str(), bare.instructions.as_str()),
+            ("", "")
+        );
+        assert!(bare.authors.is_empty());
+        assert_eq!(bare.icon, None);
+        assert_eq!(bare.icon(Path::new("/nowhere")).unwrap(), None);
+        let manifest = about(
+            "description = \"  Race your ship round the buoys.  \"\n\
+             authors = [\" Anna \", \"Bo Ström\"]\n\
+             instructions = \"\"\"\r\nTilt to steer.\r\n\r\nPress to fire.\n\"\"\"\n\
+             icon = \"img/icon.png\"\n",
+        )
+        .unwrap();
+        assert_eq!(manifest.description, "Race your ship round the buoys.");
+        assert_eq!(manifest.authors, ["Anna", "Bo Ström"]);
+        assert_eq!(manifest.instructions, "Tilt to steer.\n\nPress to fire.");
+        assert_eq!(manifest.icon.as_deref(), Some("img/icon.png"));
+        // At their bounds, counted in characters.
+        let at = |field: &str, n: usize| format!("{field} = \"{}\"", "ö".repeat(n));
+        assert!(about(&at("description", MAX_DESCRIPTION)).is_ok());
+        assert!(refused(&at("description", MAX_DESCRIPTION + 1)));
+        assert!(about(&at("instructions", MAX_INSTRUCTIONS)).is_ok());
+        assert!(refused(&at("instructions", MAX_INSTRUCTIONS + 1)));
+        let authors = |n: usize, each: usize| {
+            let one = format!("\"{}\"", "a".repeat(each));
+            format!("authors = [{}]", vec![one; n].join(", "))
+        };
+        assert!(about(&authors(MAX_AUTHORS, MAX_AUTHOR)).is_ok());
+        assert!(refused(&authors(MAX_AUTHORS + 1, 1)));
+        assert!(refused(&authors(1, MAX_AUTHOR + 1)));
+        assert!(refused("authors = [\" \"]"));
+        // Line breaks only in the instructions; no other control
+        // characters anywhere.
+        assert!(refused("description = \"one\\ntwo\""));
+        assert!(refused("authors = [\"a\\nb\"]"));
+        assert!(refused("instructions = \"tab\\there\""));
+        assert!(refused("description = \"bell\\u0007\""));
+        assert!(matches!(
+            about("icon = \"../icon.png\""),
+            Err(ManifestError::Path(_))
+        ));
+        assert!(matches!(
+            about("authors = \"Anna\""),
+            Err(ManifestError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn an_icon_is_square_small_and_a_png() {
+        let icon = |file: &[u8]| {
+            let dir = game_dir(&[
+                (FILE, b"name = \"x\"\nentry = \"m\"\nicon = \"icon.png\"\n"),
+                ("icon.png", file),
+            ]);
+            Manifest::read(&dir).unwrap().icon(&dir)
+        };
+        for side in [MIN_ICON, 16, 32, MAX_ICON] {
+            let file = png(side, side);
+            assert_eq!(icon(&file).unwrap(), Some(file), "{side}");
+        }
+        for (width, height) in [
+            (16, 8),
+            (MIN_ICON - 1, MIN_ICON - 1),
+            (MAX_ICON + 1, MAX_ICON + 1),
+        ] {
+            assert!(
+                matches!(icon(&png(width, height)), Err(ManifestError::Icon { .. })),
+                "{width}x{height}"
+            );
+        }
+        assert!(matches!(
+            icon(b"not a png"),
+            Err(ManifestError::Icon { .. })
+        ));
+        // Noise does not compress: a 64x64 icon past the bytes allowed.
+        let mut big = Vec::new();
+        {
+            let mut encoder = png_encoder(&mut big, 64, 64);
+            let mut state = 1u32;
+            let data: Vec<u8> = (0..64 * 64 * 4)
+                .map(|_| {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (state >> 16) as u8
+                })
+                .collect();
+            encoder.write_image_data(&data).unwrap();
+        }
+        assert!(big.len() as u64 > MAX_ICON_FILE);
+        assert!(matches!(icon(&big), Err(ManifestError::Icon { .. })));
+        // Named but missing.
+        let dir = game_dir(&[(FILE, b"name = \"x\"\nentry = \"m\"\nicon = \"icon.png\"\n")]);
+        assert!(matches!(
+            Manifest::read(&dir).unwrap().icon(&dir),
+            Err(ManifestError::Read { .. })
+        ));
     }
 
     #[test]

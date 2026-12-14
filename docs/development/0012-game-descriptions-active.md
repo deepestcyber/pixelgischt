@@ -1,6 +1,6 @@
 # Game descriptions
 
-Status: planned
+Status: active
 
 Games describe themselves: a description, their authors, instructions
 and an icon in the manifest, shown to the players on their phones and to
@@ -16,7 +16,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The manifest: fields, bounds, interface | open |
+| 1 | The manifest: fields, bounds, interface | done |
 | 2 | The captain and gangway: to the phones | open |
 | 3 | The phones: list, lobby, instructions on the controller | open |
 | 4 | harbour's office: kept and shown | open |
@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. The manifest
 
-Status: open
+Status: done
 
 Goal: a game can say what it is, who made it, how to play it, and show an
 icon; a manifest that breaks a bound is refused.
@@ -40,6 +40,15 @@ icon; a manifest that breaks a bound is refused.
 - Tests: each field at its bounds and past them, an icon not square, too
   small, too large, too many bytes, not a PNG, outside the game.
 - Docs: [interface](../games/interface.md), section Files and Limits.
+
+Built: `Manifest` gained `description`, `authors`, `instructions` and
+`icon`, checked in `Manifest::read` (`ManifestError::About`), the icon's
+path too. The icon's file is checked by `Manifest::icon`, which returns
+its bytes: harbour and the captain read the manifest before the game's
+files are all there, so the loader checks it once it took the files, and
+the captain checks it for `--game` at start. The loader takes the icon
+with the images. Line breaks `\r\n` in the instructions become `\n`;
+tabs are refused like other control characters.
 
 ## 2. The captain and gangway
 

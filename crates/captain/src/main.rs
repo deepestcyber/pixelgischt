@@ -93,6 +93,9 @@ fn main() -> anyhow::Result<()> {
         for (id, dir) in games.offered {
             let manifest =
                 Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
+            manifest
+                .icon(&dir)
+                .with_context(|| format!("reading game {}", dir.display()))?;
             println!("captain: offering {id}: {}", manifest.name);
             let settings = manifest.offered_settings();
             berths.push(Berth {

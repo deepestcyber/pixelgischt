@@ -15,6 +15,13 @@ name = "Tracer"
 entry = "main.luau"
 players = [1, 8]
 late = true
+description = "A test pattern crosses the display; every press sends it back."
+authors = ["Anna", "Bo"]
+instructions = """
+Press anywhere to turn the pattern round.
+
+Everyone may join at any time."""
+icon = "icon.png"
 
 [images.pattern]
 file = "pattern.png"
@@ -31,6 +38,20 @@ frames = 4
   are seated; its opener can start it once the fewest are.
 - `late`: whether players may join while the game runs; `false` when left
   out.
+- `description`: what the game is, in one paragraph of plain text without
+  line breaks, at most 280 characters. The phones show it in the list of
+  games ([ADR 35](../adr/0035-games-describe-themselves-in-their-manifest.md)).
+- `authors`: who made it, at most 8 names of 1 to 64 characters each.
+- `instructions`: how to play, plain text with line breaks (a TOML
+  string in `"""`), at most 2000 characters. The phones show it in the
+  lobby and behind a button on the controller.
+- `icon`: a PNG within the game, square, 8 to 64 pixels a side, at most
+  16 KiB. It is shown scaled up by whole multiples without smoothing, so
+  pixel art stays sharp.
+
+  Text is plain: no markup, no links, no control characters but the line
+  breaks of the instructions; spaces at the ends are trimmed. All four may
+  be left out.
 - `images`: each by the name the script uses. `file` is a PNG; with
   `frames` greater than 1 the PNG holds the frames side by side, all of the
   same width. Fully transparent pixels are not drawn. With `phone = true`
@@ -339,6 +360,9 @@ figurehead starts anew.
 | Each image file | 4 MiB |
 | Images | 256 |
 | Settings, choices of each | 8, 8 |
+| Description, instructions | 280, 2000 characters |
+| Authors | 8, each 64 characters |
+| Icon | 8 to 64 pixels a side, square, 16 KiB |
 
 An error raised in the script fails the game too.
 

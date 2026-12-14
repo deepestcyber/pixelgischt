@@ -301,8 +301,13 @@ impl Loader {
             write(&staging.join(FILE), &manifest_text)?;
             let manifest =
                 Manifest::read(&staging).map_err(|e| LoaderError::Manifest(name.clone(), e))?;
-            let images: BTreeSet<PathBuf> =
-                manifest.images.values().map(|i| normal(&i.file)).collect();
+            let images: BTreeSet<PathBuf> = manifest
+                .images
+                .values()
+                .map(|i| &i.file)
+                .chain(&manifest.icon)
+                .map(|f| normal(f))
+                .collect();
             let wanted = |path: &Path| {
                 path.extension().is_some_and(|e| e == "luau")
                     || images.contains(path)
@@ -326,13 +331,19 @@ impl Loader {
                 write(&staging.join(path), content)?;
             }
             // Everything the manifest names came.
-            for file in
-                std::iter::once(&manifest.entry).chain(manifest.images.values().map(|i| &i.file))
+            for file in std::iter::once(&manifest.entry)
+                .chain(manifest.images.values().map(|i| &i.file))
+                .chain(&manifest.icon)
             {
                 if !taken.iter().any(|(path, _)| *path == normal(file)) {
                     return Err(LoaderError::Missing(name.clone(), file.clone()));
                 }
             }
+            // The icon is checked here, the images when the game loads
+            // them.
+            manifest
+                .icon(&staging)
+                .map_err(|e| LoaderError::Manifest(name.clone(), e))?;
             Ok(manifest)
         })();
         let manifest = match written {
@@ -872,6 +883,76 @@ mod tests {
             (game.commit.as_str(), game.manifest.name.as_str()),
             (OTHER, "Other")
         );
+    }
+
+    /// A square PNG of `side` pixels.
+    fn square(side: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, side, side);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![255; (side * side * 4) as usize])
+            .unwrap();
+        drop(writer);
+        out
+    }
+
+    #[test]
+    fn the_icon_is_taken_and_checked() {
+        let manifest = b"name = \"Icon\"\nentry = \"main.luau\"\nicon = \"art/icon.png\"\n";
+        let icon = square(16);
+        let flat = png();
+        let site = Site::new(vec![
+            (
+                "/anna/icon/archive/main.tar.gz",
+                archive_of(
+                    Some(COMMIT),
+                    "i",
+                    &[
+                        ("pixelgischt.toml", manifest),
+                        ("main.luau", b""),
+                        ("art/icon.png", &icon),
+                        ("art/other.png", &icon),
+                    ],
+                ),
+            ),
+            (
+                "/anna/flat/archive/main.tar.gz",
+                archive_of(
+                    Some(COMMIT),
+                    "f",
+                    &[
+                        ("pixelgischt.toml", manifest),
+                        ("main.luau", b""),
+                        ("art/icon.png", &flat),
+                    ],
+                ),
+            ),
+            (
+                "/anna/none/archive/main.tar.gz",
+                archive_of(
+                    Some(COMMIT),
+                    "n",
+                    &[("pixelgischt.toml", manifest), ("main.luau", b"")],
+                ),
+            ),
+        ]);
+        let loader = Loader::with_site(cache(), &site.base);
+        let game = loader.load(&reference("anna/icon@main")).unwrap();
+        let mut taken = walk(&game.dir);
+        taken.sort();
+        assert_eq!(taken, ["art/icon.png", "main.luau", "pixelgischt.toml"]);
+        assert_eq!(game.manifest.icon(&game.dir).unwrap(), Some(icon));
+        assert!(matches!(
+            loader.load(&reference("anna/flat@main")),
+            Err(LoaderError::Manifest(_, ManifestError::Icon { .. }))
+        ));
+        assert!(matches!(
+            loader.load(&reference("anna/none@main")),
+            Err(LoaderError::Missing(_, f)) if f == "art/icon.png"
+        ));
     }
 
     #[test]
