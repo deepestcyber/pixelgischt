@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Phones that never come aboard | 1, high | done |
 | 2 | One ticket per connection | 2, medium | done |
 | 3 | Sailors' connections bounded | 3, medium | done |
-| 4 | Lines from the display bounded | 4, medium | open |
+| 4 | Lines from the display bounded | 4, medium | done |
 | 5 | Slow requests at harbour | 5, low | open |
 | 6 | What a phone makes others do | 6, 7, low | open |
 | 7 | Scratch directory and plain HTTP | 8, low | open |
@@ -118,7 +118,7 @@ only.
 
 ## 4. Lines from the display bounded
 
-Status: open
+Status: done
 
 Goal: a display cannot fill the captain's memory with a line that never
 ends.
@@ -129,6 +129,17 @@ ends.
   lines.
 - Tests: a display that sends without a newline gives a size error, and
   a sounding error, in bounded time and memory; drydock as before.
+
+Built: `display::read_line` keeps at most 64 bytes of a line
+(`MAX_LINE`), for `SIZE` and reads alike, and reads and drops the rest;
+before each read it sets the timeout to what is left until a deadline,
+and stops once it passed. Asking for the size waits at most
+`SIZE_TIMEOUT` in all, a sounding at most its own timeout, however the
+bytes trickle in. A long line before the answer to `SIZE`, as a greeting
+may be, is skipped; a cut answer to `SIZE` is malformed, a cut answer to
+a read garbled. Tests: a long greeting, a long answer, and a display
+sending without a newline, fast and slow, for the size and for a
+sounding; the latter hung before.
 
 ## 5. Slow requests at harbour
 

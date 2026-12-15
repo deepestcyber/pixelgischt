@@ -5,7 +5,7 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,77 @@ pub const SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lines to skip at most while waiting for the answer to `SIZE` (some
 /// displays greet first).
 const MAX_SKIPPED_LINES: usize = 100;
+
+/// The most bytes of a line taken from a display, its newline included; the
+/// rest of a longer line is read and dropped, so that a display cannot fill
+/// the memory with a line that does not end. Answers to `SIZE` and `PX` are
+/// far shorter.
+pub const MAX_LINE: usize = 64;
+
+/// A line read from a display by [`read_line`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    /// The connection ended before the line began.
+    End,
+    /// The line, whole.
+    Whole,
+    /// The line was longer than [`MAX_LINE`]; its start was kept.
+    Cut,
+}
+
+/// Reads the next line into `line`, at most [`MAX_LINE`] bytes of it, as
+/// text; bytes that are no UTF-8 become replacement characters. `before`
+/// is called before each read, to set the timeout or to end the wait with
+/// an error once a deadline passed, which also ends a line that trickles
+/// in without end.
+pub(crate) fn read_line(
+    reader: &mut impl BufRead,
+    line: &mut String,
+    before: &mut dyn FnMut() -> io::Result<()>,
+) -> io::Result<Line> {
+    line.clear();
+    let mut bytes = Vec::new();
+    let mut cut = false;
+    loop {
+        before()?;
+        let buffer = match reader.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if buffer.is_empty() {
+            if bytes.is_empty() && !cut {
+                return Ok(Line::End);
+            }
+            break;
+        }
+        let (take, done) = match buffer.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buffer.len(), false),
+        };
+        let room = MAX_LINE - bytes.len();
+        cut |= take > room;
+        bytes.extend_from_slice(&buffer[..take.min(room)]);
+        reader.consume(take);
+        if done {
+            break;
+        }
+    }
+    *line = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(if cut { Line::Cut } else { Line::Whole })
+}
+
+/// What sets the read timeout of `stream` to what is left until
+/// `deadline`, and fails with `TimedOut` once it passed.
+pub(crate) fn until(stream: &TcpStream, deadline: Instant) -> impl FnMut() -> io::Result<()> {
+    move || {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SizeError {
@@ -149,27 +220,40 @@ pub fn check_address(address: &str) -> Result<(), String> {
     }
 }
 
-/// Asks the display for its size over `stream`. The read timeout is set for
-/// the question and cleared again afterwards.
+/// Asks the display for its size over `stream`, waiting at most
+/// [`SIZE_TIMEOUT`] for the answer, however it trickles in. The read
+/// timeout is set for the question and cleared again afterwards.
 pub fn query_size(stream: &mut TcpStream) -> Result<(u32, u32), SizeError> {
     stream.set_read_timeout(Some(SIZE_TIMEOUT))?;
     stream.write_all(b"SIZE\n")?;
-    let size = read_size(BufReader::new(&*stream));
+    let stream: &TcpStream = stream;
+    let mut before = until(stream, Instant::now() + SIZE_TIMEOUT);
+    let size = read_size_by(BufReader::new(stream), &mut before);
     stream.set_read_timeout(None)?;
     size
 }
 
 /// Reads lines until `SIZE <width> <height>`.
-pub fn read_size(mut reader: impl BufRead) -> Result<(u32, u32), SizeError> {
+pub fn read_size(reader: impl BufRead) -> Result<(u32, u32), SizeError> {
+    read_size_by(reader, &mut || Ok(()))
+}
+
+fn read_size_by(
+    mut reader: impl BufRead,
+    before: &mut dyn FnMut() -> io::Result<()>,
+) -> Result<(u32, u32), SizeError> {
     let mut line = String::new();
     for _ in 0..=MAX_SKIPPED_LINES {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
+        let read = read_line(&mut reader, &mut line, before)?;
+        if read == Line::End {
             return Err(SizeError::Closed);
         }
         let Some(rest) = line.trim_end().strip_prefix("SIZE ") else {
             continue;
         };
+        if read == Line::Cut {
+            return Err(SizeError::Malformed(line.trim_end().to_string()));
+        }
         let mut numbers = rest.split_whitespace().map(str::parse::<u32>);
         return match (numbers.next(), numbers.next(), numbers.next()) {
             (Some(Ok(w)), Some(Ok(h)), None) if w > 0 && h > 0 => Ok((w, h)),
@@ -209,6 +293,43 @@ mod tests {
         ] {
             assert!(matches!(size(bad), Err(SizeError::Malformed(_))), "{bad:?}");
         }
+    }
+
+    /// A display that greets with `greeting`, then sends `endless` over
+    /// and over, a piece every `every`, without ever ending the line.
+    fn babbler(greeting: &'static str, endless: &'static [u8], every: Duration) -> TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(greeting.as_bytes()).unwrap();
+            while stream.write_all(endless).is_ok() {
+                std::thread::sleep(every);
+            }
+        });
+        TcpStream::connect(addr).unwrap()
+    }
+
+    #[test]
+    fn a_long_line_before_the_answer_is_skipped() {
+        let long = format!("{}\nSIZE 8 4\n", "Welcome! ".repeat(1000));
+        assert_eq!(size(&long).unwrap(), (8, 4));
+        let long = format!("SIZE 8 4{}\n", " ".repeat(1000));
+        assert!(matches!(size(&long), Err(SizeError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_line_that_never_ends_gives_up_in_time() {
+        // Fast: a great deal of bytes, none of them a newline.
+        let started = std::time::Instant::now();
+        let mut stream = babbler("", &[b'x'; 64 << 10], Duration::ZERO);
+        assert!(query_size(&mut stream).is_err());
+        assert!(started.elapsed() < SIZE_TIMEOUT + Duration::from_secs(2));
+        // Slow: a byte now and then, each well within the timeout.
+        let started = std::time::Instant::now();
+        let mut stream = babbler("SIZE", b"1", Duration::from_millis(100));
+        assert!(query_size(&mut stream).is_err());
+        assert!(started.elapsed() < SIZE_TIMEOUT + Duration::from_secs(2));
     }
 
     #[test]

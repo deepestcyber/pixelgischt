@@ -4,12 +4,14 @@
 //! games stay blind.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufReader, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
+
+use crate::display::{self, Line};
 
 /// How long a sample may take, from the first read sent to the last
 /// answer.
@@ -96,6 +98,7 @@ fn read_all(
     let mut found = Sample { read: 0, ours: 0 };
     let mut skipped = 0;
     let mut line = String::new();
+    let mut before = display::until(stream, deadline);
     for chunk in pixels.chunks(CHUNK) {
         let mut reads = String::new();
         for (x, y) in chunk {
@@ -110,15 +113,10 @@ fn read_all(
         }
         let mut left = chunk.len();
         while left > 0 {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(silent(found.read, pixels.len()));
-            }
-            stream.set_read_timeout(Some(deadline - now))?;
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => return Err(SampleError::Closed),
-                Ok(_) => {}
+            match display::read_line(&mut reader, &mut line, &mut before) {
+                Ok(Line::End) => return Err(SampleError::Closed),
+                Ok(Line::Cut) => return Err(SampleError::Garbled(line.trim_end().to_string())),
+                Ok(Line::Whole) => {}
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -185,6 +183,7 @@ fn answer(line: &str) -> Result<Option<Read>, SampleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
     use std::net::TcpListener;
     use std::thread;
 
@@ -318,6 +317,35 @@ mod tests {
             matches!(result, Err(SampleError::Silent { .. })),
             "{result:?}"
         );
+    }
+
+    /// A display that answers every read with bytes and never a newline,
+    /// a piece every `every`.
+    fn babbler(endless: &'static [u8], every: Duration) -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(endless).is_ok() {
+                thread::sleep(every);
+            }
+        });
+        TcpStream::connect(addr).unwrap()
+    }
+
+    #[test]
+    fn a_line_that_never_ends_gives_up_in_time() {
+        let timeout = Duration::from_millis(500);
+        for (endless, every) in [
+            (&[b'7'; 64 << 10][..], Duration::ZERO),
+            (&b"7"[..], Duration::from_millis(20)),
+        ] {
+            let mut stream = babbler(endless, every);
+            let started = Instant::now();
+            let result = sample(&mut stream, &[(1, 1)], 0, timeout);
+            assert!(result.is_err(), "{result:?}");
+            assert!(started.elapsed() < timeout + Duration::from_millis(500));
+        }
     }
 
     #[test]
