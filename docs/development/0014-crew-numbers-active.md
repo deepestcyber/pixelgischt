@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The scene's pixels | done |
-| 2 | The crew's numbers in the captain | open |
+| 2 | The crew's numbers in the captain | done |
 | 3 | The phone's line | open |
 | 4 | harbour: statistics page and office | open |
 | 5 | Docs | open |
@@ -66,7 +66,7 @@ Built: `Chart::scene(now, size)`.
 
 ## 2. The crew's numbers in the captain
 
-Status: open
+Status: done
 
 Goal: the numbers in one place, about once a second, on their way out.
 
@@ -76,6 +76,24 @@ Goal: the numbers in one place, about once a second, on their way out.
   (office) and through gangway to the phones.
 - Tests: the numbers from a crew and a chart made in the test; none for
   the reach before the first sounding; the age growing.
+
+Built:
+
+- `pixelgischt::stats::Numbers { scene, rate, reach, sounded }`, in JSON
+  `{"scene":…,"rate":…,"reach":{"about":…},"sounded":120}`; `reach` and
+  `sounded` `null` before the first sounding. `Stats` and `Telemetry`
+  each carry it, so harbour's public page and the office have it, and
+  gangway has it with the stats for the phones (part 3).
+- `Crew::scene()` counts on the crew's display with the chart, under the
+  crew's lock: up to some 20 ms on a full scene, once per round of the
+  stats thread, which may hold back a tick that long.
+- `Logbook::sounded()` gives the last reach and its age.
+- The stats thread makes the numbers each `TALLY_INTERVAL`, 2 s, not
+  each second as first planned: the rates come with the sailors'
+  tallies at that pace.
+- Tests: the JSON; the scene on the crew's display, after a move, after
+  `Clear`; the reach and age from the logbook; the rate summed, with and
+  without a sounding, a sounding without steps.
 
 ## 3. The phone's line
 

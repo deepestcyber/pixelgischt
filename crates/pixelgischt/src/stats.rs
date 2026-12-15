@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::check_sailor_name;
+use crate::telemetry::Reach;
 
 /// Sailors logged in that are sent along, at most.
 pub const MAX_SAILORS: usize = 100;
@@ -27,6 +28,23 @@ pub struct Stats {
     pub sailors: Vec<Sailor>,
     /// Totals per name, the most pixels first.
     pub totals: Vec<Total>,
+    /// The crew's numbers, as they are now.
+    pub numbers: Numbers,
+}
+
+/// The crew's numbers (ADR 37): what the scene asks for, what the crew
+/// sends and what it keeps recognisable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Numbers {
+    /// The pixels a round of the scene sends.
+    pub scene: u64,
+    /// The pixels a second of all sailors together.
+    pub rate: u64,
+    /// The reach of the last sounding, none before the first or without
+    /// steps.
+    pub reach: Option<Reach>,
+    /// Seconds since the last sounding, none before the first.
+    pub sounded: Option<u64>,
 }
 
 /// A sailor logged in.
@@ -106,8 +124,20 @@ mod tests {
             game: Some("Pixel Pirates".into()),
             sailors: vec![sailor("anna")],
             totals: vec![total("anna"), total("bo")],
+            numbers: Numbers {
+                scene: 1,
+                rate: 2,
+                reach: Some(Reach::About(3)),
+                sounded: Some(4),
+            },
         };
         assert_eq!(stats.check(), Ok(()));
+        let json = serde_json::to_string(&stats).unwrap();
+        assert!(
+            json.contains(r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Stats>(&json).unwrap(), stats);
         assert_eq!(Stats::default().check(), Ok(()));
         let bad = [
             Stats {

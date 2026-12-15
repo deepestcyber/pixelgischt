@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::display::check_name;
 use crate::protocol::{Watch, check_sailor_name};
 use crate::quarters::MAX_PLAYER_NAME;
-use crate::stats::MAX_SAILORS;
+use crate::stats::{MAX_SAILORS, Numbers};
 
 /// Phones that are sent along, at most.
 pub const MAX_PHONES: usize = 64;
@@ -28,6 +28,8 @@ pub struct Telemetry {
     pub sailors: Vec<Sailor>,
     /// The last sounding of the display, once one was taken.
     pub sounding: Option<Sounding>,
+    /// The crew's numbers (ADR 37), as with the statistics.
+    pub numbers: Numbers,
 }
 
 /// A sounding of the display (ADR 36): how much of a rectangle of each
@@ -205,6 +207,7 @@ mod tests {
             phones: vec![phone("Anna ä"), Phone::default()],
             sailors: vec![sailor("deck")],
             sounding: Some(sounding()),
+            numbers: Numbers::default(),
         };
         assert_eq!(telemetry.check(), Ok(()));
         assert_eq!(Telemetry::default().check(), Ok(()));
@@ -288,6 +291,7 @@ mod tests {
             }],
             sailors: vec![sailor("deck")],
             sounding: Some(sounding()),
+            numbers: Numbers::default(),
         };
         let json = serde_json::to_string(&telemetry).unwrap();
         assert!(json.contains(r#""reach":{"about":400}"#), "{json}");

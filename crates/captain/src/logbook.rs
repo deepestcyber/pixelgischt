@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gangway::meter;
 use pixelgischt::protocol::Watch;
 use pixelgischt::quarters;
+use pixelgischt::stats::Numbers;
 use pixelgischt::telemetry::{MAX_PHONES, Phone, PhoneReport, Sailor, Spread, Telemetry};
 use serde::Serialize;
 
@@ -178,6 +179,14 @@ impl Logbook {
         *lock(&self.sounding) = Some((sounding.clone(), Instant::now()));
     }
 
+    /// The reach of the last sounding and the seconds since it was taken;
+    /// none before the first.
+    pub fn sounded(&self) -> Option<(Option<crate::sounding::Reach>, u64)> {
+        lock(&self.sounding)
+            .as_ref()
+            .map(|(sounding, at)| (sounding.reach, at.elapsed().as_secs()))
+    }
+
     /// What was measured last.
     pub fn latest(&self) -> Latest {
         self.lock().clone()
@@ -203,6 +212,7 @@ impl Logbook {
             sounding: lock(&self.sounding).as_ref().map(|(sounding, at)| {
                 sounding.telemetry(now.saturating_duration_since(*at).as_secs())
             }),
+            numbers: Numbers::default(),
         }
     }
 
@@ -402,6 +412,11 @@ mod tests {
         });
         let told = logbook.telemetry(Vec::new()).sounding.unwrap();
         assert_eq!((told.display.as_str(), told.age), ("foyer", 0));
+        assert_eq!(
+            logbook.sounded(),
+            Some((Some(crate::sounding::Reach::About(400)), 0))
+        );
+        assert_eq!(Logbook::new().sounded(), None);
     }
 
     #[test]

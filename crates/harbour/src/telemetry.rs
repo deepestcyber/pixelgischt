@@ -256,6 +256,7 @@ mod tests {
                 ],
                 reach: Some(Reach::About(470)),
             }),
+            numbers: pixelgischt::stats::Numbers::default(),
         };
         let live = live(&t, 3);
         assert!(!live.stale);

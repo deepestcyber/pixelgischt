@@ -797,13 +797,14 @@ fn admins_watch_what_each_captain_measured() {
           "delay":{"median":4.0,"max":250.0},"report":{"frames":60.0,"sent":60.0,"buffered":512,"rtt":31.0,"hidden":true}}],
         "sailors":[{"name":"deck","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}],
         "sounding":{"display":"hall-wall","age":130,"threshold":0.35,
-          "steps":[{"pixels":256,"share":0.97},{"pixels":512,"share":0.2}],"reach":{"about":380}}}"#;
+          "steps":[{"pixels":256,"share":0.97},{"pixels":512,"share":0.2}],"reach":{"about":380}},
+        "numbers":{"scene":12000,"rate":800000,"reach":{"about":380},"sounded":130}}"#;
     assert_eq!(post_telemetry(&base, "no-captains-session", telemetry), 403);
     let hall = hall.log_in(&base);
-    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}]}"#;
+    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}],"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     let bad = r#"{"game_loop":null,"phones":[],"sailors":[],
-        "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null}}"#;
+        "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null},"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     assert_eq!(post_telemetry(&base, &hall, telemetry), 200);
     // The admin sees it, escaped, on hall's page only.
@@ -834,7 +835,7 @@ fn admins_watch_what_each_captain_measured() {
             .body
             .contains("No numbers from the captain yet")
     );
-    let without = r#"{"game_loop":null,"phones":[],"sailors":[],"sounding":null}"#;
+    let without = r#"{"game_loop":null,"phones":[],"sailors":[],"sounding":null,"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
     let foyer = foyer.log_in(&base);
     assert_eq!(post_telemetry(&base, &foyer, without), 200);
     assert!(

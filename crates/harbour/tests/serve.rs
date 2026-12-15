@@ -715,7 +715,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "bytes": 100_000_000u64,
             "first": 1_764_000_000u64,
             "last": 1_765_000_000u64
-        }]
+        }],
+        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null}
     });
     // Only gangway may post them.
     assert_eq!(post(&url, None, &stats.to_string()).0, 403);

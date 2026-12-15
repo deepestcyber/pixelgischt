@@ -29,6 +29,7 @@ fn stats(pixels: u64) -> Stats {
             first: 1,
             last: 2,
         }],
+        numbers: pixelgischt::stats::Numbers::default(),
     }
 }
 

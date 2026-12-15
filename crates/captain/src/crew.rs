@@ -148,6 +148,14 @@ impl Crew {
         inner.holders.clear();
     }
 
+    /// The pixels a round of the scene sends now (ADR 37), as the chart
+    /// counts them on the crew's display.
+    pub fn scene(&self) -> u64 {
+        let now = self.now();
+        let inner = self.lock();
+        inner.chart.scene(now, inner.station.size)
+    }
+
     /// Microseconds on the captain's clock.
     pub fn now(&self) -> u64 {
         u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX)
@@ -550,6 +558,27 @@ mod tests {
             t: 0,
             dark: false,
         }
+    }
+
+    #[test]
+    fn the_scene_is_counted_on_the_crews_display() {
+        let station = Station {
+            name: "hall".into(),
+            display: "hall:1337".into(),
+            size: (5, 5),
+        };
+        let crew = Crew::new(Instant::now(), station.clone());
+        assert_eq!(crew.scene(), 0);
+        crew.order(1, vec![image(1, 8), place(1, 1)], &[]);
+        // Of 8 pixels in a row, 5 lie on the display.
+        assert_eq!(crew.scene(), 5);
+        crew.moved(Station {
+            size: (10, 10),
+            ..station
+        });
+        assert_eq!(crew.scene(), 8);
+        crew.order(2, vec![Order::Clear], &[]);
+        assert_eq!(crew.scene(), 0);
     }
 
     /// The orders other than `Tick` in every batch waiting.

@@ -206,6 +206,7 @@ mod tests {
                 first: 0,
                 last: 1000,
             }],
+            numbers: pixelgischt::stats::Numbers::default(),
         };
         let page = render(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
         assert!(
