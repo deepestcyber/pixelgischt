@@ -1,7 +1,7 @@
 //! What gangway's threads share: what the captain said, and the players'
 //! tickets.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -229,9 +229,12 @@ pub struct Tickets {
 
 #[derive(Debug, Default)]
 struct TicketsInner {
-    players: HashMap<String, u32>,
-    /// The tokens, oldest first.
-    order: VecDeque<String>,
+    /// Each token's player, and when it was last taken.
+    players: HashMap<String, (u32, u64)>,
+    /// The tokens by when they were last taken, longest ago first.
+    used: BTreeMap<u64, String>,
+    /// Counts the takes.
+    clock: u64,
     last: u32,
 }
 
@@ -242,6 +245,7 @@ impl Tickets {
 
     /// The player of ticket `token`: the one it had, or a new one. `None`
     /// for a token that is too short, too long or not letters and digits.
+    /// Past [`MAX_TICKETS`], the token taken longest ago is forgotten.
     pub fn take(&self, token: &str) -> Option<u32> {
         let fits =
             TICKET.contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -249,18 +253,24 @@ impl Tickets {
             return None;
         }
         let mut tickets = lock(&self.inner);
-        if let Some(&player) = tickets.players.get(token) {
-            return Some(player);
+        let inner = &mut *tickets;
+        inner.clock += 1;
+        let now = inner.clock;
+        if let Some((player, used)) = inner.players.get_mut(token) {
+            inner.used.remove(used);
+            *used = now;
+            inner.used.insert(now, token.to_string());
+            return Some(*player);
         }
-        if tickets.order.len() >= MAX_TICKETS
-            && let Some(oldest) = tickets.order.pop_front()
+        if inner.players.len() >= MAX_TICKETS
+            && let Some((_, oldest)) = inner.used.pop_first()
         {
-            tickets.players.remove(&oldest);
+            inner.players.remove(&oldest);
         }
-        tickets.last += 1;
-        let player = tickets.last;
-        tickets.players.insert(token.to_string(), player);
-        tickets.order.push_back(token.to_string());
+        inner.last += 1;
+        let player = inner.last;
+        inner.players.insert(token.to_string(), (player, now));
+        inner.used.insert(now, token.to_string());
         Some(player)
     }
 }
@@ -294,13 +304,29 @@ mod tests {
         for i in 0..MAX_TICKETS {
             tickets.take(&token(i));
         }
-        assert_eq!(tickets.take(&token(0)), Some(1));
         // One more pushes the oldest out; it comes back as a new player.
         assert_eq!(
             tickets.take(&token(MAX_TICKETS)),
             Some(MAX_TICKETS as u32 + 1)
         );
         assert_eq!(tickets.take(&token(0)), Some(MAX_TICKETS as u32 + 2));
+    }
+
+    #[test]
+    fn the_ticket_used_longest_ago_is_forgotten_first() {
+        let tickets = Tickets::new();
+        let token = |i: usize| format!("{i:016}");
+        for i in 0..MAX_TICKETS {
+            tickets.take(&token(i));
+        }
+        // The first came back lately: the second goes, not the first.
+        assert_eq!(tickets.take(&token(0)), Some(1));
+        assert_eq!(
+            tickets.take(&token(MAX_TICKETS)),
+            Some(MAX_TICKETS as u32 + 1)
+        );
+        assert_eq!(tickets.take(&token(0)), Some(1));
+        assert_eq!(tickets.take(&token(1)), Some(MAX_TICKETS as u32 + 2));
     }
 
     #[test]

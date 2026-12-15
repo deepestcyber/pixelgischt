@@ -856,3 +856,47 @@ fn a_player_aboard_stays_after_the_boarding_time() {
     assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
     gangway.stop(served);
 }
+
+#[test]
+fn a_second_hello_with_another_ticket_takes_no_player() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    assert!(matches!(
+        next(&mut phone, &input),
+        Hail::Aboard { player: 1, .. }
+    ));
+    for i in 0..3 {
+        assert!(matches!(
+            phone.hello(VERSION, &format!("another0ticket0{i}")),
+            ToPhone::Refused { .. }
+        ));
+    }
+    // The connection's own ticket still counts, and it is the same player.
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    phone.game();
+    phone.state(r#"{"turn":[1,true]}"#);
+    assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
+    // The next new ticket is the second player: the refused took none.
+    let (mut other, other_served) = gangway.connect();
+    assert_eq!(
+        other.hello(VERSION, "fresh0ticket0000"),
+        ToPhone::Welcome { player: 2 }
+    );
+    gangway.stop(other_served);
+    served.join().unwrap();
+}
+
+#[test]
+fn an_old_page_takes_no_player() {
+    let (gangway, _input) = Gangway::new(turn(), vec![]);
+    let (mut old, old_served) = gangway.connect();
+    assert!(matches!(
+        old.hello(VERSION + 1, "old0page0ticket0"),
+        ToPhone::Refused { .. }
+    ));
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    gangway.stop(served);
+    old_served.join().unwrap();
+}

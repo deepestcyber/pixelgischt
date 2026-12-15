@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Finding | Status |
 | --- | --- | --- | --- |
 | 1 | Phones that never come aboard | 1, high | done |
-| 2 | One ticket per connection | 2, medium | open |
+| 2 | One ticket per connection | 2, medium | done |
 | 3 | Sailors' connections bounded | 3, medium | open |
 | 4 | Lines from the display bounded | 4, medium | open |
 | 5 | Slow requests at harbour | 5, low | open |
@@ -66,7 +66,7 @@ minute per address that needs some 40 addresses at once.
 
 ## 2. One ticket per connection
 
-Status: open
+Status: done
 
 Goal: one phone cannot push the others' tickets out.
 
@@ -77,6 +77,14 @@ Goal: one phone cannot push the others' tickets out.
 - Tests: a second hello with another ticket takes no player; many
   connections each with a ticket still keep a ticket that was used
   recently.
+
+Built: the hello takes a ticket only for a connection that has none; a
+later hello with the same ticket is welcomed again, as before, one with
+another is refused (`this connection has a ticket already`). A hello of
+an out-of-date page takes no ticket either, as it used to. `Tickets`
+keeps when each token was last taken and forgets the one taken longest
+ago. Tests: a second hello with other tickets takes no player, an old
+page takes none, a ticket taken lately outlasts older ones.
 
 ## 3. Sailors' connections bounded
 

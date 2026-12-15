@@ -614,6 +614,8 @@ pub fn serve(
     let mut next = Instant::now();
     let mut rate = Rate::new(next);
     let boarding = next + BOARDING;
+    // The ticket this connection took, and its player.
+    let mut held: Option<(String, u32)> = None;
     while !stop.load(Ordering::Relaxed) {
         if controls.is_none() && Instant::now() >= boarding {
             return Err(PhoneError::NotAboard);
@@ -645,20 +647,26 @@ pub fn serve(
                         motion: sensor,
                         name: given,
                     }) => {
-                        let player = tickets.take(&ticket);
-                        let reply = match (version == VERSION, player) {
-                            (false, _) => ToPhone::Refused {
-                                reason: "this page is out of date: reload it".into(),
-                            },
-                            (true, None) => ToPhone::Refused {
-                                reason: "the page's ticket is not one".into(),
-                            },
-                            (true, Some(player)) => ToPhone::Welcome { player },
+                        // A connection takes one ticket: the first that
+                        // counts, so that one phone cannot push the others'
+                        // out by taking new ones.
+                        let player = match &held {
+                            _ if version != VERSION => Err("this page is out of date: reload it"),
+                            Some((own, player)) if *own == ticket => Ok(*player),
+                            Some(_) => Err("this connection has a ticket already"),
+                            None => tickets.take(&ticket).ok_or("the page's ticket is not one"),
                         };
-                        outbox.text(&reply);
-                        let Some(player) = player.filter(|_| version == VERSION) else {
-                            continue;
+                        let player = match player {
+                            Ok(player) => player,
+                            Err(reason) => {
+                                outbox.text(&ToPhone::Refused {
+                                    reason: reason.into(),
+                                });
+                                continue;
+                            }
                         };
+                        held = Some((ticket, player));
+                        outbox.text(&ToPhone::Welcome { player });
                         motion = sensor;
                         // Aboard once; a second hello changes nothing.
                         if controls.is_none() {
