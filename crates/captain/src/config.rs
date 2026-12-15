@@ -84,6 +84,21 @@ pub struct Config {
     #[arg(long, value_name = "IP", value_parser = phones, requires = "harbour")]
     pub announce_phones: Option<IpAddr>,
 
+    /// Minutes from one sounding of the display to the next (ADR 36): while
+    /// nothing is played, the crew draws a rectangle growing step by step
+    /// in place of the figurehead, and the captain reads it back to find
+    /// how many pixels the crew keeps recognisable. The first at start; 0
+    /// takes none.
+    #[arg(long, value_name = "MINUTES", default_value_t = 15)]
+    pub sound_every: u64,
+
+    /// The share of a sprite's pixels, in percent, that must be ours for
+    /// people to recognise it, as the soundings count it. By default what
+    /// the perception test found (plan 0013 part 2).
+    #[arg(long, value_name = "PERCENT", default_value_t = 35,
+        value_parser = clap::value_parser!(u32).range(1..=100))]
+    pub sound_threshold: u32,
+
     /// A file to keep the sailors' totals in, so that they outlast the
     /// captain. By default they are kept only while it runs.
     #[arg(long, value_name = "FILE")]
@@ -164,6 +179,16 @@ const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
 impl Config {
+    /// How soundings go, as the options say.
+    pub fn soundings(&self) -> crate::sounding::Rules {
+        crate::sounding::Rules {
+            threshold: f64::from(self.sound_threshold) / 100.0,
+            every: (self.sound_every > 0)
+                .then(|| std::time::Duration::from_secs(self.sound_every.saturating_mul(60))),
+            ..crate::sounding::Rules::default()
+        }
+    }
+
     /// Where sailors log in: as given, or by default all addresses with
     /// harbour and this host only without.
     pub fn listen(&self) -> String {
@@ -290,6 +315,9 @@ mod tests {
         assert_eq!(config.key, None);
         assert_eq!(config.command, None);
         assert_eq!(config.stats, None);
+        let rules = config.soundings();
+        assert_eq!(rules.threshold, 0.35);
+        assert_eq!(rules.every, Some(std::time::Duration::from_secs(900)));
     }
 
     #[test]
@@ -317,6 +345,10 @@ mod tests {
             "/var/trace.jsonl",
             "--key",
             "/etc/captain.key",
+            "--sound-every",
+            "0",
+            "--sound-threshold",
+            "50",
         ])
         .unwrap();
         assert_eq!(
@@ -339,9 +371,16 @@ mod tests {
                 stats: Some("/var/totals".into()),
                 trace: Some("/var/trace.jsonl".into()),
                 key: Some("/etc/captain.key".into()),
+                sound_every: 0,
+                sound_threshold: 50,
                 command: None,
             }
         );
+        assert_eq!(config.soundings().every, None);
+        assert_eq!(config.soundings().threshold, 0.5);
+        for wrong in ["0", "101"] {
+            assert!(parse(&["--sound-threshold", wrong]).is_err(), "{wrong}");
+        }
         assert_eq!(
             parse(&["--key", "k", "key"]).unwrap().command,
             Some(Command::Key)

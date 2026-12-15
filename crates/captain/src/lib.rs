@@ -13,6 +13,7 @@ pub mod logbook;
 pub mod position;
 pub mod quarters;
 pub mod sailor;
+pub mod sounding;
 pub mod stats;
 pub mod stowage;
 pub mod watch;

@@ -11,7 +11,7 @@ use pixelgischt::display;
 use pixelgischt::protocol::SILENCE;
 
 use ::gangway::dock::{Dock, DockError};
-use captain::bridge::{self, Bridge, Displays, Pace};
+use captain::bridge::{self, Bridge, Displays, Pace, Soundings};
 use captain::config::{Command, Config};
 use captain::crew::{Crew, Station};
 use captain::gangway::{self, CALLS, Harbour, Notice};
@@ -21,6 +21,7 @@ use captain::logbook::Logbook;
 use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
 use captain::sailor;
+use captain::sounding;
 use captain::stats;
 use captain::stowage::{self, Stowage};
 use pixelgischt::link::{Captain, Link, LinkError};
@@ -252,6 +253,8 @@ fn main() -> anyhow::Result<()> {
             .context("starting the stats thread")?;
     }
     let launch = bridge::spawn(helm);
+    let rules = config.soundings();
+    let plumb = sounding::line(rules.timeout);
     let bridge = Bridge {
         launch: &launch,
         crew: &crew,
@@ -261,6 +264,11 @@ fn main() -> anyhow::Result<()> {
         logbook: &logbook,
         pace: Pace::at(config.tick_rate),
         stowage: config.harbour.is_some().then_some(&*stowage),
+        soundings: Some(Soundings {
+            rules,
+            plumb: &plumb,
+            sounded: &|_| {},
+        }),
         stop: &stop,
     };
     bridge::command(&bridge, &mut quarters);

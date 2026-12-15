@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Test images for the perception test | done |
 | 2 | The threshold, from the user's test | done |
 | 3 | The captain reads | done |
-| 4 | The captain sounds | open |
+| 4 | The captain sounds | done |
 | 5 | Reported: log, telemetry, harbour's office | open |
 | 6 | Docs: concept, protocol | open |
 
@@ -142,7 +142,7 @@ use drydock, as the captain's do.
 
 ## 4. The captain sounds
 
-Status: open
+Status: done
 
 Goal: the captain finds the reach of its crew on the display.
 
@@ -159,6 +159,46 @@ Goal: the captain finds the reach of its crew on the display.
 - Tests against drydock with fog of known density: the shares fall as
   the rectangle grows, the reach lies where expected; a lobby ends the
   sounding; a display that does not answer reads gives none.
+
+Built: `captain::sounding` and the bridge's `sound`.
+
+- The rectangle is made of sprites of a tile of 16 pixels, one image for
+  all, so that even one the size of the display costs the sailors one
+  small image; a display smaller than a tile is its own rectangle. The
+  sizes double in area from one tile to the whole display in whole
+  tiles, in the middle, as near its proportions as tiles allow (on 1920
+  × 1080: 256 pixels to 1920 × 1072 in 14 steps). The two colours are
+  `e8247b` and `24e8b0`.
+- Each step clears what was drawn, draws the rectangle, waits `settle`
+  (2 s) while the bridge hears calls, and reads 400 pixels on a
+  connection the captain opens to the display for the sounding
+  (`sounding::line`, `Lead`). It ends at the whole display or at the
+  first share under the threshold.
+- The reach: `Less` than the smallest rectangle, `About` between the
+  step before and the first under the threshold by interpolation, or
+  `All` of the display. The log says each sounding:
+  `sounding of display hall: 256 px 100%, ... reach about 3354 px at 35%`.
+- When: while nothing is played (no lobby, game, game over or queue).
+  The first at start, then every `--sound-every` minutes (15; 0 for
+  none): the figurehead ends for it, as for a game, and starts anew
+  after. A lobby or a move ends a sounding at once and nothing is told;
+  so does a display that cannot be read, which the log says.
+  `--sound-threshold` sets the threshold (35 %).
+- `Bridge` gets `soundings: Option<Soundings>`, with the rules, how to
+  open the connection and what to do with each sounding (for part 5).
+- Tests: the sizes, the steps' orders, the reach and the log line; the
+  bridge with a lead made in the test whose share falls as the
+  rectangle grows: the first sounding at start before the figurehead,
+  its steps and reach, again after its time, none when the display
+  cannot be read or falls silent, a lobby ending one. End to end with
+  drydock and a sailor: the captain reads back all of what the sailor
+  draws, every step, and the figurehead follows. Fog of a known density
+  is tested in part 3; against a sailor drawing as fast as it can, its
+  share cannot be foretold.
+- Found on the way: with the machine fully loaded (tests and builds at
+  once), a step's rectangle may reach the display only after 300 ms;
+  read before, it shows none of it. The end-to-end test waits 1 s; the
+  captain's default is 2 s.
 
 ## 5. Reported
 

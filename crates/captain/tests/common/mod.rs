@@ -14,12 +14,13 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use captain::bridge::{self, Bridge, Call, Displays, Helm, Pace};
+use captain::bridge::{self, Bridge, Call, Displays, Helm, Pace, Soundings};
 use captain::crew::{Crew, Station};
 use captain::gangway::Notice;
 use captain::logbook::Logbook;
 use captain::quarters::{Quarters, Rules};
 use captain::sailor::serve;
+use captain::sounding::{self, Sounding};
 use drydock::canvas::Canvas;
 use drydock::server;
 use drydock::stats::{Report, Stats};
@@ -150,6 +151,35 @@ impl Captain {
         size: (u32, u32),
         pace: Pace,
     ) -> Captain {
+        Captain::start(game, displays, size, pace, None)
+    }
+
+    /// The captain running `game` for `display`, taking soundings by
+    /// `rules` (ADR 36); the soundings taken, as they come.
+    pub fn sounding(
+        game: PathBuf,
+        display: &Display,
+        size: (u32, u32),
+        rules: sounding::Rules,
+    ) -> (Captain, Arc<std::sync::Mutex<Vec<Sounding>>>) {
+        let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captain = Captain::start(
+            game,
+            &[("drydock", display)],
+            size,
+            Pace::at(100),
+            Some((rules, Arc::clone(&taken))),
+        );
+        (captain, taken)
+    }
+
+    fn start(
+        game: PathBuf,
+        displays: &[(&str, &Display)],
+        size: (u32, u32),
+        pace: Pace,
+        soundings: Option<(sounding::Rules, Arc<std::sync::Mutex<Vec<Sounding>>>)>,
+    ) -> Captain {
         let (name, display) = displays[0];
         let addresses = displays
             .iter()
@@ -190,6 +220,12 @@ impl Captain {
                 });
                 let notice = Notice::new();
                 let logbook = Logbook::new();
+                let plumb = sounding::line(Duration::from_secs(5));
+                let sounded = |s: &Sounding| {
+                    if let Some((_, taken)) = &soundings {
+                        taken.lock().unwrap().push(s.clone());
+                    }
+                };
                 let bridge = Bridge {
                     launch: &helms,
                     crew: &crew,
@@ -199,6 +235,11 @@ impl Captain {
                     logbook: &logbook,
                     pace,
                     stowage: None,
+                    soundings: soundings.as_ref().map(|(rules, _)| Soundings {
+                        rules: *rules,
+                        plumb: &plumb,
+                        sounded: &sounded,
+                    }),
                     stop: &stop,
                 };
                 // The game alone, as the figurehead.

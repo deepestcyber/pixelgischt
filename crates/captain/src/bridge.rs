@@ -14,6 +14,11 @@
 //! them in harbour (ADR 32). A game plays to its end on its display; then,
 //! or while only the figurehead runs, the crew moves when its display is
 //! gone, to the first display, or when its address changed.
+//!
+//! While nothing is played, the bridge takes soundings of the display
+//! (ADR 36): at start and then every so often, in place of the figurehead,
+//! which ends for them and starts anew after. A lobby opened meanwhile
+//! ends the sounding.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -28,12 +33,13 @@ use std::time::{Duration, Instant};
 
 use pixelgischt::game::{Answer, Command, Input};
 use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
-use pixelgischt::quarters::Request;
+use pixelgischt::quarters::{Phase, Request};
 
 use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 use crate::quarters::{Quarters, Wanted};
+use crate::sounding::{self, COLOURS, Plumb, Sounding, Step};
 use crate::stowage::{Loaded, Stowage};
 use crate::watch::{self, Watch};
 
@@ -248,6 +254,15 @@ enum Over {
     OutOfTurn,
 }
 
+/// How the bridge takes soundings (ADR 36).
+pub struct Soundings<'a> {
+    pub rules: sounding::Rules,
+    /// Opens the connection to read the display back.
+    pub plumb: &'a Plumb,
+    /// Gets each sounding taken.
+    pub sounded: &'a dyn Fn(&Sounding),
+}
+
 /// What the bridge works with.
 pub struct Bridge<'a> {
     pub launch: &'a Launch,
@@ -260,6 +275,8 @@ pub struct Bridge<'a> {
     pub pace: Pace,
     /// harbour's games, loaded, if the captain has harbour (ADR 30).
     pub stowage: Option<&'a Stowage>,
+    /// Soundings, if the captain takes them.
+    pub soundings: Option<Soundings<'a>>,
     pub stop: &'a AtomicBool,
 }
 
@@ -273,12 +290,31 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     quarters.moved(&bridge.crew.station().name);
     bridge.notice.about(quarters.about());
     let mut n = 0;
+    // The first sounding at once, if any.
+    let mut sound_at = bridge
+        .soundings
+        .as_ref()
+        .and_then(|s| s.rules.every)
+        .map(|_| Instant::now());
     while !bridge.stop.load(Ordering::Relaxed) {
         let wanted = quarters.wanted();
+        if let (Some(soundings), Some(at)) = (&bridge.soundings, sound_at)
+            && Instant::now() >= at
+            && quiet(quarters)
+        {
+            let shift = sound(bridge, quarters, soundings, &mut n);
+            sound_at = soundings.rules.every.map(|every| Instant::now() + every);
+            n += 1;
+            bridge.crew.order(n, vec![Order::Clear], &[]);
+            if let Some(station) = shift {
+                move_crew(bridge, station);
+            }
+            continue;
+        }
         let (shift, failed) = match &wanted {
-            Wanted::Hold { .. } => (hold(bridge, quarters, &wanted), false),
+            Wanted::Hold { .. } => (hold(bridge, quarters, &wanted, sound_at), false),
             Wanted::Figurehead { dir, .. } | Wanted::Game { dir, .. } => {
-                match voyage(bridge, quarters, &wanted, dir, &mut n) {
+                match voyage(bridge, quarters, &wanted, dir, &mut n, sound_at) {
                     Ok(shift) => (shift, false),
                     Err(over) => {
                         eprintln!("captain: {over}");
@@ -306,6 +342,78 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     }
 }
 
+/// Takes a sounding of the crew's display: the rectangle grows step by
+/// step, each drawn for a while and then read back, until the share falls
+/// under the threshold or the whole display is drawn. Ends early, and
+/// tells nothing, when the display cannot be read, `stop` is set or
+/// something else is wanted; returns the display to move to, if the crew
+/// is to move. The caller clears what was drawn.
+fn sound(
+    bridge: &Bridge,
+    quarters: &mut Quarters,
+    soundings: &Soundings,
+    n: &mut u64,
+) -> Option<Station> {
+    let station = bridge.crew.station();
+    let rules = soundings.rules;
+    let mut lead = match (soundings.plumb)(&station) {
+        Ok(lead) => lead,
+        Err(e) => {
+            eprintln!("captain: no sounding of display {}: {e}", station.name);
+            return None;
+        }
+    };
+    let wanted = quarters.wanted();
+    let mut steps = Vec::new();
+    for (i, rect) in sounding::sizes(station.size.0, station.size.1)
+        .into_iter()
+        .enumerate()
+    {
+        let colour = COLOURS[i % COLOURS.len()];
+        *n += 1;
+        bridge
+            .crew
+            .order(*n, sounding::orders(rect, colour, bridge.crew.now()), &[]);
+        let until = Instant::now() + rules.settle;
+        while Instant::now() < until {
+            if bridge.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(station) = hear(bridge, quarters, None, &mut 0) {
+                println!("captain: the crew moves; no sounding");
+                return Some(station);
+            }
+            if quarters.wanted() != wanted || !quiet(quarters) {
+                println!("captain: a game is wanted; the sounding ends");
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        match lead.sample(rect, colour, rules.samples, *n) {
+            Ok(found) => steps.push(Step {
+                rect,
+                share: found.share(),
+            }),
+            Err(e) => {
+                eprintln!("captain: no sounding of display {}: {e}", station.name);
+                return None;
+            }
+        }
+        if steps.last().is_some_and(|s| s.share < rules.threshold) {
+            break;
+        }
+    }
+    let sounding = Sounding {
+        display: station.name,
+        threshold: rules.threshold,
+        reach: sounding::reach(&steps, rules.threshold),
+        steps,
+    };
+    println!("captain: {sounding}");
+    (soundings.sounded)(&sounding);
+    None
+}
+
 /// The quartermaster offers what was `loaded`, and `notice` tells what the
 /// games say of themselves; says so when the games on offer change.
 fn offer(quarters: &mut Quarters, notice: &Notice, loaded: Loaded) {
@@ -331,10 +439,30 @@ fn move_crew(bridge: &Bridge, station: Station) {
     bridge.crew.moved(station);
 }
 
+/// Whether nothing is played: no lobby, no game, none over, none waiting.
+fn quiet(quarters: &Quarters) -> bool {
+    let status = quarters.status();
+    status.phase == Phase::Free && status.queue.is_empty()
+}
+
+/// Whether a sounding is due at `at` and may be taken now.
+fn sounding_due(quarters: &Quarters, at: Option<Instant>) -> bool {
+    at.is_some_and(|at| Instant::now() >= at) && quiet(quarters)
+}
+
 /// Waits while nothing is to run, until the quartermaster wants something,
-/// `stop` is set or the crew is to move: then to where.
-fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted) -> Option<Station> {
-    while !bridge.stop.load(Ordering::Relaxed) && quarters.wanted() == *wanted {
+/// `stop` is set, a sounding is due at `sound_at` or the crew is to move:
+/// then to where.
+fn hold(
+    bridge: &Bridge,
+    quarters: &mut Quarters,
+    wanted: &Wanted,
+    sound_at: Option<Instant>,
+) -> Option<Station> {
+    while !bridge.stop.load(Ordering::Relaxed)
+        && quarters.wanted() == *wanted
+        && !sounding_due(quarters, sound_at)
+    {
         if let Some(station) = hear(bridge, quarters, None, &mut 0) {
             return Some(station);
         }
@@ -438,14 +566,16 @@ fn hear(
 }
 
 /// One run of game `dir`, until it is over, `stop` is set, the
-/// quartermaster wants another or the crew is to move: then to where. `n`
-/// is the tick counter, which goes on across runs.
+/// quartermaster wants another, a sounding is due at `sound_at` while the
+/// figurehead runs, or the crew is to move: then to where. `n` is the tick
+/// counter, which goes on across runs.
 fn voyage(
     bridge: &Bridge,
     quarters: &mut Quarters,
     wanted: &Wanted,
     dir: &Path,
     n: &mut u64,
+    sound_at: Option<Instant>,
 ) -> Result<Option<Station>, Over> {
     // Calls from before the game are not for it; a move is.
     if let Some(station) = hear(bridge, quarters, None, &mut 0) {
@@ -463,7 +593,7 @@ fn voyage(
             }
         }
     });
-    let sailed = sail(bridge, quarters, wanted, &mut to, &answers, n);
+    let sailed = sail(bridge, quarters, wanted, &mut to, &answers, n, sound_at);
     drop(to);
     end();
     let _ = reader.join();
@@ -477,6 +607,7 @@ fn sail(
     to: &mut impl Write,
     answers: &Receiver<Result<Option<Answer>, ProtocolError>>,
     n: &mut u64,
+    sound_at: Option<Instant>,
 ) -> Result<Option<Station>, Over> {
     let Bridge {
         crew,
@@ -551,6 +682,10 @@ fn sail(
             return Ok(Some(station));
         }
         if !wanted.same(&quarters.wanted()) {
+            return Ok(None);
+        }
+        // The figurehead makes way for a sounding.
+        if matches!(wanted, Wanted::Figurehead { .. }) && sounding_due(quarters, sound_at) {
             return Ok(None);
         }
         let events = quarters.take_events();
@@ -688,6 +823,7 @@ mod tests {
             logbook,
             pace,
             stowage: None,
+            soundings: None,
             stop,
         };
         command(&bridge, quarters);
@@ -1335,6 +1471,7 @@ mod tests {
                     logbook,
                     pace: quick(),
                     stowage: Some(stowed),
+                    soundings: None,
                     stop: halt,
                 };
                 command(&bridge, &mut quarters);
@@ -1558,5 +1695,310 @@ mod tests {
         drop(send);
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    /// Reads as if `k` pixels of any rectangle were ours, so that the share
+    /// falls as it grows; fails the read numbered `fails`, if any.
+    struct Fake {
+        k: f64,
+        fails: Option<usize>,
+        reads: usize,
+    }
+
+    impl sounding::Lead for Fake {
+        fn sample(
+            &mut self,
+            rect: sounding::Rect,
+            _colour: u32,
+            count: usize,
+            _seed: u64,
+        ) -> Result<pixelgischt::sounding::Sample, pixelgischt::sounding::SampleError> {
+            self.reads += 1;
+            if self.fails == Some(self.reads) {
+                return Err(pixelgischt::sounding::SampleError::Silent {
+                    answered: 0,
+                    asked: count,
+                });
+            }
+            let share = (self.k / rect.area() as f64).min(1.0);
+            Ok(pixelgischt::sounding::Sample {
+                read: count,
+                ours: (share * count as f64).round() as usize,
+            })
+        }
+    }
+
+    /// Leads as [`Fake`]s with `k` and `fails`.
+    fn fake(
+        k: f64,
+        fails: Option<usize>,
+    ) -> impl Fn(&Station) -> io::Result<Box<dyn sounding::Lead>> {
+        move |_| Ok(Box::new(Fake { k, fails, reads: 0 }) as Box<dyn sounding::Lead>)
+    }
+
+    /// Soundings quickly, every `every`.
+    fn quickly(every: Duration) -> sounding::Rules {
+        sounding::Rules {
+            every: Some(every),
+            settle: Duration::from_millis(20),
+            samples: 100,
+            ..sounding::Rules::default()
+        }
+    }
+
+    /// Runs the bridge at the hall with soundings by `rules`, read by
+    /// `plumb`, until `stop` is set; the soundings taken go into `taken`.
+    #[allow(clippy::too_many_arguments)] // What a bridge is made of, plainly.
+    fn bridge_sounding(
+        crew: &Crew,
+        calls: &Receiver<Call>,
+        notice: &Notice,
+        stop: &AtomicBool,
+        quarters: &mut Quarters,
+        rules: sounding::Rules,
+        plumb: &Plumb,
+        taken: &Mutex<Vec<Sounding>>,
+    ) {
+        let sounded = |s: &Sounding| taken.lock().unwrap().push(s.clone());
+        let displays = displays();
+        let logbook = Logbook::new();
+        let bridge = Bridge {
+            launch: &helms,
+            crew,
+            displays: &displays,
+            calls,
+            notice,
+            logbook: &logbook,
+            pace: quick(),
+            stowage: None,
+            soundings: Some(Soundings {
+                rules,
+                plumb,
+                sounded: &sounded,
+            }),
+            stop,
+        };
+        command(&bridge, quarters);
+    }
+
+    /// Waits for a batch placing a sprite at `x`.
+    fn placed_at(batches: &Receiver<crate::crew::Batch>, x: i32) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "nothing placed at {x}");
+            let found = next(batches)
+                .iter()
+                .any(|o| matches!(o, Order::Place { x: at, .. } if *at == x));
+            if found {
+                return;
+            }
+        }
+    }
+
+    /// Waits until `holds` holds of the soundings taken.
+    fn until_taken(taken: &Mutex<Vec<Sounding>>, holds: impl Fn(&[Sounding]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !holds(&taken.lock().unwrap()) {
+            assert!(Instant::now() < deadline, "{:?}", taken.lock().unwrap());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_sounding_comes_first_in_place_of_the_figurehead() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck").batches;
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop, taken) = (
+            Notice::new(),
+            AtomicBool::new(false),
+            Mutex::new(Vec::new()),
+        );
+        let plumb = fake(1000.0, None);
+        let mut quarters = alone(played("sound-figurehead", 10));
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            scope.spawn(move || {
+                let rules = quickly(Duration::from_secs(60));
+                bridge_sounding(
+                    crew,
+                    &calls,
+                    notice,
+                    halt,
+                    &mut quarters,
+                    rules,
+                    plumb,
+                    taken,
+                );
+            });
+            // The first step: the smallest rectangle, of one tile, in the
+            // first colour.
+            let first = next(&batches);
+            assert_eq!(first[0], Order::Clear);
+            assert!(
+                matches!(&first[1], Order::Image { width: 16, height: 16, pixels, .. }
+                    if pixels[..3] == COLOURS[0].to_be_bytes()[1..]),
+                "{first:?}"
+            );
+            let tiles = first
+                .iter()
+                .filter(|o| matches!(o, Order::Place { .. }))
+                .count();
+            assert_eq!(tiles, 1);
+            // The steps grow until the share falls under the threshold.
+            until_taken(taken, |t| t.len() == 1);
+            let sounding = taken.lock().unwrap()[0].clone();
+            assert_eq!(sounding.display, "hall");
+            let areas: Vec<_> = sounding.steps.iter().map(|s| s.rect.area()).collect();
+            assert_eq!(areas, [256, 512, 768, 2048, 4608]);
+            assert!(
+                matches!(sounding.reach, Some(sounding::Reach::About(n)) if n > 2048 && n < 4608),
+                "{sounding}"
+            );
+            // Then the figurehead.
+            placed_at(&batches, 10);
+            assert_eq!(taken.lock().unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn soundings_come_again_after_their_time_while_the_figurehead_runs() {
+        let crew = Crew::new(Instant::now(), hall());
+        let _batches = crew.join(1, "deck").batches;
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop, taken) = (
+            Notice::new(),
+            AtomicBool::new(false),
+            Mutex::new(Vec::new()),
+        );
+        // All ours: every step, up to the whole display.
+        let plumb = fake(1e9, None);
+        let mut quarters = alone(played("sound-again", 10));
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            scope.spawn(move || {
+                let rules = quickly(Duration::from_millis(300));
+                bridge_sounding(
+                    crew,
+                    &calls,
+                    notice,
+                    halt,
+                    &mut quarters,
+                    rules,
+                    plumb,
+                    taken,
+                );
+            });
+            until_taken(taken, |t| t.len() >= 2);
+            assert_eq!(
+                taken.lock().unwrap()[1].reach,
+                Some(sounding::Reach::All(4608))
+            );
+        });
+    }
+
+    #[test]
+    fn a_display_that_cannot_be_read_gives_no_sounding() {
+        for failing in [true, false] {
+            let crew = Crew::new(Instant::now(), hall());
+            let batches = crew.join(1, "deck").batches;
+            let (_send, calls) = mpsc::channel();
+            let (notice, stop, taken) = (
+                Notice::new(),
+                AtomicBool::new(false),
+                Mutex::new(Vec::new()),
+            );
+            let mut quarters = alone(played("sound-unread", 10));
+            thread::scope(|scope| {
+                let _halt = Halt(&stop);
+                let (crew, notice, halt, taken) = (&crew, &notice, &stop, &taken);
+                scope.spawn(move || {
+                    // Unable to connect, or silent at the second read.
+                    let no_line = |_: &Station| -> io::Result<Box<dyn sounding::Lead>> {
+                        Err(io::Error::other("no line"))
+                    };
+                    let silent = fake(1000.0, Some(2));
+                    let plumb: &Plumb = if failing { &no_line } else { &silent };
+                    let rules = quickly(Duration::from_secs(60));
+                    bridge_sounding(
+                        crew,
+                        &calls,
+                        notice,
+                        halt,
+                        &mut quarters,
+                        rules,
+                        plumb,
+                        taken,
+                    );
+                });
+                placed_at(&batches, 10);
+                assert!(taken.lock().unwrap().is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn a_lobby_opened_ends_the_sounding() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck").batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop, taken) = (
+            Notice::new(),
+            AtomicBool::new(false),
+            Mutex::new(Vec::new()),
+        );
+        let plumb = fake(1000.0, None);
+        let race = Berth {
+            offering: Offering {
+                settings: Vec::new(),
+                id: "race".into(),
+                name: "Race".into(),
+                players: [1, 3],
+                late: true,
+            },
+            dir: played("sound-race", 20),
+            about: About::default(),
+        };
+        let mut quarters = Quarters::new(
+            Some(played("sound-lobby", 10)),
+            vec![race],
+            Rules::default(),
+        );
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            scope.spawn(move || {
+                // Each step long enough for the lobby to come first.
+                let rules = sounding::Rules {
+                    settle: Duration::from_secs(10),
+                    ..quickly(Duration::from_secs(60))
+                };
+                bridge_sounding(
+                    crew,
+                    &calls,
+                    notice,
+                    halt,
+                    &mut quarters,
+                    rules,
+                    plumb,
+                    taken,
+                );
+            });
+            assert_eq!(next(&batches)[0], Order::Clear);
+            let started = Instant::now();
+            send.send(Call::Aboard {
+                player: 1,
+                display: "hall".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            // The figurehead comes back at once, for the lobby gathering.
+            placed_at(&batches, 10);
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(taken.lock().unwrap().is_empty());
+        });
     }
 }
