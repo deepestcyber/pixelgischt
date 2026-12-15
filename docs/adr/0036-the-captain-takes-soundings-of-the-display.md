@@ -39,10 +39,11 @@ has to be found out by looking.
   - The crew draws a rectangle of one plain colour as a sprite, spread
     over the sailors as any sprite is, so that it shows what the crew as
     a whole holds.
-  - After the rectangle has had time to settle, one sailor reads a
-    random sample of its pixels back from the display and tells the
-    captain how many of them had the rectangle's colour: the **share**
-    the crew holds at that size.
+  - After the rectangle has had time to settle, the captain reads a
+    random sample of its pixels back from the display, on a connection of
+    its own, as it connects to learn the display's size, and counts how
+    many of them have the rectangle's colour: the **share** the crew
+    holds at that size. The sailors only draw; they read nothing.
   - The rectangle grows step by step, from small to the whole display,
     its colour changing between two from step to step, so that what
     is left of the step before does not count.
@@ -69,12 +70,12 @@ has to be found out by looking.
   display, measured on the display itself.
 - The blindness stays part of the games: no game can react to the fog.
   The concept's "No back channel" holds for the games only, and says so.
-- Reading takes a little of one sailor's connection for a few seconds, a
-  few hundred pixels per step; while a sounding runs, the figurehead
-  does not show.
-- The protocol between captain and sailors gains an order to read and a
-  report of what was read; sailors read on their connection to the
-  display, which until now was written only.
+- Reading takes a connection of the captain's to the display for a few
+  seconds, a few hundred pixels per step, beside the sailors' writing;
+  while a sounding runs, the figurehead does not show.
+- The protocol between captain and sailors stays as it is: the
+  rectangle is a sprite like any other. The captain already reaches each
+  display to ask its size; it now also reads from it.
 - A sounding is a snapshot: the other clients change, and so does the
   reach. It describes the display at that time, not for good.
 - The threshold depends on what is drawn (a filled block, an outline,

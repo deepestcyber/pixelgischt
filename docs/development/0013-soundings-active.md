@@ -3,8 +3,8 @@
 Status: active
 
 The captain measures how much of the display its crew holds: it has the
-sailors draw a rectangle of one colour, has one sailor read a sample of
-its pixels back, and from the shares over growing rectangles finds the
+sailors draw a rectangle of one colour, reads a sample of its pixels
+back itself, and from the shares over growing rectangles finds the
 reach, the most pixels the crew can draw that stay recognisable
 ([ADR 36](../adr/0036-the-captain-takes-soundings-of-the-display.md)).
 Games stay blind ([ADR 5](../adr/0005-no-back-channel-from-the-display.md)).
@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Test images for the perception test | done |
 | 2 | The threshold, from the user's test | done |
-| 3 | Sailors read: order and report | open |
+| 3 | The captain reads | open |
 | 4 | The captain sounds | open |
 | 5 | Reported: log, telemetry, harbour's office | open |
 | 6 | Docs: concept, protocol | open |
@@ -109,19 +109,20 @@ patterns three times at 15 to 60 % (192 answers).
   instead of the share at which single shares first reach one half,
   which jumped with few answers.
 
-## 3. Sailors read
+## 3. The captain reads
 
 Status: open
 
-Goal: a sailor reads pixels back from the display on the captain's order.
+Goal: the captain reads a sample of pixels back from the display and
+counts those of a colour.
 
-- An order: read a sample of pixels in a rectangle (where, how many, a
-  seed for which, the colour to count).
-- A report: how many pixels were read, how many had the colour, how
-  many did not answer.
-- The sailor sends `PX x y` on its connection to the display and reads
-  the answers, without holding up its writing longer than needed; a
-  display that does not answer within a time counts as not answering.
+- Beside `display::survey`, which connects and asks the display's size:
+  a connection kept for a sounding, and a function that reads a sample
+  of pixels in a rectangle (how many, a seed for which) with `PX x y`
+  and counts those with the colour asked for.
+- The reads sent at once and their answers read after, with a time
+  limit; a display that does not answer in time, or answers what does
+  not parse, counts as not answering.
 - Tests against drydock, which answers reads: all ours, none ours, with
   fog; a display that does not answer.
 
@@ -133,7 +134,7 @@ Goal: the captain finds the reach of its crew on the display.
 
 - A sounding: the rectangle as a sprite drawn by the whole crew,
   growing in steps, its colour changing between two from step to step,
-  a time to settle, then one sailor's sample; it ends at the whole
+  a time to settle, then the captain's sample; it ends at the whole
   display or once the share falls under the threshold.
 - The reach from the shares over the sizes, between two steps by
   interpolation.
@@ -143,7 +144,7 @@ Goal: the captain finds the reach of its crew on the display.
   off).
 - Tests against drydock with fog of known density: the shares fall as
   the rectangle grows, the reach lies where expected; a lobby ends the
-  sounding; without readers no sounding.
+  sounding; a display that does not answer reads gives none.
 
 ## 5. Reported
 
@@ -163,5 +164,6 @@ Goal: the docs say what is read, by whom, and that games stay blind.
 
 - [concept.md](../concept.md), "No back channel": blind games, the
   captain's soundings.
-- [protocol.md](../protocol.md): the order and the report, and the
-  telemetry's field; the captain's configuration.
+- [protocol.md](../protocol.md): the telemetry's field; the captain's
+  configuration. The protocol between captain and sailors does not
+  change.
