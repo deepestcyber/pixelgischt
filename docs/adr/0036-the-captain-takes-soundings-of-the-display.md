@@ -6,6 +6,10 @@ Date: 2026-12-14
 
 Accepted
 
+Amended by [ADR 37](0037-players-and-harbour-see-the-crews-numbers.md):
+the reach goes to every phone and to harbour's public page too, not to
+admins only.
+
 Amends [ADR 5](0005-no-back-channel-from-the-display.md) (no back channel
 from the display). Builds on
 [ADR 11](0011-several-sailors-draw-a-sprite.md) (several sailors draw a
