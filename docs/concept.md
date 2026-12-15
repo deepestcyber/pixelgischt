@@ -33,12 +33,25 @@ prioritise where it writes its sprites: the more sprites, the less visible each 
 
 ### No back channel
 
-Neither the game nor the engine knows how well its sprites can be seen on the display.
+A game does not know how well its sprites can be seen on the display.
 
 This is a design decision. PF can read pixels back (`PX <x> <y>` without a colour returns the
-current colour), but PG never reads from the display and never measures the fog. The blindness
-is part of the game: game design and engine work with it, not around it
-([ADR 5](adr/0005-no-back-channel-from-the-display.md)).
+current colour), but no game ever learns what is on the display, and nothing read changes how a
+game is drawn. The blindness is part of the game: game design and engine work with it, not
+around it ([ADR 5](adr/0005-no-back-channel-from-the-display.md)).
+
+Only the captain reads, and only to measure, never during a game
+([ADR 36](adr/0036-the-captain-takes-soundings-of-the-display.md)). While nothing is played it
+takes **soundings** of the display: the crew draws a rectangle of one colour, and the captain
+reads a random sample of it back on a connection of its own and counts the share of pixels still
+ours. A binary search over sizes from one tile of 16 × 16 pixels to the whole display finds where
+that share falls under the **threshold**, the share of a sprite people need to recognise it:
+35 %, from a perception test with fog of noise and patterns (`tools/perception/`). The size there
+is the **reach**: how many pixels the crew keeps recognisable against the fog of the moment. A
+sounding takes about 8 seconds, at start and then every 15 minutes in place of the figurehead; a
+lobby opened meanwhile ends it. Its result goes to the log, the trace and harbour's office, for
+admins, not to the games. A display that does not answer reads gives no sounding.
+`--sound-every MINUTES` (0 for none) and `--sound-threshold PERCENT` set them.
 
 ## Sprites and images
 

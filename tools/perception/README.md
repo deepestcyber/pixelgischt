@@ -3,7 +3,7 @@
 How many of a sprite's pixels must be ours on a contested display for
 people to still recognise it? The captain's soundings need that share as
 their threshold ([ADR 36](../../docs/adr/0036-the-captain-takes-soundings-of-the-display.md),
-[plan 0013](../../docs/development/0013-soundings-active.md), part 1).
+[plan 0013](../../docs/development/0013-soundings-completed.md), part 1).
 
 `index.html` is the whole test, made in the browser from a seed: no
 images to keep, nothing to install. Open it in a browser and follow the

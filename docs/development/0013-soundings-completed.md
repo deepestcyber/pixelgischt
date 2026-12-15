@@ -1,6 +1,6 @@
 # Soundings
 
-Status: active
+Status: completed
 
 The captain measures how much of the display its crew holds: it has the
 sailors draw a rectangle of one colour, reads a sample of its pixels
@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | The captain reads | done |
 | 4 | The captain sounds | done |
 | 5 | Reported: log, telemetry, harbour's office | done |
-| 6 | Docs: concept, protocol | open |
+| 6 | Docs: concept, protocol | done |
 
 ## 1. Test images for the perception test
 
@@ -237,7 +237,7 @@ Built:
 
 ## 6. Docs
 
-Status: open
+Status: done
 
 Goal: the docs say what is read, by whom, and that games stay blind.
 
@@ -246,3 +246,10 @@ Goal: the docs say what is read, by whom, and that games stay blind.
 - [protocol.md](../protocol.md): the telemetry's field; the captain's
   configuration. The protocol between captain and sailors does not
   change.
+
+Built: concept.md's "No back channel" says that games stay blind and
+only the captain reads, to measure, and describes soundings, threshold,
+reach, when they run and the two options. protocol.md's
+`POST /api/telemetry` has the sounding's JSON and what harbour refuses.
+The captain's `--help` tells the options, `docs/trace.md` the trace
+line (part 5).
