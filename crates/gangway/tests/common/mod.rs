@@ -53,6 +53,8 @@ pub struct Phone {
     pub statuses: Vec<Status>,
     /// What the games say of themselves, each time it came.
     pub abouts: Vec<Vec<AboutInfo>>,
+    /// The crew's numbers, each time they came.
+    pub crews: Vec<pixelgischt::stats::Numbers>,
     /// Binary messages that came on `ctl`: the images.
     pub chunks: Vec<Vec<u8>>,
     pub seq: u64,
@@ -82,6 +84,7 @@ impl Phone {
             said: Vec::new(),
             statuses: Vec::new(),
             abouts: Vec::new(),
+            crews: Vec::new(),
             chunks: Vec::new(),
             seq: 0,
         };
@@ -109,6 +112,7 @@ impl Phone {
                     } if Some(id) == self.ctl => match serde_json::from_slice(&data).unwrap() {
                         ToPhone::Status(status) => self.statuses.push(status),
                         ToPhone::About(about) => self.abouts.push(about),
+                        ToPhone::Crew(numbers) => self.crews.push(numbers),
                         said => self.said.push(said),
                     },
                     Happening::Data {

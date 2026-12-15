@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The scene's pixels | done |
 | 2 | The crew's numbers in the captain | done |
-| 3 | The phone's line | open |
+| 3 | The phone's line | done |
 | 4 | harbour: statistics page and office | open |
 | 5 | Docs | open |
 
@@ -97,7 +97,7 @@ Built:
 
 ## 3. The phone's line
 
-Status: open
+Status: done
 
 Goal: every phone shows the numbers in one line.
 
@@ -110,6 +110,26 @@ Goal: every phone shows the numbers in one line.
   style.
 - Tests: gangway sends it on welcome and on change, not more often; the
   page renders the line (checked in a headless browser, screenshot).
+
+Built:
+
+- The board keeps the numbers from the statistics as part of the game
+  state the phones follow; they outlast games. gangway sends
+  `{"crew":{"scene":12000,"rate":800000,"reach":{"about":30000},"sounded":120}}`
+  after the welcome once the captain sent statistics, and whenever they
+  change: every 2 s while the sounding's age counts up.
+- The page shows one line at the bottom, for everyone, the controls and
+  screens above it: `scene 42k · crew 812k/s · reach ≈31k · 2 min`, all
+  in pixels; `reach <256`, `≈31k`, `all 2.1M` or `–`. The scene turns
+  pink once it is larger than the reach. With units the line did not
+  fit 390 pixels; it goes without them.
+- Checked in headless Chromium at 390 × 844 and 844 × 390, with a
+  controller laid out: the controls end above the line. Found there: a
+  missing reach marked the scene; fixed.
+- Tests: gangway's message in JSON; a phone gets none before the
+  statistics, then the numbers, not again for the same ones or with a
+  new game, again when they change; a phone that comes later gets them
+  after its welcome.
 
 ## 4. harbour: statistics page and office
 

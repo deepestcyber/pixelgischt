@@ -16,6 +16,7 @@ use pixelgischt::controller::{
 };
 use pixelgischt::game::Input;
 use pixelgischt::quarters::{self, Request, Status};
+use pixelgischt::stats::Numbers;
 use serde::{Deserialize, Serialize};
 use str0m::channel::ChannelId;
 
@@ -128,6 +129,9 @@ pub enum ToPhone {
     /// whenever it changes; the icons follow in binary messages, each named
     /// [`ICON`] and the game's id.
     About(Vec<AboutInfo>),
+    /// The crew's numbers (ADR 37): after `welcome` once the captain sent
+    /// them, and whenever they change, as often as it sends statistics.
+    Crew(Numbers),
 }
 
 /// The prefix of an icon's name in the binary messages: no picture's name
@@ -420,6 +424,8 @@ struct Shown {
     status: Option<std::sync::Arc<Status>>,
     /// What the games say of themselves; it outlasts games.
     about: Option<std::sync::Arc<Vec<(String, quarters::About)>>>,
+    /// The crew's numbers; they outlast games too.
+    numbers: Option<Numbers>,
     /// The game and the board's version.
     seen: Option<(u64, u64)>,
     layout: Option<String>,
@@ -485,15 +491,22 @@ fn update(
                 outbox.push(Kind::Picture, chunk);
             }
         }
-        // What the games say of themselves stays shown.
+        // What the games say of themselves and the numbers stay shown.
         *shown = Shown {
             about: shown.about.take(),
+            numbers: shown.numbers,
             ..Shown::default()
         };
         // A new game learns of the phone's sensor.
         if !tell_motion(deck, player, motion) {
             return false;
         }
+    }
+    if let Some(numbers) = game.numbers
+        && shown.numbers != Some(numbers)
+    {
+        outbox.text(&ToPhone::Crew(numbers));
+        shown.numbers = Some(numbers);
     }
     if shown.status.as_ref() != Some(&game.status) {
         outbox.text(&ToPhone::Status((*game.status).clone()));
@@ -1015,6 +1028,16 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ToPhone::Status(Status::default())).unwrap(),
             r#"{"status":{"display":"","games":[],"phase":"free","queue":[]}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ToPhone::Crew(Numbers {
+                scene: 1,
+                rate: 2,
+                reach: Some(pixelgischt::telemetry::Reach::Less(3)),
+                sounded: None,
+            }))
+            .unwrap(),
+            r#"{"crew":{"scene":1,"rate":2,"reach":{"less":3},"sounded":null}}"#
         );
         assert_eq!(
             serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),

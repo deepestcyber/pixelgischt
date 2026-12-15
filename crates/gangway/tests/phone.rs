@@ -27,6 +27,8 @@ use pixelgischt::controller::{
 };
 use pixelgischt::game::Input;
 use pixelgischt::quarters::{About, Phase, Request, Status};
+use pixelgischt::stats::{Numbers, Stats};
+use pixelgischt::telemetry::Reach;
 
 const TICKET: &str = "ticket0123456789";
 
@@ -573,6 +575,47 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
     phone.pump_until(|p| p.abouts.len() == 2);
     assert_eq!(phone.abouts[1].len(), 1);
     assert_eq!(phone.abouts[1][0].icon, None);
+    gangway.stop(served);
+}
+
+#[test]
+fn the_phone_gets_the_crews_numbers_when_they_change() {
+    let (gangway, _input) = Gangway::new(turn(), Vec::new());
+    let stats = |scene| Stats {
+        numbers: Numbers {
+            scene,
+            rate: 800_000,
+            reach: Some(Reach::About(30_000)),
+            sounded: Some(120),
+        },
+        ..Stats::default()
+    };
+    // None before the captain sends statistics.
+    let (mut phone, served) = gangway.connect();
+    phone.hello(VERSION, TICKET);
+    phone.game();
+    thread::sleep(Duration::from_millis(200));
+    phone.pump_until(|_| true);
+    assert!(phone.crews.is_empty());
+    gangway.board.stats(stats(12_000));
+    phone.pump_until(|p| !p.crews.is_empty());
+    assert_eq!(phone.crews[0], stats(12_000).numbers);
+    // Not again for the same numbers, nor with a new game.
+    gangway.board.stats(stats(12_000));
+    gangway.board.post(ship(), Vec::new());
+    assert!(matches!(phone.next(), ToPhone::Game { .. }));
+    thread::sleep(Duration::from_millis(200));
+    phone.pump_until(|_| true);
+    assert_eq!(phone.crews.len(), 1);
+    gangway.board.stats(stats(13_000));
+    phone.pump_until(|p| p.crews.len() == 2);
+    assert_eq!(phone.crews[1].scene, 13_000);
+    // A phone that comes later gets them after its welcome.
+    let (mut late, served_late) = gangway.connect();
+    late.hello(VERSION, "ticket9876543210");
+    late.pump_until(|p| !p.crews.is_empty());
+    assert_eq!(late.crews[0].scene, 13_000);
+    gangway.stop(served_late);
     gangway.stop(served);
 }
 

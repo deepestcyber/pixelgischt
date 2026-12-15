@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use pixelgischt::controller::{Controller, Layout, Picture, Rig, Setting};
 use pixelgischt::quarters::{About, Status};
-use pixelgischt::stats::Stats;
+use pixelgischt::stats::{Numbers, Stats};
 use pixelgischt::telemetry::Telemetry;
 
 /// The game's ticks a second until the captain says.
@@ -50,6 +50,9 @@ pub struct Game {
     /// What each game says of itself, by its id (ADR 35); it outlasts
     /// games too.
     pub about: Arc<Vec<(String, About)>>,
+    /// The crew's numbers (ADR 37), once the captain sent statistics; they
+    /// outlast games too.
+    pub numbers: Option<Numbers>,
 }
 
 /// What one player is to see: their layout, fallback taken, and the
@@ -99,12 +102,21 @@ impl Board {
             pictures: Arc::new(pictures),
             status: Arc::clone(&game.status),
             about: Arc::clone(&game.about),
+            numbers: game.numbers,
             ..Game::default()
         };
     }
 
-    /// Posts the sailors' statistics.
+    /// Posts the sailors' statistics, with the crew's numbers for the
+    /// phones.
     pub fn stats(&self, stats: Stats) {
+        {
+            let mut game = lock(&self.game);
+            if game.numbers != Some(stats.numbers) {
+                game.numbers = Some(stats.numbers);
+                game.version += 1;
+            }
+        }
         let mut posted = lock(&self.stats);
         posted.0 += 1;
         posted.1 = Some(Arc::new(stats));
