@@ -27,6 +27,7 @@ link = ["dep:rustls"]
 loader = ["dep:flate2", "dep:tar", "dep:ureq"]
 
 [dev-dependencies]
+drydock = { path = "../drydock" }
 # Its own loader, for its tests.
 pixelgischt = { path = ".", features = ["loader"] }
 rcgen.workspace = true

@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Test images for the perception test | done |
 | 2 | The threshold, from the user's test | done |
-| 3 | The captain reads | open |
+| 3 | The captain reads | done |
 | 4 | The captain sounds | open |
 | 5 | Reported: log, telemetry, harbour's office | open |
 | 6 | Docs: concept, protocol | open |
@@ -111,7 +111,7 @@ patterns three times at 15 to 60 % (192 answers).
 
 ## 3. The captain reads
 
-Status: open
+Status: done
 
 Goal: the captain reads a sample of pixels back from the display and
 counts those of a colour.
@@ -125,6 +125,20 @@ counts those of a colour.
   not parse, counts as not answering.
 - Tests against drydock, which answers reads: all ours, none ours, with
   fog; a display that does not answer.
+
+Built: `pixelgischt::sounding`, apart from `display`. `pick` chooses
+different pixels of a rectangle at random from a seed (all of a small
+one). `sample` reads them over a connection from `display::connect`,
+256 reads sent at once and their answers read before the next, and
+counts those of the colour (`PX x y rrggbb`, an alpha the display adds
+left out): `Sample { read, ours }` and its share. Answers are matched to
+the pixels asked for, lines that are none skipped up to 100; it gives up
+after `SAMPLE_TIMEOUT` (5 s) as `Silent` with what was answered, and an
+answer that does not parse is `Garbled`. Tested against a display made
+in the test (several chunks, greeting, silence, garbled, closed) and
+against drydock: a red rectangle all ours, beside it none, and after as
+many fog pixels as it has about 1/e of it left. pixelgischt's tests now
+use drydock, as the captain's do.
 
 ## 4. The captain sounds
 

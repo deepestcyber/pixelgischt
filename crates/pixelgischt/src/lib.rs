@@ -20,6 +20,7 @@ pub mod motion;
 pub mod protocol;
 pub mod quarters;
 pub mod settings;
+pub mod sounding;
 pub mod stats;
 pub mod telemetry;
 
