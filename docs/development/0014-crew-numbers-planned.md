@@ -1,0 +1,91 @@
+# The crew's numbers
+
+Status: planned
+
+The players and harbour see three numbers side by side: how many pixels
+the scene asks for, how many pixels a second the crew sends, and the
+reach of the last sounding
+([ADR 37](../adr/0037-players-and-harbour-see-the-crews-numbers.md)).
+Games stay blind ([ADR 5](../adr/0005-no-back-channel-from-the-display.md),
+[ADR 36](../adr/0036-the-captain-takes-soundings-of-the-display.md)).
+Background: the sailors' statistics
+([ADR 21](../adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)),
+lanterns ([ADR 26](../adr/0026-a-map-of-tiles-lit-by-lanterns.md)), the
+[protocol](../protocol.md) between gangway and phones, and
+[plan 0013](0013-soundings-completed.md).
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | The scene's pixels | open |
+| 2 | The crew's numbers in the captain | open |
+| 3 | The phone's line | open |
+| 4 | harbour: statistics page and office | open |
+| 5 | Docs | open |
+
+## 1. The scene's pixels
+
+Status: open
+
+Goal: the captain knows how many pixels a round of the scene sends.
+
+- From the chart, at a time: the opaque pixels of every light sprite
+  (drawn whole), once each, clipped to the display, plus the lit world:
+  over the display, the light of all lanterns at each pixel where there
+  is world (a map tile or a dark sprite), summed. The light falls off as
+  the sailors compute it; the sum may go over a coarse grid if a full
+  pass is too slow for once a second on 1920 × 1080.
+- Tests: sprites alone, overlapping, partly off the display; a lantern
+  over the map, two lanterns adding up, a lantern where there is no
+  world; the time it takes on a large display.
+
+## 2. The crew's numbers in the captain
+
+Status: open
+
+Goal: the numbers in one place, about once a second, on their way out.
+
+- Scene from part 1, rate as the sum of the sailors' pixels a second
+  (the stats' rates), the reach of the last sounding with its age.
+- They go with the stats (harbour's public page), with the telemetry
+  (office) and through gangway to the phones.
+- Tests: the numbers from a crew and a chart made in the test; none for
+  the reach before the first sounding; the age growing.
+
+## 3. The phone's line
+
+Status: open
+
+Goal: every phone shows the numbers in one line.
+
+- gangway sends them to each phone after the welcome and when they
+  change, at most once a second: a new message, e.g.
+  `{"crew":{"scene":12345,"rate":800000,"reach":{"about":30000},"sounded":120}}`.
+- The controller shows one small line, for players and everyone else:
+  e.g. `scene 12 k px · crew 800 k px/s · reach ≈30 k px (2 min)`; the
+  scene marked when over the reach. Mobile first, in the page's pixel
+  style.
+- Tests: gangway sends it on welcome and on change, not more often; the
+  page renders the line (checked in a headless browser, screenshot).
+
+## 4. harbour: statistics page and office
+
+Status: open
+
+Goal: harbour shows the numbers to anyone and to admins.
+
+- The public statistics page: the card "Now" gets scene, crew rate and
+  reach with its age.
+- The office's telemetry page of the installation: the same, beside the
+  sounding.
+- Tests: both pages with the numbers, without a reach, escaped.
+
+## 5. Docs
+
+Status: open
+
+- [concept.md](../concept.md): the numbers players see; games stay
+  blind.
+- [protocol.md](../protocol.md): the phone's message, the stats' and
+  telemetry's fields.
