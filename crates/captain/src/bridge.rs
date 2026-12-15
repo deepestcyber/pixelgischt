@@ -39,7 +39,7 @@ use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 use crate::quarters::{Quarters, Wanted};
-use crate::sounding::{self, COLOURS, Plumb, Sounding, Step};
+use crate::sounding::{self, COLOURS, Plumb, Search, Sounding};
 use crate::stowage::{Loaded, Stowage};
 use crate::watch::{self, Watch};
 
@@ -342,9 +342,9 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     }
 }
 
-/// Takes a sounding of the crew's display: the rectangle grows step by
-/// step, each drawn for a while and then read back, until the share falls
-/// under the threshold or the whole display is drawn. Ends early, and
+/// Takes a sounding of the crew's display: a binary search over the
+/// rectangle's sizes for where the share falls under the threshold, each
+/// size drawn for a while and then read back. Ends early, and
 /// tells nothing, when the display cannot be read, `stop` is set or
 /// something else is wanted; returns the display to move to, if the crew
 /// is to move. The caller clears what was drawn.
@@ -364,12 +364,14 @@ fn sound(
         }
     };
     let wanted = quarters.wanted();
-    let mut steps = Vec::new();
-    for (i, rect) in sounding::sizes(station.size.0, station.size.1)
-        .into_iter()
-        .enumerate()
-    {
-        let colour = COLOURS[i % COLOURS.len()];
+    let mut search = Search::new(
+        sounding::sizes(station.size.0, station.size.1),
+        rules.threshold,
+    );
+    let mut taken = 0;
+    while let Some(rect) = search.next() {
+        let colour = COLOURS[taken % COLOURS.len()];
+        taken += 1;
         *n += 1;
         bridge
             .crew
@@ -390,19 +392,14 @@ fn sound(
             thread::sleep(Duration::from_millis(20));
         }
         match lead.sample(rect, colour, rules.samples, *n) {
-            Ok(found) => steps.push(Step {
-                rect,
-                share: found.share(),
-            }),
+            Ok(found) => search.found(found.share()),
             Err(e) => {
                 eprintln!("captain: no sounding of display {}: {e}", station.name);
                 return None;
             }
         }
-        if steps.last().is_some_and(|s| s.share < rules.threshold) {
-            break;
-        }
     }
+    let steps = search.steps();
     let sounding = Sounding {
         display: station.name,
         threshold: rules.threshold,
@@ -410,6 +407,7 @@ fn sound(
         steps,
     };
     println!("captain: {sounding}");
+    bridge.logbook.sounding(&sounding);
     (soundings.sounded)(&sounding);
     None
 }
@@ -1832,8 +1830,10 @@ mod tests {
                     taken,
                 );
             });
-            // The first step: the smallest rectangle, of one tile, in the
-            // first colour.
+            // The first step: the middle size, in the first colour.
+            let sizes = sounding::sizes(hall().size.0, hall().size.1);
+            let areas: Vec<_> = sizes.iter().map(|r| r.area()).collect();
+            assert_eq!(areas, [256, 512, 768, 2048, 4608]);
             let first = next(&batches);
             assert_eq!(first[0], Order::Clear);
             assert!(
@@ -1845,13 +1845,14 @@ mod tests {
                 .iter()
                 .filter(|o| matches!(o, Order::Place { .. }))
                 .count();
-            assert_eq!(tiles, 1);
-            // The steps grow until the share falls under the threshold.
+            assert_eq!(tiles, 768 / 256);
+            // The search: 768 above the threshold, 2048 too (0.49), 4608
+            // under (0.22).
             until_taken(taken, |t| t.len() == 1);
             let sounding = taken.lock().unwrap()[0].clone();
             assert_eq!(sounding.display, "hall");
-            let areas: Vec<_> = sounding.steps.iter().map(|s| s.rect.area()).collect();
-            assert_eq!(areas, [256, 512, 768, 2048, 4608]);
+            let steps: Vec<_> = sounding.steps.iter().map(|s| s.rect.area()).collect();
+            assert_eq!(steps, [768, 2048, 4608]);
             assert!(
                 matches!(sounding.reach, Some(sounding::Reach::About(n)) if n > 2048 && n < 4608),
                 "{sounding}"

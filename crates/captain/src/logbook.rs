@@ -10,7 +10,9 @@
 //! - `phone`: one second of a phone, as gangway saw it
 //!   ([`gangway::meter::Sample`]);
 //! - `loop`: one second of the game loop ([`LoopSample`]);
-//! - `sailor`: a sailor's watch, with its `name` ([`Watch`]).
+//! - `sailor`: a sailor's watch, with its `name` ([`Watch`]);
+//! - `sounding`: a sounding of the display, as it is taken (ADR 36,
+//!   [`pixelgischt::telemetry::Sounding`], its `age` 0).
 //!
 //! How to read it: `docs/trace.md`.
 
@@ -27,6 +29,7 @@ use pixelgischt::quarters;
 use pixelgischt::telemetry::{MAX_PHONES, Phone, PhoneReport, Sailor, Spread, Telemetry};
 use serde::Serialize;
 
+use crate::sounding::Sounding;
 use crate::watch::LoopSample;
 
 /// A phone not heard of for this long is gone from the telemetry; gangway
@@ -46,6 +49,8 @@ pub struct Logbook {
     latest: Mutex<Latest>,
     /// The phones by player: the latest of each, and when it came.
     phones: Mutex<BTreeMap<u32, (Phone, Instant)>>,
+    /// The last sounding, and when it was taken.
+    sounding: Mutex<Option<(Sounding, Instant)>>,
     trace: Option<Mutex<Trace>>,
 }
 
@@ -82,6 +87,7 @@ impl Logbook {
         Ok(Logbook {
             latest: Mutex::default(),
             phones: Mutex::default(),
+            sounding: Mutex::default(),
             trace: Some(Mutex::new(Trace {
                 file,
                 path: path.to_path_buf(),
@@ -166,6 +172,12 @@ impl Logbook {
         self.trace("sailor", Some(name), watch);
     }
 
+    /// A sounding of the display, taken now.
+    pub fn sounding(&self, sounding: &Sounding) {
+        self.trace("sounding", None, &sounding.telemetry(0));
+        *lock(&self.sounding) = Some((sounding.clone(), Instant::now()));
+    }
+
     /// What was measured last.
     pub fn latest(&self) -> Latest {
         self.lock().clone()
@@ -188,6 +200,9 @@ impl Logbook {
                 .take(pixelgischt::stats::MAX_SAILORS)
                 .map(|(name, watch)| Sailor { name, watch })
                 .collect(),
+            sounding: lock(&self.sounding).as_ref().map(|(sounding, at)| {
+                sounding.telemetry(now.saturating_duration_since(*at).as_secs())
+            }),
         }
     }
 
@@ -338,6 +353,55 @@ mod tests {
         assert_eq!(lines[2]["name"], "anna");
         assert_eq!(lines[2]["late_max"], 40.0);
         assert!(lines[2]["round"].is_null());
+    }
+
+    fn sounding() -> Sounding {
+        let rect = |width| crate::sounding::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height: 16,
+        };
+        Sounding {
+            display: "hall".into(),
+            threshold: 0.35,
+            steps: vec![
+                crate::sounding::Step {
+                    rect: rect(16),
+                    share: 1.0,
+                },
+                crate::sounding::Step {
+                    rect: rect(32),
+                    share: 0.25,
+                },
+            ],
+            reach: Some(crate::sounding::Reach::About(400)),
+        }
+    }
+
+    #[test]
+    fn a_sounding_is_a_line_of_the_trace_and_stays_in_the_telemetry() {
+        let path = trace_file("sounding");
+        let logbook = Logbook::tracing(&path).unwrap();
+        let start = Instant::now();
+        logbook.sounding(&sounding());
+        let lines = lines(&path);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "sounding");
+        assert_eq!(lines[0]["display"], "hall");
+        assert_eq!(lines[0]["steps"][1]["pixels"], 512);
+        assert_eq!(lines[0]["reach"]["about"], 400);
+        // In the telemetry with its age, the latest one only.
+        let later = start + Duration::from_secs(90);
+        let told = logbook.telemetry_at(Vec::new(), later).sounding.unwrap();
+        assert_eq!(told, sounding().telemetry(told.age));
+        assert!((89..=90).contains(&told.age), "{told:?}");
+        logbook.sounding(&Sounding {
+            display: "foyer".into(),
+            ..sounding()
+        });
+        let told = logbook.telemetry(Vec::new()).sounding.unwrap();
+        assert_eq!((told.display.as_str(), told.age), ("foyer", 0));
     }
 
     #[test]

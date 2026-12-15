@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | The threshold, from the user's test | done |
 | 3 | The captain reads | done |
 | 4 | The captain sounds | done |
-| 5 | Reported: log, telemetry, harbour's office | open |
+| 5 | Reported: log, telemetry, harbour's office | done |
 | 6 | Docs: concept, protocol | open |
 
 ## 1. Test images for the perception test
@@ -167,13 +167,18 @@ Built: `captain::sounding` and the bridge's `sound`.
   small image; a display smaller than a tile is its own rectangle. The
   sizes double in area from one tile to the whole display in whole
   tiles, in the middle, as near its proportions as tiles allow (on 1920
-  × 1080: 256 pixels to 1920 × 1072 in 14 steps). The two colours are
-  `e8247b` and `24e8b0`.
+  × 1080: 256 pixels to 1920 × 1072 in 14 sizes). The two colours are
+  `e8247b` and `24e8b0`, changing with each step.
 - Each step clears what was drawn, draws the rectangle, waits `settle`
   (2 s) while the bridge hears calls, and reads 400 pixels on a
   connection the captain opens to the display for the sounding
-  (`sounding::line`, `Lead`). It ends at the whole display or at the
-  first share under the threshold.
+  (`sounding::line`, `Lead`).
+- Which sizes: a binary search (`Search`), as the share falls while the
+  rectangle grows. It starts in the middle of the sizes and halves the
+  range until it has two sizes next to each other, one at or above the
+  threshold and one under, or an end of the range: 4 steps of 2 s for
+  the 14 sizes of 1920 × 1080, not up to 14 as first built, which would
+  take up to half a minute. The steps are kept by size.
 - The reach: `Less` than the smallest rectangle, `About` between the
   step before and the first under the threshold by interpolation, or
   `All` of the display. The log says each sounding:
@@ -202,13 +207,33 @@ Built: `captain::sounding` and the bridge's `sound`.
 
 ## 5. Reported
 
-Status: open
+Status: done
 
 Goal: admins and the log tell the reach.
 
 - A log line per sounding: shares by size, the reach, the threshold.
 - The latest sounding with the telemetry to harbour (ADR 34); the
   office's telemetry page of the installation shows it.
+
+Built:
+
+- The log line came with part 4.
+- `pixelgischt::telemetry` gets `sounding: Option<Sounding>`: the
+  display, its `age` in seconds as the telemetry leaves the captain, the
+  threshold, the steps (pixels and share, at most 40) and the reach;
+  `Reach` moved here from the captain, as `{"about": n}` in JSON. The
+  check takes a proper display name, at most 40 steps and shares from 0
+  to 1.
+- The logbook keeps the last sounding with when it was taken, puts it
+  in the telemetry with its age, and writes a `sounding` line to the
+  trace (`docs/trace.md`).
+- The office's telemetry page has a section Display: the reach, the
+  threshold, how long ago, and each step's share, those under the
+  threshold marked.
+- Tests: the check and JSON of the telemetry, the captain's sounding as
+  telemetry, the logbook's trace line and age, harbour's view (reach,
+  age, marks), and the office page with a sounding posted, one refused
+  and none.
 
 ## 6. Docs
 

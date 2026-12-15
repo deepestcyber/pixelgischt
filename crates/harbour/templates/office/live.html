@@ -55,5 +55,22 @@
 {%- else %}
 <p>No sailor said how it keeps up yet.</p>
 {%- endfor %}
-<p><small>Delay is above each phone's best of the last 10 s; times are median / largest. The phone's round trip, buffer and rate come from the phone every 2 s. Late: how late a sailor drew the captain's batches. Round: how long until a sailor's pixel comes again.</small></p>
+<h2>Display</h2>
+{%- match live.sounding %}
+{%- when Some(s) %}
+<article class="card">
+<header>Sounding of {{ s.display }}</header>
+<dl class="facts">
+<dt>Reach</dt><dd>{{ s.reach }}</dd>
+<dt>Threshold</dt><dd>{{ s.threshold }}</dd>
+<dt>Taken</dt><dd>{{ s.taken }}</dd>
+{%- for step in s.steps %}
+<dt>{{ step.pixels }} px</dt><dd>{% if step.under %}<span class="warn">{{ step.share }}</span>{% else %}{{ step.share }}{% endif %}</dd>
+{%- endfor %}
+</dl>
+</article>
+{%- when None %}
+<p>No sounding of the display yet. The captain takes one at start and then every so often while nothing is played.</p>
+{%- endmatch %}
+<p><small>Delay is above each phone's best of the last 10 s; times are median / largest. The phone's round trip, buffer and rate come from the phone every 2 s. Late: how late a sailor drew the captain's batches. Round: how long until a sailor's pixel comes again. A sounding draws ever larger rectangles and reads back how much of each stayed ours; its reach is the most pixels the crew keeps recognisable, at the threshold share.</small></p>
 {%- endmatch %}

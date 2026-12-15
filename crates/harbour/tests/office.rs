@@ -795,10 +795,15 @@ fn admins_watch_what_each_captain_measured() {
     let telemetry = r#"{"game_loop":{"ticks":30,"missed":3,"tick":{"median":1.5,"max":48.0},"helm":null,"calls":9},
         "phones":[{"player":2,"name":"<b>Bo</b>","received":60,"lost":1,"stale":0,"dropped":5,
           "delay":{"median":4.0,"max":250.0},"report":{"frames":60.0,"sent":60.0,"buffered":512,"rtt":31.0,"hidden":true}}],
-        "sailors":[{"name":"deck","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}]}"#;
+        "sailors":[{"name":"deck","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}],
+        "sounding":{"display":"hall-wall","age":130,"threshold":0.35,
+          "steps":[{"pixels":256,"share":0.97},{"pixels":512,"share":0.2}],"reach":{"about":380}}}"#;
     assert_eq!(post_telemetry(&base, "no-captains-session", telemetry), 403);
     let hall = hall.log_in(&base);
     let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}]}"#;
+    assert_eq!(post_telemetry(&base, &hall, bad), 400);
+    let bad = r#"{"game_loop":null,"phones":[],"sailors":[],
+        "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     assert_eq!(post_telemetry(&base, &hall, telemetry), 200);
     // The admin sees it, escaped, on hall's page only.
@@ -815,6 +820,11 @@ fn admins_watch_what_each_captain_measured() {
         "<header>deck</header>",
         "0.5 / 12 ms",
         "800 ms",
+        "Sounding of hall-wall",
+        "about 380 px",
+        "2 min ago",
+        "<dt>512 px</dt><dd><span class=\"warn\">20 %</span></dd>",
+        "<dt>256 px</dt><dd>97 %</dd>",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
     }
@@ -823,6 +833,14 @@ fn admins_watch_what_each_captain_measured() {
         live("foyer")
             .body
             .contains("No numbers from the captain yet")
+    );
+    let without = r#"{"game_loop":null,"phones":[],"sailors":[],"sounding":null}"#;
+    let foyer = foyer.log_in(&base);
+    assert_eq!(post_telemetry(&base, &foyer, without), 200);
+    assert!(
+        live("foyer")
+            .body
+            .contains("No sounding of the display yet")
     );
     let installation = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
     assert!(installation.contains("1 phone, 1 sailor"), "{installation}");

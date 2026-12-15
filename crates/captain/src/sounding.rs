@@ -1,8 +1,13 @@
 //! The captain's soundings of the display (ADR 36): the crew draws a
-//! rectangle of one colour, growing step by step, and the captain reads a
-//! sample of it back on a connection of its own; from the shares that
-//! were ours it finds the reach, the most pixels the crew keeps at the
-//! threshold. Only while nothing is played; games stay blind.
+//! rectangle of one colour, and the captain reads a sample of it back on a
+//! connection of its own; from the shares that were ours it finds the
+//! reach, the most pixels the crew keeps at the threshold. Only while
+//! nothing is played; games stay blind.
+//!
+//! The sizes double in area from one tile to the whole display. The share
+//! falls as the rectangle grows, so a binary search over the sizes finds
+//! the two next to each other where it falls under the threshold: 4 steps
+//! of the 14 sizes of a display of 1920 × 1080.
 //!
 //! The rectangle is made of sprites of a tile each, so that even one the
 //! size of the display goes to the sailors as one small image; it keeps
@@ -18,6 +23,8 @@ use std::time::Duration;
 use pixelgischt::display;
 use pixelgischt::protocol::Order;
 use pixelgischt::sounding::{Sample, SampleError, pick, sample};
+use pixelgischt::telemetry;
+pub use pixelgischt::telemetry::Reach;
 
 use crate::crew::Station;
 
@@ -166,20 +173,65 @@ pub struct Step {
     pub share: f64,
 }
 
-/// The most pixels the crew keeps at the threshold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reach {
-    /// Fewer than the smallest rectangle's.
-    Less(u64),
-    /// About this many, between two steps.
-    About(u64),
-    /// The whole display, this many: no step fell under the threshold.
-    All(u64),
+/// A binary search over the sizes for where the share falls under the
+/// threshold.
+#[derive(Clone, Debug)]
+pub struct Search {
+    rects: Vec<Rect>,
+    threshold: f64,
+    /// The largest size at or above the threshold, -1 for none yet, and
+    /// the smallest under it, `rects.len()` for none yet.
+    above: isize,
+    under: isize,
+    steps: Vec<Step>,
 }
 
-/// The reach from the steps, in the order taken: where the share first
-/// falls under `threshold`, by interpolation between the step before and
-/// that one; none without steps.
+impl Search {
+    pub fn new(rects: Vec<Rect>, threshold: f64) -> Search {
+        let under = rects.len() as isize;
+        Search {
+            rects,
+            threshold,
+            above: -1,
+            under,
+            steps: Vec::new(),
+        }
+    }
+
+    /// The size to draw next, none once found.
+    pub fn next(&self) -> Option<Rect> {
+        (self.under - self.above > 1).then(|| self.rects[self.middle()])
+    }
+
+    fn middle(&self) -> usize {
+        ((self.above + self.under) / 2) as usize
+    }
+
+    /// The share of the size [`next`](Search::next) gave.
+    pub fn found(&mut self, share: f64) {
+        let middle = self.middle();
+        self.steps.push(Step {
+            rect: self.rects[middle],
+            share,
+        });
+        if share >= self.threshold {
+            self.above = middle as isize;
+        } else {
+            self.under = middle as isize;
+        }
+    }
+
+    /// The steps taken, by size.
+    pub fn steps(&self) -> Vec<Step> {
+        let mut steps = self.steps.clone();
+        steps.sort_by_key(|s| s.rect.area());
+        steps
+    }
+}
+
+/// The reach from the steps, by size, as a [`Search`] leaves them: where
+/// the share first falls under `threshold`, by interpolation between the
+/// step before and that one; none without steps.
 pub fn reach(steps: &[Step], threshold: f64) -> Option<Reach> {
     let last = steps.last()?;
     let Some(under) = steps.iter().position(|s| s.share < threshold) else {
@@ -202,6 +254,27 @@ pub struct Sounding {
     pub threshold: f64,
     pub steps: Vec<Step>,
     pub reach: Option<Reach>,
+}
+
+impl Sounding {
+    /// As the telemetry has it, taken `age` seconds ago.
+    pub fn telemetry(&self, age: u64) -> telemetry::Sounding {
+        telemetry::Sounding {
+            display: self.display.clone(),
+            age,
+            threshold: self.threshold as f32,
+            steps: self
+                .steps
+                .iter()
+                .take(telemetry::MAX_STEPS)
+                .map(|s| telemetry::Step {
+                    pixels: s.rect.area(),
+                    share: s.share as f32,
+                })
+                .collect(),
+            reach: self.reach,
+        }
+    }
 }
 
 impl fmt::Display for Sounding {
@@ -382,6 +455,61 @@ mod tests {
         }
     }
 
+    /// Searches the sizes of a display of 1920 × 1080 whose share is
+    /// `share(area)`; the areas drawn, in order, and the steps.
+    fn search(share: impl Fn(u64) -> f64) -> (Vec<u64>, Vec<Step>) {
+        let mut search = Search::new(sizes(1920, 1080), 0.35);
+        let mut drawn = Vec::new();
+        while let Some(rect) = search.next() {
+            drawn.push(rect.area());
+            search.found(share(rect.area()));
+        }
+        (drawn, search.steps())
+    }
+
+    #[test]
+    fn a_binary_search_finds_the_sizes_around_the_threshold() {
+        let rects = sizes(1920, 1080);
+        assert_eq!(rects.len(), 14);
+        // Crossing between each pair of sizes, and at both ends: 4 steps
+        // or fewer, the two sizes around the threshold among them.
+        for crossing in 0..=rects.len() {
+            let ours = |area: u64| {
+                if rects.iter().position(|r| r.area() == area).unwrap() < crossing {
+                    0.9
+                } else {
+                    0.1
+                }
+            };
+            let (drawn, steps) = search(ours);
+            assert!(drawn.len() <= 4, "{crossing}: {drawn:?}");
+            let areas: Vec<_> = steps.iter().map(|s| s.rect.area()).collect();
+            assert!(areas.is_sorted(), "{areas:?}");
+            let reach = reach(&steps, 0.35).unwrap();
+            match crossing {
+                0 => assert_eq!(reach, Reach::Less(rects[0].area())),
+                n if n == rects.len() => {
+                    assert_eq!(reach, Reach::All(rects[n - 1].area()))
+                }
+                n => {
+                    let (from, to) = (rects[n - 1].area(), rects[n].area());
+                    assert!(
+                        matches!(reach, Reach::About(r) if r > from && r < to),
+                        "{crossing}: {reach:?}"
+                    );
+                }
+            }
+        }
+        // As the whole drawn by one sailor against fog: the share falls
+        // smoothly; 0.35 at 100 000 pixels.
+        let (drawn, steps) = search(|area| (35_000.0 / area as f64).min(1.0));
+        assert_eq!(drawn.len(), 4, "{drawn:?}");
+        let Some(Reach::About(found)) = reach(&steps, 0.35) else {
+            panic!("{steps:?}");
+        };
+        assert!((80_000..130_000).contains(&found), "{found}");
+    }
+
     #[test]
     fn the_reach_lies_where_the_share_falls_under_the_threshold() {
         let steps = [step(100, 0.9), step(200, 0.6), step(400, 0.2)];
@@ -391,6 +519,41 @@ mod tests {
         assert_eq!(reach(&steps, 0.95), Some(Reach::Less(100)));
         assert_eq!(reach(&steps, 0.1), Some(Reach::All(400)));
         assert_eq!(reach(&[], 0.35), None);
+    }
+
+    #[test]
+    fn a_sounding_goes_to_the_telemetry() {
+        let sounding = Sounding {
+            display: "hall".into(),
+            threshold: 0.35,
+            steps: vec![step(256, 1.0), step(512, 0.25)],
+            reach: Some(Reach::About(400)),
+        };
+        let told = sounding.telemetry(7);
+        assert_eq!(
+            told,
+            telemetry::Sounding {
+                display: "hall".into(),
+                age: 7,
+                threshold: 0.35,
+                steps: vec![
+                    telemetry::Step {
+                        pixels: 256,
+                        share: 1.0
+                    },
+                    telemetry::Step {
+                        pixels: 512,
+                        share: 0.25
+                    },
+                ],
+                reach: Some(Reach::About(400)),
+            }
+        );
+        let sent = telemetry::Telemetry {
+            sounding: Some(told),
+            ..telemetry::Telemetry::default()
+        };
+        assert_eq!(sent.check(), Ok(()));
     }
 
     #[test]

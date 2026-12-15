@@ -1,7 +1,7 @@
 //! What an installation's captain measured (ADR 34), made ready for the
 //! office: its live page and the summary on the installation's page.
 
-use pixelgischt::telemetry::{Spread, Telemetry};
+use pixelgischt::telemetry::{self, Reach, Spread, Telemetry};
 
 /// The captain's numbers are stale after this many seconds without news;
 /// gangway posts them every 5 seconds.
@@ -15,6 +15,25 @@ pub struct Live {
     pub game_loop: Option<GameLoop>,
     pub phones: Vec<Phone>,
     pub sailors: Vec<Sailor>,
+    pub sounding: Option<Sounding>,
+}
+
+/// The last sounding of the display (ADR 36).
+pub struct Sounding {
+    pub display: String,
+    /// How long ago it was taken: `12 min ago`.
+    pub taken: String,
+    pub threshold: String,
+    /// The most pixels the crew keeps recognisable: `about 3354 px`.
+    pub reach: String,
+    pub steps: Vec<Step>,
+}
+
+pub struct Step {
+    pub pixels: u64,
+    pub share: String,
+    /// Whether the share is under the threshold.
+    pub under: bool,
 }
 
 pub struct GameLoop {
@@ -107,6 +126,45 @@ pub fn live(telemetry: &Telemetry, age: u64) -> Live {
                 round: s.watch.round.map_or_else(|| "–".into(), ms),
             })
             .collect(),
+        sounding: telemetry.sounding.as_ref().map(|s| sounding(s, age)),
+    }
+}
+
+/// The sounding `s`, from telemetry `age` seconds old.
+fn sounding(s: &telemetry::Sounding, age: u64) -> Sounding {
+    Sounding {
+        display: s.display.clone(),
+        taken: ago(s.age.saturating_add(age)),
+        threshold: percent(s.threshold),
+        reach: match s.reach {
+            Some(Reach::Less(n)) => format!("under {n} px"),
+            Some(Reach::About(n)) => format!("about {n} px"),
+            Some(Reach::All(n)) => format!("all {n} px"),
+            None => "–".into(),
+        },
+        steps: s
+            .steps
+            .iter()
+            .map(|step| Step {
+                pixels: step.pixels,
+                share: percent(step.share),
+                under: step.share < s.threshold,
+            })
+            .collect(),
+    }
+}
+
+/// A share as whole percent: `35 %`.
+fn percent(share: f32) -> String {
+    format!("{:.0} %", share * 100.0)
+}
+
+/// `40 s ago`, `12 min ago`, `3 h ago`.
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min ago", seconds / 60),
+        _ => format!("{} h ago", seconds / 3600),
     }
 }
 
@@ -182,6 +240,22 @@ mod tests {
                     round: Some(850.0),
                 },
             }],
+            sounding: Some(telemetry::Sounding {
+                display: "hall".into(),
+                age: 700,
+                threshold: 0.35,
+                steps: vec![
+                    telemetry::Step {
+                        pixels: 256,
+                        share: 0.98,
+                    },
+                    telemetry::Step {
+                        pixels: 512,
+                        share: 0.3,
+                    },
+                ],
+                reach: Some(Reach::About(470)),
+            }),
         };
         let live = live(&t, 3);
         assert!(!live.stale);
@@ -211,7 +285,38 @@ mod tests {
             (deck.late.as_str(), deck.round.as_str()),
             ("0.4 / 12 ms", "850 ms")
         );
+        let s = live.sounding.unwrap();
+        assert_eq!(
+            (s.display.as_str(), s.taken.as_str(), s.threshold.as_str()),
+            ("hall", "11 min ago", "35 %")
+        );
+        assert_eq!(s.reach, "about 470 px");
+        let steps: Vec<_> = s
+            .steps
+            .iter()
+            .map(|s| (s.pixels, s.share.as_str(), s.under))
+            .collect();
+        assert_eq!(steps, [(256, "98 %", false), (512, "30 %", true)]);
         assert!(live_of_age(STALE).stale);
+        assert!(live_of_age(0).sounding.is_none());
+    }
+
+    #[test]
+    fn a_sounding_tells_its_reach_and_age() {
+        let reach = |reach| {
+            let s = telemetry::Sounding {
+                reach,
+                ..telemetry::Sounding::default()
+            };
+            sounding(&s, 0).reach
+        };
+        assert_eq!(reach(Some(Reach::Less(256))), "under 256 px");
+        assert_eq!(reach(Some(Reach::All(4608))), "all 4608 px");
+        assert_eq!(reach(None), "–");
+        assert_eq!(ago(59), "59 s ago");
+        assert_eq!(ago(60), "1 min ago");
+        assert_eq!(ago(3599), "59 min ago");
+        assert_eq!(ago(7300), "2 h ago");
     }
 
     fn live_of_age(age: u64) -> Live {

@@ -1,15 +1,21 @@
 //! What the captain measures along the players' input (ADR 34), as it
 //! sends the latest of it to harbour for the office: the game loop, each
-//! phone, each sailor. JSON on the way; harbour keeps only the latest.
+//! phone, each sailor, and the last sounding of the display (ADR 36).
+//! JSON on the way; harbour keeps only the latest.
 
 use serde::{Deserialize, Serialize};
 
+use crate::display::check_name;
 use crate::protocol::{Watch, check_sailor_name};
 use crate::quarters::MAX_PLAYER_NAME;
 use crate::stats::MAX_SAILORS;
 
 /// Phones that are sent along, at most.
 pub const MAX_PHONES: usize = 64;
+
+/// Steps of a sounding sent along, at most; a sounding of the largest
+/// display takes some 20.
+pub const MAX_STEPS: usize = 40;
 
 /// The latest of what the captain measured.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -20,6 +26,44 @@ pub struct Telemetry {
     pub phones: Vec<Phone>,
     /// The sailors logged in that said how they keep up.
     pub sailors: Vec<Sailor>,
+    /// The last sounding of the display, once one was taken.
+    pub sounding: Option<Sounding>,
+}
+
+/// A sounding of the display (ADR 36): how much of a rectangle of each
+/// size the crew kept, and the reach that follows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sounding {
+    /// The display's name.
+    pub display: String,
+    /// Seconds since it was taken, as the telemetry left the captain.
+    pub age: u64,
+    /// The share of a sprite that must be ours to be recognised, 0 to 1.
+    pub threshold: f32,
+    /// The steps taken, by size.
+    pub steps: Vec<Step>,
+    /// None without steps.
+    pub reach: Option<Reach>,
+}
+
+/// A step of a sounding: a rectangle of `pixels`, of which `share` was
+/// ours, 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub pixels: u64,
+    pub share: f32,
+}
+
+/// The most pixels the crew keeps at the threshold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    /// Fewer than the smallest rectangle's.
+    Less(u64),
+    /// About this many, between two steps.
+    About(u64),
+    /// The whole display, this many: no step fell under the threshold.
+    All(u64),
 }
 
 /// One second of the game loop.
@@ -102,6 +146,16 @@ impl Telemetry {
         for sailor in &self.sailors {
             check_sailor_name(&sailor.name)?;
         }
+        if let Some(sounding) = &self.sounding {
+            check_name(&sounding.display)?;
+            if sounding.steps.len() > MAX_STEPS {
+                return Err(format!("a sounding of more than {MAX_STEPS} steps"));
+            }
+            let share = |s: f32| (0.0..=1.0).contains(&s);
+            if !share(sounding.threshold) || !sounding.steps.iter().all(|s| share(s.share)) {
+                return Err("a share of a sounding outside 0 to 1".into());
+            }
+        }
         Ok(())
     }
 }
@@ -125,12 +179,32 @@ mod tests {
         }
     }
 
+    fn sounding() -> Sounding {
+        Sounding {
+            display: "hall".into(),
+            age: 60,
+            threshold: 0.35,
+            steps: vec![
+                Step {
+                    pixels: 256,
+                    share: 1.0,
+                },
+                Step {
+                    pixels: 512,
+                    share: 0.25,
+                },
+            ],
+            reach: Some(Reach::About(400)),
+        }
+    }
+
     #[test]
     fn checks_what_comes_from_elsewhere() {
         let telemetry = Telemetry {
             game_loop: Some(LoopSample::default()),
             phones: vec![phone("Anna ä"), Phone::default()],
             sailors: vec![sailor("deck")],
+            sounding: Some(sounding()),
         };
         assert_eq!(telemetry.check(), Ok(()));
         assert_eq!(Telemetry::default().check(), Ok(()));
@@ -153,6 +227,37 @@ mod tests {
             },
             Telemetry {
                 sailors: vec![sailor("<script>")],
+                ..telemetry.clone()
+            },
+            Telemetry {
+                sounding: Some(Sounding {
+                    display: "<b>".into(),
+                    ..sounding()
+                }),
+                ..telemetry.clone()
+            },
+            Telemetry {
+                sounding: Some(Sounding {
+                    steps: vec![Step::default(); MAX_STEPS + 1],
+                    ..sounding()
+                }),
+                ..telemetry.clone()
+            },
+            Telemetry {
+                sounding: Some(Sounding {
+                    threshold: f32::NAN,
+                    ..sounding()
+                }),
+                ..telemetry.clone()
+            },
+            Telemetry {
+                sounding: Some(Sounding {
+                    steps: vec![Step {
+                        pixels: 1,
+                        share: 1.5,
+                    }],
+                    ..sounding()
+                }),
                 ..telemetry.clone()
             },
         ];
@@ -182,8 +287,10 @@ mod tests {
                 ..phone("Bo")
             }],
             sailors: vec![sailor("deck")],
+            sounding: Some(sounding()),
         };
         let json = serde_json::to_string(&telemetry).unwrap();
+        assert!(json.contains(r#""reach":{"about":400}"#), "{json}");
         assert_eq!(serde_json::from_str::<Telemetry>(&json).unwrap(), telemetry);
     }
 }
