@@ -1,0 +1,141 @@
+# Hardening
+
+Status: planned
+
+The [security review of 2026-12-15](../security/2026-12-15-review.md)
+found no injection, sandbox escape or way around authentication, but
+several ways to stop a game from outside: from the internet, from a
+phone, from the LAN and from a display. This plan closes them, the worst
+first. Background: harbour and gangway
+([ADR 18](../adr/0018-controllers-over-webrtc-through-harbour-and-gangway.md),
+[ADR 31](../adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)),
+sailors finding the captain
+([ADR 29](../adr/0029-sailors-find-the-captain-through-harbour.md)), the
+[protocol](../protocol.md).
+
+Each part starts with a test that fails on the attack, as for any bug.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Finding | Status |
+| --- | --- | --- | --- |
+| 1 | Phones that never come aboard | 1, high | open |
+| 2 | One ticket per connection | 2, medium | open |
+| 3 | Sailors' connections bounded | 3, medium | open |
+| 4 | Lines from the display bounded | 4, medium | open |
+| 5 | Slow requests at harbour | 5, low | open |
+| 6 | What a phone makes others do | 6, 7, low | open |
+| 7 | Scratch directory and plain HTTP | 8, low | open |
+| 8 | Docs | | open |
+
+## 1. Phones that never come aboard
+
+Status: open
+
+Goal: nobody fills gangway's 64 places for phones with phones that never
+play.
+
+- A phone has a deadline, some 15 s from its answer, to open its
+  channels and say a valid hello; otherwise gangway lets it go and frees
+  its place. ICE that never fails no longer holds a place.
+- gangway holds at most a few phones per remote address (a /64 for
+  IPv6), more than a family on one NAT needs, far fewer than 64.
+- harbour counts offers per /64, as `office::sender` already does for
+  logins, not per address.
+- Tests: an offer without candidates is let go after the deadline and its
+  place is free again; a phone that connects and never says hello the
+  same; a phone that says hello in time stays; the limit per address;
+  harbour's limit for addresses of one /64.
+
+## 2. One ticket per connection
+
+Status: open
+
+Goal: one phone cannot push the others' tickets out.
+
+- Only the first hello of a connection takes a ticket; a later one with
+  another ticket is refused or ignored, the connection kept as it is.
+- When gangway has too many tickets, the one used longest ago goes, not
+  the oldest.
+- Tests: a second hello with another ticket takes no player; many
+  connections each with a ticket still keep a ticket that was used
+  recently.
+
+## 3. Sailors' connections bounded
+
+Status: open
+
+Goal: a machine in the LAN cannot fill the captain's memory or threads.
+
+- What a sailor sends has a frame limit of its own, a few KiB, as all
+  its reports are small; `MAX_FRAME` stays for what the captain sends.
+- The captain takes a bounded number of connections at once, in all and
+  per address, and a connection must say its hello within a deadline.
+- Tests: a frame over the limit ends the connection before its bytes are
+  taken; connections over the limit are closed at once; a slow hello is
+  let go; sailors as before still log in.
+
+## 4. Lines from the display bounded
+
+Status: open
+
+Goal: a display cannot fill the captain's memory with a line that never
+ends.
+
+- The answers to `SIZE` and to reads are read with a limit on the line
+  (some 64 bytes for `SIZE`, some 32 for `PX x y rrggbb`), and the
+  sounding's deadline counts while a line is read, not only between
+  lines.
+- Tests: a display that sends without a newline gives a size error, and
+  a sounding error, in bounded time and memory; drydock as before.
+
+## 5. Slow requests at harbour
+
+Status: open
+
+Goal: one host cannot hold harbour's 256 requests with slow bodies.
+
+- To be decided in the part: bodies read with a short deadline before a
+  request counts, or requests counted per client as well; or, if that
+  costs too much, the deployment docs say that harbour sits behind a
+  proxy that buffers bodies.
+- Tests: slow bodies from one client leave room for others, as the
+  decision has it.
+
+## 6. What a phone makes others do
+
+Status: open
+
+Goal: a phone cannot make the captain load from GitHub or call harbour
+at the rate of its messages.
+
+- A game that follows a branch is loaded again at most once a minute when
+  its lobby opens; when the load fails, the last good version stays on
+  offer.
+- `End(ticket)` goes to harbour only for a ticket of the right form, and
+  a phone has only a few tries.
+- Tests: opening and leaving again and again loads the game once a
+  minute at most; a failed load keeps the game on offer; a ticket of the
+  wrong form calls nobody; the tries per phone end.
+
+## 7. Scratch directory and plain HTTP
+
+Status: open
+
+Goal: the two hardening points of the review.
+
+- harbour checks a game in a directory of its own with a random name and
+  mode 0700, made so that it cannot already exist.
+- The harbour URL of the sailor and of the captain is `https://`, except
+  for loopback, which tests and development use.
+- Tests: the scratch directory's mode and name; an `http://` URL to
+  another host is refused, one to loopback taken.
+
+## 8. Docs
+
+Status: open
+
+- [protocol.md](../protocol.md): the new limits and deadlines (phones,
+  sailors, display lines, operator tickets).
+- The review gets a line for each finding saying in which part it was
+  closed.
