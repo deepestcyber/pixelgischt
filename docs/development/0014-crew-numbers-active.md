@@ -1,6 +1,6 @@
 # The crew's numbers
 
-Status: planned
+Status: active
 
 The players and harbour see three numbers side by side: how many pixels
 the scene asks for, how many pixels a second the crew sends, and the
@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The scene's pixels | open |
+| 1 | The scene's pixels | done |
 | 2 | The crew's numbers in the captain | open |
 | 3 | The phone's line | open |
 | 4 | harbour: statistics page and office | open |
@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. The scene's pixels
 
-Status: open
+Status: done
 
 Goal: the captain knows how many pixels a round of the scene sends.
 
@@ -39,6 +39,30 @@ Goal: the captain knows how many pixels a round of the scene sends.
 - Tests: sprites alone, overlapping, partly off the display; a lantern
   over the map, two lanterns adding up, a lantern where there is no
   world; the time it takes on a large display.
+
+Built: `Chart::scene(now, size)`.
+
+- The chart keeps each image's frames decoded beside its order, to count
+  by. Sprites drawn whole count their opaque pixels on the display, once
+  each, with the frame they show at `now` (animation, `Frame`) and gone
+  once expired or animated away; overlapping sprites count each, as each
+  is sent.
+- The lit world goes as the sailors light it: each lantern's area with
+  the lanterns that meet it, a pixel in the first area it lies in, light
+  at or above `DIM`, where there is a dark sprite or a map tile and no
+  sprite drawn whole. Its light is added, the expected copies a round.
+- Shared with the sailor rather than copied: `Animation` (the frame at a
+  time) moved to `pixelgischt::motion`, the map's colour at a pixel to
+  `pixelgischt::protocol::tile_at`.
+- Time: 20 ms in a release build on 1920 × 1080 with a full map, 20
+  lanterns of spread 40 and strength 3 and 200 sprites (about 600 000
+  pixels); 0.6 s unoptimised. A full pass, no coarse grid.
+- Tests: sprites alone, half transparent, overlapping, partly and wholly
+  off the display, moving off; the frame shown, animated away, expired;
+  dark sprites without light; one lantern against `strength · 2π ·
+  spread²`, two apart and in one place, in a corner, covered by a
+  sprite, following a sprite and gone with it; no world, an empty map,
+  a dark sprite lit.
 
 ## 2. The crew's numbers in the captain
 

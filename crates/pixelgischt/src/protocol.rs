@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::Color;
 use crate::image::{Image, ImageError};
 
 /// The protocol version this library speaks.
@@ -52,6 +53,32 @@ pub fn check_sailor_name(name: &str) -> Result<(), String> {
 
 /// A map cell without a tile.
 pub const NO_TILE: u16 = u16::MAX;
+
+/// The colour at display pixel `x`, `y` of a map of `columns` × `rows`
+/// `cells` with the tile set `tiles`: of the tile there, `None` where there
+/// is no tile, the tile is transparent or the pixel lies off the map.
+pub fn tile_at(
+    columns: u32,
+    rows: u32,
+    cells: &[u16],
+    tiles: &[Image],
+    x: i64,
+    y: i64,
+) -> Option<Color> {
+    let first = tiles.first()?;
+    let (width, height) = (i64::from(first.width()), i64::from(first.height()));
+    if x < 0 || y < 0 {
+        return None;
+    }
+    let (column, row) = (x / width, y / height);
+    if column >= i64::from(columns) || row >= i64::from(rows) {
+        return None;
+    }
+    let tile = *cells.get((row * i64::from(columns) + column) as usize)?;
+    let frame = tiles.get(usize::from(tile))?;
+    // Within the tile: both below its size, which fits u32.
+    frame.get((x % width) as u32, (y % height) as u32)
+}
 
 /// The most cells a map has (ADR 26): a display of 1920×1080 at 2 pixels
 /// a tile, and some.

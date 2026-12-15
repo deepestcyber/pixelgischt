@@ -17,7 +17,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use pixelgischt::light::{self, Light};
-use pixelgischt::protocol::{self, End, MAX_CELLS, NO_TILE, Order, SILENCE};
+use pixelgischt::motion::Animation;
+use pixelgischt::protocol::{self, MAX_CELLS, NO_TILE, Order, SILENCE};
 use pixelgischt::{Color, Image, Trajectory};
 
 use crate::battery::Battery;
@@ -33,33 +34,6 @@ pub const REDRAW: u64 = 100_000;
 /// How long a sprite that went by itself is remembered: orders the captain
 /// sent before it knew are ignored rather than counted as errors.
 const REMEMBERED: u64 = SILENCE.as_micros() as u64;
-
-/// An animation: from frame 0 at `t`, `fps` frames a second, then `end`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Animation {
-    t: u64,
-    fps: f32,
-    end: End,
-}
-
-impl Animation {
-    /// The frame at `now` of an image with `frames` frames, `None` once an
-    /// animation ending in [`End::Remove`] is over.
-    fn frame(&self, now: u64, frames: u32) -> Option<u32> {
-        let since = now.saturating_sub(self.t) as f64 / 1e6;
-        let step = (since * f64::from(self.fps)).floor();
-        let last = frames.saturating_sub(1);
-        if step <= f64::from(last) {
-            // Within 0..=last, so it fits.
-            return Some(step as u32);
-        }
-        match self.end {
-            End::Remove => None,
-            End::Hold => Some(last),
-            End::Loop => Some((step % f64::from(frames.max(1))) as u32),
-        }
-    }
-}
 
 /// A sprite as the captain ordered it.
 #[derive(Clone, Debug)]
@@ -608,18 +582,7 @@ fn tile_at(map: Option<&Map>, images: &HashMap<u32, Vec<Image>>, x: i64, y: i64)
 /// The colour of `map` at display pixel `x`, `y`, with its tile set
 /// `tiles`.
 fn tile_in(map: &Map, tiles: &[Image], x: i64, y: i64) -> Option<Color> {
-    let (width, height) = (i64::from(tiles[0].width()), i64::from(tiles[0].height()));
-    if x < 0 || y < 0 {
-        return None;
-    }
-    let (column, row) = (x / width, y / height);
-    if column >= i64::from(map.columns) || row >= i64::from(map.rows) {
-        return None;
-    }
-    let tile = map.cells[(row * i64::from(map.columns) + column) as usize];
-    let frame = tiles.get(usize::from(tile))?;
-    // Within the tile: both below its size, which fits u32.
-    frame.get((x % width) as u32, (y % height) as u32)
+    protocol::tile_at(map.columns, map.rows, &map.cells, tiles, x, y)
 }
 
 /// Velocities must be numbers.
@@ -636,7 +599,7 @@ mod tests {
     use super::*;
     use crate::battery::tests::{battery, salvo, solid};
     use crate::fleet::Fleet;
-    use pixelgischt::protocol::ProtocolError;
+    use pixelgischt::protocol::{End, ProtocolError};
     use pixelgischt::test_pattern;
 
     /// The test battery holds two sprites of its own; the captain's start at
@@ -703,26 +666,6 @@ mod tests {
             let (image, at) = self.battery.sprite(slot);
             (image.drawn().count(), at)
         }
-    }
-
-    #[test]
-    fn animations() {
-        let at = |end| Animation {
-            t: 1_000_000,
-            fps: 10.0,
-            end,
-        };
-        let remove = at(End::Remove);
-        assert_eq!(remove.frame(0, 3), Some(0));
-        assert_eq!(remove.frame(1_000_000, 3), Some(0));
-        assert_eq!(remove.frame(1_150_000, 3), Some(1));
-        assert_eq!(remove.frame(1_299_999, 3), Some(2));
-        assert_eq!(remove.frame(1_300_000, 3), None);
-        assert_eq!(at(End::Hold).frame(9_000_000, 3), Some(2));
-        assert_eq!(at(End::Loop).frame(1_300_000, 3), Some(0));
-        assert_eq!(at(End::Loop).frame(1_450_000, 3), Some(1));
-        // A single frame.
-        assert_eq!(at(End::Loop).frame(1_450_000, 1), Some(0));
     }
 
     #[test]
