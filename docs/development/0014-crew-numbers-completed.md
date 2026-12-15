@@ -1,6 +1,6 @@
 # The crew's numbers
 
-Status: active
+Status: completed
 
 The players and harbour see three numbers side by side: how many pixels
 the scene asks for, how many pixels a second the crew sends, and the
@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | The crew's numbers in the captain | done |
 | 3 | The phone's line | done |
 | 4 | harbour: statistics page and office | done |
-| 5 | Docs | open |
+| 5 | Docs | done |
 
 ## 1. The scene's pixels
 
@@ -162,9 +162,13 @@ Built:
 
 ## 5. Docs
 
-Status: open
+Status: done
 
 - [concept.md](../concept.md): the numbers players see; games stay
   blind.
 - [protocol.md](../protocol.md): the phone's message, the stats' and
   telemetry's fields.
+
+Built: concept.md, after the soundings: what people see and the games
+do not, the scene, rate and reach, the mark. protocol.md: the phone's
+`crew` message, `numbers` in `POST /api/stats` and `POST /api/telemetry`.

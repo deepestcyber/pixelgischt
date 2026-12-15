@@ -274,6 +274,15 @@ opened by the page, with JSON messages
     messages like a picture's, named `icon:` and the game's id; no
     picture's name has a colon. Icons still waiting when it changes are
     not sent.
+  - `{"crew":{"scene":42000,"rate":812345,"reach":{"about":30500},"sounded":130}}`:
+    the crew's numbers
+    ([ADR 37](adr/0037-players-and-harbour-see-the-crews-numbers.md)),
+    from the captain's statistics, after the welcome once they came and
+    whenever they change, at most every 2 s: the scene's pixels a round,
+    the crew's pixels a second, the reach of the last sounding
+    (`{"less":n}`, `{"about":n}`, `{"all":n}`, `null` before the first or
+    without steps) and the seconds since it (`null` before the first).
+    The page shows them in one line for everyone, not only players.
   - `{"layout":"battle"}` (`null` for none): the layout to show, after
     each `game` and when it changes; for a phone without a motion sensor
     the fallback of a layout with a wheel.
@@ -362,9 +371,9 @@ time a lobby opens for it ([ADR 30](adr/0030-games-on-offer-kept-in-harbour.md))
 | `POST /api/answer/ID` | 200; 404 when the phone no longer waits, or its offer went to another installation; 403 without a session |
 | `POST /api/crew` | the captain posts `{"address":"HOST:PORT"}`, where sailors reach it, written as a display's address: 200; 400 for a bad address; 403 without a session. harbour keeps it while it runs, so the captain posts it every minute, and at once when it changed |
 | `GET /api/crew/INSTALLATION` | for anyone, as sailors run by anyone ask: 200 with `{"address":...,"pin":"sha256:..."}`, the address `null` while the captain has not posted it, the pin that of the installation's key; 404 for an installation that is not there or has no key |
-| `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s: 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without a session |
+| `POST /api/stats` | gangway posts the `Stats` it got from the captain, as JSON, at most every 5 s, with the crew's `numbers` as the phones get them (`{"scene":…,"rate":…,"reach":…,"sounded":…}`, [ADR 37](adr/0037-players-and-harbour-see-the-crews-numbers.md)): 200; 400 for what does not fit (improper sailor names, more than 100 sailors or 200 totals, a display or game name over 64 bytes); 403 without a session |
 | `GET /api/stats` | the `Stats` posted last, with `age` in seconds; `null` before any came |
-| `POST /api/telemetry` | gangway posts the `Telemetry` it got from the captain ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)), as JSON, at most every 5 s: the game loop's last second, each connected phone's last second with its name and last report, each sailor's last watch, and the last sounding of the display ([ADR 36](adr/0036-the-captain-takes-soundings-of-the-display.md)) or `null`: `{"display":"hall","age":120,"threshold":0.35,"steps":[{"pixels":768,"share":0.97},{"pixels":2048,"share":0.2}],"reach":{"about":1500}}`, `age` in seconds as it left the captain, shares from 0 to 1, the steps by size, `reach` `{"less":n}`, `{"about":n}`, `{"all":n}` or `null`. 200; 400 for what does not fit (more than 64 phones or 100 sailors, improper sailor names, player names over 16 characters or with control characters, a sounding with an improper display name, more than 40 steps or a share outside 0 to 1); 403 without a session. harbour keeps only the latest per installation, in memory, and shows it to admins on `/admin/installations/{name}/telemetry`; there is no public read |
+| `POST /api/telemetry` | gangway posts the `Telemetry` it got from the captain ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)), as JSON, at most every 5 s: the game loop's last second, each connected phone's last second with its name and last report, each sailor's last watch, the crew's `numbers` as with the statistics, and the last sounding of the display ([ADR 36](adr/0036-the-captain-takes-soundings-of-the-display.md)) or `null`: `{"display":"hall","age":120,"threshold":0.35,"steps":[{"pixels":768,"share":0.97},{"pixels":2048,"share":0.2}],"reach":{"about":1500}}`, `age` in seconds as it left the captain, shares from 0 to 1, the steps by size, `reach` `{"less":n}`, `{"about":n}`, `{"all":n}` or `null`. 200; 400 for what does not fit (more than 64 phones or 100 sailors, improper sailor names, player names over 16 characters or with control characters, a sounding with an improper display name, more than 40 steps or a share outside 0 to 1); 403 without a session. harbour keeps only the latest per installation, in memory, and shows it to admins on `/admin/installations/{name}/telemetry`; there is no public read |
 | `GET /stats` | the public page with the statistics; it reloads every 10 s and says so when they are a minute old |
 
 Admins work in harbour's office, the HTML pages under `/admin`, logged in

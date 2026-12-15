@@ -49,9 +49,17 @@ that share falls under the **threshold**, the share of a sprite people need to r
 35 %, from a perception test with fog of noise and patterns (`tools/perception/`). The size there
 is the **reach**: how many pixels the crew keeps recognisable against the fog of the moment. A
 sounding takes about 8 seconds, at start and then every 15 minutes in place of the figurehead; a
-lobby opened meanwhile ends it. Its result goes to the log, the trace and harbour's office, for
-admins, not to the games. A display that does not answer reads gives no sounding.
-`--sound-every MINUTES` (0 for none) and `--sound-threshold PERCENT` set them.
+lobby opened meanwhile ends it. Its result goes to the log, the trace and harbour's office. A
+display that does not answer reads gives no sounding. `--sound-every MINUTES` (0 for none) and
+`--sound-threshold PERCENT` set them.
+
+People see what the games do not
+([ADR 37](adr/0037-players-and-harbour-see-the-crews-numbers.md)). Every phone shows one line
+with the crew's numbers, and harbour shows them on its public statistics page and in the office:
+the **scene**, the pixels a round of what is shown (sprites drawn whole, and the lit world weighed
+by its light); the crew's pixels a second; and the reach with the age of its sounding. A scene
+larger than the reach fades into the fog, and the line marks it. Players may bring a sailor or
+choose a smaller game; the game interface gets none of these numbers.
 
 ## Sprites and images
 
