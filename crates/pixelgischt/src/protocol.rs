@@ -22,6 +22,10 @@ pub const VERSION: u32 = 1;
 /// display.
 pub const MAX_FRAME: usize = 64 << 20;
 
+/// The largest frame a sailor sends, in bytes: its reports are all small,
+/// so that a captain need not take more from anyone who connects.
+pub const MAX_REPORT: usize = 4 << 10;
+
 /// How often a sailor sends [`Report::Ping`], at the least.
 pub const PING_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -287,12 +291,31 @@ pub fn write_raw(out: &mut impl Write, bytes: &[u8]) -> Result<(), ProtocolError
 
 /// Reads one frame. `None` when the connection ended between frames.
 pub fn read_frame<M: DeserializeOwned>(input: &mut impl Read) -> Result<Option<M>, ProtocolError> {
-    read_raw(input)?.map(|bytes| decode(&bytes)).transpose()
+    read_frame_within(input, MAX_FRAME)
+}
+
+/// Reads one frame of at most `max` bytes; a larger one is refused before
+/// its bytes are taken. `None` when the connection ended between frames.
+pub fn read_frame_within<M: DeserializeOwned>(
+    input: &mut impl Read,
+    max: usize,
+) -> Result<Option<M>, ProtocolError> {
+    read_raw_within(input, max)?
+        .map(|bytes| decode(&bytes))
+        .transpose()
 }
 
 /// Reads one frame without decoding it: the encoded message. `None` when the
 /// connection ended between frames.
 pub fn read_raw(input: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError> {
+    read_raw_within(input, MAX_FRAME)
+}
+
+/// The same, for a frame of at most `max` bytes.
+pub fn read_raw_within(
+    input: &mut impl Read,
+    max: usize,
+) -> Result<Option<Vec<u8>>, ProtocolError> {
     let mut header = [0; 4];
     let mut filled = 0;
     while filled < header.len() {
@@ -305,7 +328,7 @@ pub fn read_raw(input: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError>
         }
     }
     let len = u32::from_le_bytes(header) as usize;
-    if len > MAX_FRAME {
+    if len > max.min(MAX_FRAME) {
         return Err(ProtocolError::TooLarge(len));
     }
     let mut bytes = vec![0; len];
@@ -570,6 +593,33 @@ mod tests {
         assert!(matches!(
             read_frame::<Order>(&mut &header[..]),
             Err(ProtocolError::TooLarge(len)) if len == MAX_FRAME + 1
+        ));
+    }
+
+    #[test]
+    fn a_frame_over_a_smaller_limit_is_refused_before_reading_it() {
+        let hello = Report::Hello {
+            version: VERSION,
+            seed: 1,
+            name: "deck".into(),
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &hello).unwrap();
+        assert_eq!(
+            read_frame_within::<Report>(&mut &wire[..], MAX_REPORT).unwrap(),
+            Some(hello)
+        );
+        // Only the header: the body is never asked for.
+        let header = u32::try_from(MAX_REPORT + 1).unwrap().to_le_bytes();
+        assert!(matches!(
+            read_frame_within::<Report>(&mut &header[..], MAX_REPORT),
+            Err(ProtocolError::TooLarge(len)) if len == MAX_REPORT + 1
+        ));
+        // A limit over the largest frame is the largest frame.
+        let header = u32::try_from(MAX_FRAME + 1).unwrap().to_le_bytes();
+        assert!(matches!(
+            read_raw_within(&mut &header[..], usize::MAX),
+            Err(ProtocolError::TooLarge(_))
         ));
     }
 

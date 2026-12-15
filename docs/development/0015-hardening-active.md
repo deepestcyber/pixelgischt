@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- | --- |
 | 1 | Phones that never come aboard | 1, high | done |
 | 2 | One ticket per connection | 2, medium | done |
-| 3 | Sailors' connections bounded | 3, medium | open |
+| 3 | Sailors' connections bounded | 3, medium | done |
 | 4 | Lines from the display bounded | 4, medium | open |
 | 5 | Slow requests at harbour | 5, low | open |
 | 6 | What a phone makes others do | 6, 7, low | open |
@@ -88,7 +88,7 @@ page takes none, a ticket taken lately outlasts older ones.
 
 ## 3. Sailors' connections bounded
 
-Status: open
+Status: done
 
 Goal: a machine in the LAN cannot fill the captain's memory or threads.
 
@@ -99,6 +99,22 @@ Goal: a machine in the LAN cannot fill the captain's memory or threads.
 - Tests: a frame over the limit ends the connection before its bytes are
   taken; connections over the limit are closed at once; a slow hello is
   let go; sailors as before still log in.
+
+Built: `protocol::MAX_REPORT`, 4 KiB, and `read_frame_within`; the
+captain reads everything a sailor sends with it, and refuses a larger
+frame on its header, before taking its bytes. The muster moved from the
+captain's `main` into `captain::muster`, with `Limits`. Connections not
+yet welcomed: at most 64 at once (`MAX_WAITING`), 16 from one address
+(`MAX_WAITING_FROM`); one over them is closed at once. Each has 10 s
+(`HAIL`) from being taken to being welcomed, handshake included; a watch
+closes it then, which also ends a frame that trickles in. Once welcomed,
+a sailor no longer counts against its address, so a machine may run as
+many sailors as it likes; the crew takes at most 512 (`MAX_SAILORS`), and
+a sailor over them is refused with a reason. `sailor::serve` asks the
+muster whether a sailor may join before it joins the crew. Tests for
+each, and that a welcomed sailor stays; each fails with its limit taken
+out. The statistics and the telemetry already send the first 100 sailors
+only.
 
 ## 4. Lines from the display bounded
 

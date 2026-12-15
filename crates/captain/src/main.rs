@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use clap::Parser;
 use pixelgischt::display;
-use pixelgischt::protocol::SILENCE;
 
 use ::gangway::dock::{Dock, DockError};
 use captain::bridge::{self, Bridge, Displays, Pace, Soundings};
@@ -18,13 +17,12 @@ use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
 use captain::key;
 use captain::logbook::Logbook;
+use captain::muster;
 use captain::position::{self, Given, Position};
 use captain::quarters::{Berth, Quarters, Rules};
-use captain::sailor;
 use captain::sounding;
 use captain::stats;
 use captain::stowage::{self, Stowage};
-use pixelgischt::link::{Captain, Link, LinkError};
 use pixelgischt::loader::Loader;
 use pixelgischt::login::{pin, write_key, write_pin};
 use pixelgischt::manifest::Manifest;
@@ -223,7 +221,17 @@ fn main() -> anyhow::Result<()> {
         let tls_only = config.harbour.is_some();
         thread::Builder::new()
             .name("muster".into())
-            .spawn(move || welcome(muster, &sailors, tls_only, &crew, &logbook, &stop))
+            .spawn(move || {
+                muster::welcome(
+                    muster,
+                    &sailors,
+                    tls_only,
+                    &crew,
+                    &logbook,
+                    &stop,
+                    muster::Limits::default(),
+                )
+            })
             .context("starting the muster thread")?;
     }
     {
@@ -273,67 +281,6 @@ fn main() -> anyhow::Result<()> {
     };
     bridge::command(&bridge, &mut quarters);
     Ok(())
-}
-
-/// Serves every sailor that logs in, each in a thread of its own; turns
-/// away those without TLS when `tls_only`.
-fn welcome(
-    muster: TcpListener,
-    sailors: &Captain,
-    tls_only: bool,
-    crew: &Arc<Crew>,
-    logbook: &Arc<Logbook>,
-    stop: &Arc<AtomicBool>,
-) {
-    for stream in muster.incoming() {
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(e) => {
-                eprintln!("captain: accepting a sailor: {e}");
-                continue;
-            }
-        };
-        let peer = stream
-            .peer_addr()
-            .map_or_else(|_| "?".to_string(), |a| a.to_string());
-        let (crew, logbook, stop, sailors) = (
-            Arc::clone(crew),
-            Arc::clone(logbook),
-            Arc::clone(stop),
-            sailors.clone(),
-        );
-        let spawned = thread::Builder::new()
-            .name(format!("sailor-{peer}"))
-            .spawn(move || {
-                // The handshake, too, may not take longer than silence.
-                let link = stream
-                    .set_read_timeout(Some(SILENCE))
-                    .and_then(|()| stream.set_write_timeout(Some(SILENCE)))
-                    .map_err(LinkError::from)
-                    .and_then(|()| Link::from_sailor(stream, &sailors));
-                let link = match link {
-                    Ok(link) => link,
-                    Err(e) => return eprintln!("captain: sailor {peer}: {e}"),
-                };
-                if tls_only && !link.is_tls() {
-                    if let Err(e) = sailor::refuse_plain(link, SILENCE) {
-                        eprintln!("captain: sailor {peer}: {e}");
-                    }
-                    return;
-                }
-                // Batches may take longer to go out than a sailor's silence.
-                let _ = link.socket().set_write_timeout(None);
-                let plain = if link.is_tls() { "" } else { ", without TLS" };
-                println!("captain: sailor {peer} logs in{plain}");
-                match sailor::serve(link, &crew, &logbook, SILENCE, &stop) {
-                    Ok(()) => println!("captain: sailor {peer} done"),
-                    Err(e) => eprintln!("captain: sailor {peer}: {e}"),
-                }
-            });
-        if let Err(e) = spawned {
-            eprintln!("captain: starting a sailor thread: {e}");
-        }
-    }
 }
 
 /// The first display that answers, asked for its size: waits until there

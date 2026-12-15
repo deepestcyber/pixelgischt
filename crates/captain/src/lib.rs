@@ -10,6 +10,7 @@ pub mod gangway;
 pub mod input;
 pub mod key;
 pub mod logbook;
+pub mod muster;
 pub mod position;
 pub mod quarters;
 pub mod sailor;

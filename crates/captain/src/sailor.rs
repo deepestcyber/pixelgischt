@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use pixelgischt::link::Link;
 use pixelgischt::protocol::{
-    Order, ProtocolError, Report, VERSION, check_sailor_name, read_frame, write_frame,
+    MAX_REPORT, Order, ProtocolError, Report, VERSION, check_sailor_name, read_frame_within,
+    write_frame,
 };
 
 use crate::crew::{Crew, Joined, SailorId};
@@ -32,6 +33,8 @@ pub enum SailorError {
     Name(String),
     #[error("the sailor said Hello again")]
     HelloAgain,
+    #[error("the crew is full")]
+    Full,
     #[error("the sailor fell silent")]
     Silent,
     #[error("the sailor came without TLS, which is not taken with harbour")]
@@ -47,12 +50,15 @@ impl From<io::Error> for SailorError {
 /// Serves the sailor on `link` until `stop` is set, the sailor closes the
 /// connection, or it falls `silent` that long:
 /// [`SILENCE`](pixelgischt::protocol::SILENCE), shorter in tests. The sailor
-/// draws on the crew's display, and is told when the crew moves.
+/// draws on the crew's display, and is told when the crew moves. `board`
+/// is asked once its hello is right whether it may join; when not, it is
+/// refused. What it sends is at most [`MAX_REPORT`] bytes a frame.
 pub fn serve(
     link: Link,
     crew: &Crew,
     logbook: &Logbook,
     silent: Duration,
+    board: &dyn Fn() -> bool,
     stop: &AtomicBool,
 ) -> Result<(), SailorError> {
     link.socket().set_read_timeout(Some(silent))?;
@@ -66,7 +72,7 @@ pub fn serve(
         out.flush()?;
         Ok(())
     };
-    let (seed, name) = match read_frame::<Report>(&mut input).map_err(silence)? {
+    let (seed, name) = match read_frame_within::<Report>(&mut input, MAX_REPORT).map_err(silence)? {
         Some(Report::Hello { version, .. }) if version != VERSION => {
             refuse(format!("protocol version {VERSION} only"))?;
             return Err(SailorError::Version(version));
@@ -80,6 +86,10 @@ pub fn serve(
         },
         _ => return Err(SailorError::NoHello),
     };
+    if !board() {
+        refuse("the crew is full; try again later".into())?;
+        return Err(SailorError::Full);
+    }
     // Joined first, so that a move of the crew after the welcome reaches
     // the sailor.
     let joined = crew.join(seed, &name);
@@ -137,7 +147,7 @@ pub fn refuse_plain(link: Link, silent: Duration) -> Result<(), SailorError> {
     // Read first: closing on an unread Hello may reset the connection
     // before the sailor reads the reason.
     if !matches!(
-        read_frame::<Report>(&mut input).map_err(silence)?,
+        read_frame_within::<Report>(&mut input, MAX_REPORT).map_err(silence)?,
         Some(Report::Hello { .. })
     ) {
         return Err(SailorError::NoHello);
@@ -165,7 +175,7 @@ fn listen(
     (id, name): (SailorId, &str),
 ) -> Result<(), SailorError> {
     loop {
-        match read_frame::<Report>(input).map_err(silence)? {
+        match read_frame_within::<Report>(input, MAX_REPORT).map_err(silence)? {
             None => return Ok(()),
             Some(Report::Ping { sent }) => {
                 let mut out = lock(out);
@@ -243,7 +253,7 @@ fn silence(e: ProtocolError) -> SailorError {
 mod tests {
     use super::*;
     use crate::crew::Station;
-    use pixelgischt::protocol::Watch;
+    use pixelgischt::protocol::{Watch, read_frame};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::time::Instant;
@@ -283,6 +293,7 @@ mod tests {
                 &crew,
                 &logbook,
                 Duration::from_millis(200),
+                &|| true,
                 &stop,
             )
         });
