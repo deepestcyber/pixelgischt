@@ -1,7 +1,10 @@
 //! What an installation's captain measured (ADR 34), made ready for the
 //! office: its live page and the summary on the installation's page.
 
+use pixelgischt::stats::Numbers;
 use pixelgischt::telemetry::{self, Reach, Spread, Telemetry};
+
+use crate::pages::count;
 
 /// The captain's numbers are stale after this many seconds without news;
 /// gangway posts them every 5 seconds.
@@ -16,6 +19,46 @@ pub struct Live {
     pub phones: Vec<Phone>,
     pub sailors: Vec<Sailor>,
     pub sounding: Option<Sounding>,
+    pub crew: Crew,
+}
+
+/// The crew's numbers (ADR 37), ready to show.
+pub struct Crew {
+    /// The scene's pixels a round.
+    pub scene: String,
+    /// The crew's pixels a second.
+    pub rate: String,
+    pub reach: String,
+    /// How long ago the last sounding was taken: `12 min ago`, `–`.
+    pub sounded: String,
+    /// Whether the scene is larger than the reach: it fades into the fog.
+    pub over: bool,
+}
+
+/// The crew's `numbers`, from statistics or telemetry `age` seconds old.
+pub fn crew(numbers: &Numbers, age: u64) -> Crew {
+    let limit = numbers.reach.map(|r| match r {
+        Reach::Less(n) | Reach::About(n) | Reach::All(n) => n,
+    });
+    Crew {
+        scene: format!("{} px", count(numbers.scene)),
+        rate: format!("{} px/s", count(numbers.rate)),
+        reach: reach(numbers.reach),
+        sounded: numbers
+            .sounded
+            .map_or_else(|| "–".into(), |s| ago(s.saturating_add(age))),
+        over: limit.is_some_and(|limit| numbers.scene > limit),
+    }
+}
+
+/// A reach: `about 30.5 k px`; `–` for none.
+fn reach(reach: Option<Reach>) -> String {
+    match reach {
+        Some(Reach::Less(n)) => format!("under {} px", count(n)),
+        Some(Reach::About(n)) => format!("about {} px", count(n)),
+        Some(Reach::All(n)) => format!("all {} px", count(n)),
+        None => "–".into(),
+    }
 }
 
 /// The last sounding of the display (ADR 36).
@@ -126,6 +169,7 @@ pub fn live(telemetry: &Telemetry, age: u64) -> Live {
                 round: s.watch.round.map_or_else(|| "–".into(), ms),
             })
             .collect(),
+        crew: crew(&telemetry.numbers, age),
         sounding: telemetry.sounding.as_ref().map(|s| sounding(s, age)),
     }
 }
@@ -136,12 +180,7 @@ fn sounding(s: &telemetry::Sounding, age: u64) -> Sounding {
         display: s.display.clone(),
         taken: ago(s.age.saturating_add(age)),
         threshold: percent(s.threshold),
-        reach: match s.reach {
-            Some(Reach::Less(n)) => format!("under {n} px"),
-            Some(Reach::About(n)) => format!("about {n} px"),
-            Some(Reach::All(n)) => format!("all {n} px"),
-            None => "–".into(),
-        },
+        reach: reach(s.reach),
         steps: s
             .steps
             .iter()
@@ -303,6 +342,52 @@ mod tests {
     }
 
     #[test]
+    fn the_crews_numbers_are_made_ready_to_show() {
+        let numbers = Numbers {
+            scene: 42_000,
+            rate: 812_345,
+            reach: Some(Reach::About(30_500)),
+            sounded: Some(100),
+        };
+        let c = crew(&numbers, 30);
+        assert_eq!(
+            (
+                c.scene.as_str(),
+                c.rate.as_str(),
+                c.reach.as_str(),
+                c.sounded.as_str()
+            ),
+            ("42.0 k px", "812.3 k px/s", "about 30.5 k px", "2 min ago")
+        );
+        assert!(c.over);
+        let under = crew(
+            &Numbers {
+                scene: 30_500,
+                ..numbers
+            },
+            0,
+        );
+        assert!(!under.over);
+        let none = crew(&Numbers::default(), 0);
+        assert_eq!((none.reach.as_str(), none.sounded.as_str()), ("–", "–"));
+        assert!(!none.over);
+        // A sounding without steps: its age, no reach, nothing over.
+        let empty = crew(
+            &Numbers {
+                scene: 1,
+                sounded: Some(5),
+                ..Numbers::default()
+            },
+            0,
+        );
+        assert_eq!(
+            (empty.reach.as_str(), empty.sounded.as_str()),
+            ("–", "5 s ago")
+        );
+        assert!(!empty.over);
+    }
+
+    #[test]
     fn a_sounding_tells_its_reach_and_age() {
         let reach = |reach| {
             let s = telemetry::Sounding {
@@ -312,7 +397,7 @@ mod tests {
             sounding(&s, 0).reach
         };
         assert_eq!(reach(Some(Reach::Less(256))), "under 256 px");
-        assert_eq!(reach(Some(Reach::All(4608))), "all 4608 px");
+        assert_eq!(reach(Some(Reach::All(4608))), "all 4.6 k px");
         assert_eq!(reach(None), "–");
         assert_eq!(ago(59), "59 s ago");
         assert_eq!(ago(60), "1 min ago");

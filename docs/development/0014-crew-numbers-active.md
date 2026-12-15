@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The scene's pixels | done |
 | 2 | The crew's numbers in the captain | done |
 | 3 | The phone's line | done |
-| 4 | harbour: statistics page and office | open |
+| 4 | harbour: statistics page and office | done |
 | 5 | Docs | open |
 
 ## 1. The scene's pixels
@@ -133,7 +133,7 @@ Built:
 
 ## 4. harbour: statistics page and office
 
-Status: open
+Status: done
 
 Goal: harbour shows the numbers to anyone and to admins.
 
@@ -142,6 +142,23 @@ Goal: harbour shows the numbers to anyone and to admins.
 - The office's telemetry page of the installation: the same, beside the
   sounding.
 - Tests: both pages with the numbers, without a reach, escaped.
+
+Built:
+
+- `harbour::telemetry::crew` makes the numbers ready to show for both
+  pages: `42.0 k px`, `812.3 k px/s`, `under 256 px` / `about 30.5 k px`
+  / `all 2.06 M px` or `–`, the sounding's age added to that of the
+  statistics or telemetry, and whether the scene is over the reach. The
+  sounding's reach on the office page now reads the same way.
+- The public statistics page: the card "Now" has Scene (marked when
+  over the reach), Crew, Reach and Sounded, with a note on what they
+  mean. The office's telemetry page: a card Crew in the section Display,
+  marked "scene over reach".
+- Checked in headless Chromium at 390 pixels wide.
+- Tests: the view with and without a reach, a sounding without steps,
+  over and not; the statistics page with the numbers and without; the
+  JSON and page through harbour's API; the office page with the numbers
+  posted.
 
 ## 5. Docs
 

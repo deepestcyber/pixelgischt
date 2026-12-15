@@ -102,6 +102,7 @@ struct News {
     silence: Option<String>,
     aboard: Vec<Aboard>,
     totals: Vec<Total>,
+    crew: crate::telemetry::Crew,
 }
 
 struct Aboard {
@@ -127,6 +128,7 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
         display: stats.display.clone(),
         game: stats.game.clone().unwrap_or_else(|| "nothing".into()),
         silence: (age >= crate::STALE.as_secs()).then(|| span(age)),
+        crew: crate::telemetry::crew(&stats.numbers, age),
         aboard: stats
             .sailors
             .iter()
@@ -154,7 +156,7 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
 }
 
 /// A count, short: 950, 12.3 k, 4.56 M, 7.89 G.
-fn count(n: u64) -> String {
+pub(crate) fn count(n: u64) -> String {
     let n = n as f64;
     match n {
         n if n < 1e3 => format!("{n}"),
@@ -206,7 +208,12 @@ mod tests {
                 first: 0,
                 last: 1000,
             }],
-            numbers: pixelgischt::stats::Numbers::default(),
+            numbers: pixelgischt::stats::Numbers {
+                scene: 42_000,
+                rate: 812_345,
+                reach: Some(pixelgischt::telemetry::Reach::Less(256)),
+                sounded: Some(55),
+            },
         };
         let page = render(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
         assert!(
@@ -223,6 +230,10 @@ mod tests {
             "<dt>Sprites</dt><dd>3</dd>",
             "<dt>Pixels</dt><dd>4.56 M</dd>",
             "<dt>Bytes</dt><dd>91.20 M</dd>",
+            r#"<dt>Scene</dt><dd><span class="warn">42.0 k px</span></dd>"#,
+            "<dt>Crew</dt><dd>812.3 k px/s</dd>",
+            "<dt>Reach</dt><dd>under 256 px</dd>",
+            "<dt>Sounded</dt><dd>1 min ago</dd>",
         ] {
             assert!(page.contains(fact), "{fact}: {page}");
         }
@@ -231,6 +242,8 @@ mod tests {
         assert!(stale.contains("No news for 1 min."));
         let idle = render(Some((Arc::new(Stats::default()), 0)), 0);
         assert!(idle.contains("<dt>Game</dt><dd>nothing</dd>"));
+        assert!(idle.contains("<dt>Scene</dt><dd>0 px</dd>"), "{idle}");
+        assert!(idle.contains("<dt>Reach</dt><dd>–</dd>"));
         assert!(idle.contains("No sailor is logged in."));
         assert!(idle.contains("Nothing sent yet."));
     }

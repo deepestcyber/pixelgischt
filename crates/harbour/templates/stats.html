@@ -14,6 +14,10 @@
 <dl class="facts">
 <dt>Display</dt><dd>{{ news.display }}</dd>
 <dt>Game</dt><dd>{{ news.game }}</dd>
+<dt>Scene</dt><dd>{% if news.crew.over %}<span class="warn">{{ news.crew.scene }}</span>{% else %}{{ news.crew.scene }}{% endif %}</dd>
+<dt>Crew</dt><dd>{{ news.crew.rate }}</dd>
+<dt>Reach</dt><dd>{{ news.crew.reach }}</dd>
+<dt>Sounded</dt><dd>{{ news.crew.sounded }}</dd>
 </dl>
 {%- if let Some(silence) = news.silence %}
 <p class="stale">No news for {{ silence }}.</p>
@@ -47,6 +51,6 @@
 {%- else %}
 <p>Nothing sent yet.</p>
 {%- endfor %}
-<p><small>The numbers are what the sailors say. The page renews every 10 s.</small></p>
+<p><small>Scene: the pixels a round of what is shown, the lit world weighed by its light. Crew: the pixels a second all sailors send. Reach: how many pixels the crew keeps recognisable on the display, from the last sounding; a scene larger than that fades into the fog. The numbers are what the sailors say. The page renews every 10 s.</small></p>
 {%- endmatch %}
 {% endblock %}

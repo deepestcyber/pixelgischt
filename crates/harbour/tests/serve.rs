@@ -731,6 +731,9 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(shown["totals"][0]["pixels"], 5_000_000);
     let (_, page) = get(&format!("{base}/stats"), None);
     assert!(page.contains("Pixel Pirates") && page.contains("<header>anna</header>"));
+    assert_eq!(shown["numbers"]["scene"], 12000);
+    assert!(page.contains("<dt>Scene</dt><dd>12.0 k px</dd>"), "{page}");
+    assert!(page.contains("<dt>Crew</dt><dd>1.2 k px/s</dd>"));
     assert!(get(&format!("{base}/"), None).1.contains("/stats"));
     // What does not fit is turned away, and the last good ones stay.
     let mut bad = stats.clone();
