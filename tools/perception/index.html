@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pixelgischt: perception test</title>
+<style>
+  /* The perception test of plan 0013 part 1 (ADR 36): from how many of a
+     sprite's pixels on the display do people still recognise it? */
+  html, body { margin: 0; height: 100%; background: #000; color: #dfeed5;
+    font: 18px/1.4 ui-monospace, monospace; }
+  .page { max-width: 46em; margin: 0 auto; padding: 24px; }
+  h1 { color: #75b54b; font-size: 28px; }
+  h2 { color: #75b54b; font-size: 20px; margin-top: 32px; }
+  button { font: inherit; padding: 10px 18px; background: #75b54b; color: #031202;
+    border: 0; cursor: pointer; }
+  button.quiet { background: #3b5831; color: #dfeed5; }
+  input { font: inherit; padding: 6px; background: #031202; color: #dfeed5; border: 2px solid #7eae83; }
+  label { display: block; margin: 8px 0; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td, th { padding: 2px 8px; border-bottom: 1px solid #3b5831; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .note { color: #7eae83; font-size: 15px; }
+  #stage { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #000; }
+  #stage canvas { image-rendering: pixelated; }
+  #fix { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    font-size: 48px; color: #7eae83; }
+  #choose { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center;
+    justify-content: center; gap: 24px; }
+  #choose .options { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; max-width: 60em; }
+  #choose .options button { min-width: 5em; font-size: 28px; }
+  #progress { position: fixed; right: 12px; bottom: 8px; color: #3b5831; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="intro" class="page"></div>
+<div id="stage"><canvas id="canvas"></canvas></div>
+<div id="fix">+</div>
+<div id="choose"></div>
+<div id="progress"></div>
+<div id="done" class="page" style="display:none"></div>
+<script>
+"use strict";
+// Everything is made here, from a seed: the sprites, the fog, the order of
+// the trials. Each trial shows one sprite near the middle of a display
+// covered in fog; of the sprite's pixels only a share is ours, the rest
+// shows the fog, as on a contested Pixelflut display. Then the viewer says
+// what it was, out of a few choices: right answers above chance tell that
+// the sprite was recognised. Options in the URL, e.g.
+// index.html?w=1280&h=720&scale=2&seconds=3&mode=live&shares=5,10,20,40
+const params = new URLSearchParams(location.search);
+const list = (name, fallback) => (params.get(name) || fallback).split(",").filter((s) => s);
+const number = (name, fallback) => {
+  const n = Number(params.get(name));
+  return params.has(name) && Number.isFinite(n) && n > 0 ? n : fallback;
+};
+const OPTIONS = {
+  w: Math.round(number("w", 1920)),           // the display's size in pixels
+  h: Math.round(number("h", 1080)),
+  scale: Math.round(number("scale", 2)),      // the sprites' scale, as a game's setting
+  seconds: number("seconds", 3),              // how long each sprite shows
+  mode: params.get("mode") === "still" ? "still" : "live",
+  fps: number("fps", 10),                     // live: how often ours and the fog change
+  shares: list("shares", "5,10,15,20,30,40,60,90").map(Number).filter((n) => n > 0 && n <= 100),
+  kinds: list("kinds", "block,outline,digit,ship"),
+  fogs: list("fogs", "black,noise,blocks,pattern"),
+  repeat: Math.round(number("repeat", 1)),    // each combination this often
+  seed: Math.round(number("seed", Date.now() % 1e9)),
+};
+
+// ---- Randomness, repeatable ----
+
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function shuffle(items, random) {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+const rgba = (r, g, b) => (255 << 24) | (b << 16) | (g << 8) | r; // little-endian ImageData
+
+// ---- The sprites: each kind with its choices ----
+// A sprite is { w, h, pixels: [[x, y, colour]] } at scale 1; drawn at OPTIONS.scale.
+
+function fromMask(w, h, inside, colour) {
+  const pixels = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (inside(x, y)) pixels.push([x, y, colour]);
+  return { w, h, pixels };
+}
+function outlined(w, h, inside, colour) {
+  return fromMask(w, h, (x, y) => inside(x, y)
+    && !(inside(x - 1, y) && inside(x + 1, y) && inside(x, y - 1) && inside(x, y + 1)), colour);
+}
+const S = 14; // shapes' size at scale 1
+const SHAPES = {
+  square: (x, y) => x >= 1 && x < S - 1 && y >= 1 && y < S - 1,
+  circle: (x, y) => (x - (S - 1) / 2) ** 2 + (y - (S - 1) / 2) ** 2 <= (S / 2 - 0.5) ** 2,
+  triangle: (x, y) => y >= 1 && y < S - 1 && Math.abs(x - (S - 1) / 2) <= (y - 1) / 2,
+  cross: (x, y) => x >= 0 && x < S && y >= 0 && y < S && (Math.abs(x - (S - 1) / 2) < 2.5 || Math.abs(y - (S - 1) / 2) < 2.5),
+};
+const inBox = (f) => (x, y) => x >= 0 && y >= 0 && x < S && y < S && f(x, y);
+const YELLOW = rgba(255, 210, 60);
+const WHITE = rgba(240, 240, 240);
+
+// Irrpixel's digits, 3 by 5, at 3 times.
+const FONT = {
+  0: ["111", "101", "101", "101", "111"], 1: ["010", "110", "010", "010", "111"],
+  2: ["111", "001", "111", "100", "111"], 3: ["111", "001", "111", "001", "111"],
+  4: ["101", "101", "111", "001", "001"], 5: ["111", "100", "111", "001", "111"],
+  6: ["111", "100", "111", "101", "111"], 7: ["111", "001", "001", "001", "001"],
+  8: ["111", "101", "111", "101", "111"], 9: ["111", "101", "111", "001", "111"],
+};
+function digit(d) {
+  const rows = FONT[d];
+  return fromMask(9, 15, (x, y) => rows[Math.floor(y / 3)][Math.floor(x / 3)] === "1", WHITE);
+}
+
+// Pixel pirates' ship (games/pirates/draw.py), heading `k` eighths of a turn
+// clockwise from east.
+const HULL = rgba(150, 95, 45), DECK = rgba(200, 150, 90), MAST = rgba(60, 40, 20), RED = rgba(220, 40, 40);
+function shipPaint(u, v) {
+  if (u >= 0 && u < 2.5 && Math.abs(v) <= 7) return Math.abs(v) > 5.5 ? WHITE : RED;
+  if (u >= 5.5 && u < 7.5 && Math.abs(v) <= 5) return Math.abs(v) > 3.5 ? WHITE : RED;
+  if (u >= -9 && u <= 11) {
+    const half = u <= 2 ? 4 : 4 * (11 - u) / 9;
+    if (Math.abs(v) <= half) {
+      if ((Math.abs(u - 1.25) < 0.8 && Math.abs(v) < 0.8) || (Math.abs(u - 6.5) < 0.8 && Math.abs(v) < 0.8)) return MAST;
+      return Math.abs(v) <= half - 1.5 && u >= -7.5 && u <= 9 ? DECK : HULL;
+    }
+  }
+  return null;
+}
+function ship(k) {
+  const a = (2 * Math.PI * k) / 8, cos = Math.cos(a), sin = Math.sin(a);
+  const pixels = [];
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 24; x++) {
+      const dx = x + 0.5 - 12, dy = y + 0.5 - 12;
+      const c = shipPaint(dx * cos + dy * sin, -dx * sin + dy * cos);
+      if (c !== null) pixels.push([x, y, c]);
+    }
+  }
+  return { w: 24, h: 24, pixels };
+}
+const ARROWS = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
+
+// Each kind: what it asks, its choices (label, sprite).
+const KINDS = {
+  block: { ask: "Which shape?", choices: Object.keys(SHAPES).map((n) => [n, fromMask(S, S, inBox(SHAPES[n]), YELLOW)]) },
+  outline: { ask: "Which shape?", choices: Object.keys(SHAPES).map((n) => [n, outlined(S, S, inBox(SHAPES[n]), YELLOW)]) },
+  digit: { ask: "Which digit?", choices: Object.keys(FONT).map((d) => [d, digit(d)]) },
+  ship: { ask: "Where does the ship head?", choices: ARROWS.map((a, k) => [a, ship(k)]) },
+};
+
+// ---- The fog: what other clients leave on the display ----
+// Each kind keeps a buffer of the whole display and changes it with each
+// step of time: `start` lays it, `step` goes on.
+
+const FOGS = {
+  // Nobody else: our missing pixels show black.
+  black: { start(buf) { buf.fill(rgba(0, 0, 0)); }, step() {} },
+  // Random colours, pixel by pixel, new every step.
+  noise: {
+    start(buf, random) { this.step(buf, random); },
+    step(buf, random) {
+      for (let i = 0; i < buf.length; i++) buf[i] = (255 << 24) | ((random() * 16777216) | 0);
+    },
+  },
+  // Flat areas of other colours, others' rectangles painted over each other.
+  blocks: {
+    start(buf, random, w, h) {
+      buf.fill(rgba(0, 0, 0));
+      for (let i = 0; i < 200; i++) block(buf, random, w, h);
+    },
+    step(buf, random, w, h) { for (let i = 0; i < 4; i++) block(buf, random, w, h); },
+  },
+  // Others' images, half drawn: gradients, stripes and checks in patches.
+  pattern: {
+    start(buf, random, w, h) {
+      buf.fill(rgba(0, 0, 0));
+      for (let i = 0; i < 120; i++) patch(buf, random, w, h);
+    },
+    step(buf, random, w, h) { for (let i = 0; i < 3; i++) patch(buf, random, w, h); },
+  },
+};
+function colour(random) {
+  return rgba((random() * 256) | 0, (random() * 256) | 0, (random() * 256) | 0);
+}
+function block(buf, random, w, h) {
+  const bw = 20 + ((random() * w) / 3) | 0, bh = 20 + ((random() * h) / 3) | 0;
+  const x0 = ((random() * (w + bw)) | 0) - bw, y0 = ((random() * (h + bh)) | 0) - bh;
+  const c = colour(random);
+  for (let y = Math.max(0, y0); y < Math.min(h, y0 + bh); y++) {
+    buf.fill(c, y * w + Math.max(0, x0), y * w + Math.min(w, x0 + bw));
+  }
+}
+function patch(buf, random, w, h) {
+  const pw = 40 + ((random() * w) / 3) | 0, ph = 40 + ((random() * h) / 3) | 0;
+  const x0 = ((random() * (w + pw)) | 0) - pw, y0 = ((random() * (h + ph)) | 0) - ph;
+  const kind = (random() * 3) | 0, a = colour(random), b = colour(random);
+  const period = 2 + ((random() * 10) | 0), drawn = 0.3 + random() * 0.7;
+  for (let y = Math.max(0, y0); y < Math.min(h, y0 + ph); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(w, x0 + pw); x++) {
+      if (random() > drawn) continue; // half drawn: some pixels not yet
+      let c;
+      if (kind === 0) {
+        const t = (x - x0) / pw;
+        c = rgba(((a & 255) * (1 - t) + (b & 255) * t) | 0, (((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t) | 0,
+          (((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t) | 0);
+      } else if (kind === 1) {
+        c = Math.floor((x + y) / period) % 2 ? a : b;
+      } else {
+        c = (Math.floor(x / period) + Math.floor(y / period)) % 2 ? a : b;
+      }
+      buf[y * w + x] = c;
+    }
+  }
+}
+
+// ---- A trial on the display ----
+
+// The sprite's pixels at the display, scaled, at x, y.
+function placed(sprite, x, y, scale) {
+  const out = [];
+  for (const [px, py, c] of sprite.pixels) {
+    for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) out.push([x + px * scale + dx, y + py * scale + dy, c]);
+  }
+  return out;
+}
+
+// Of `pixels`, exactly `share` percent, chosen at random.
+function ours(pixels, share, random) {
+  const n = Math.round((pixels.length * share) / 100);
+  return shuffle(pixels.slice(), random).slice(0, n);
+}
+
+// Draws one frame: the fog, then our share of the sprite.
+function compose(view, fog, pixels, w) {
+  view.set(fog);
+  for (const [x, y, c] of pixels) view[y * w + x] = c;
+}
+
+// The trials: every kind, fog and share, `repeat` times, each with a
+// choice of its kind, shuffled.
+function trials(options) {
+  const random = rng(options.seed);
+  const out = [];
+  for (let r = 0; r < options.repeat; r++) {
+    for (const kind of options.kinds) {
+      if (!KINDS[kind]) continue;
+      for (const fog of options.fogs) {
+        if (!FOGS[fog]) continue;
+        for (const share of options.shares) {
+          const answer = (random() * KINDS[kind].choices.length) | 0;
+          out.push({ kind, fog, share, answer, seed: (random() * 1e9) | 0 });
+        }
+      }
+    }
+  }
+  return shuffle(out, random);
+}
+
+// ---- Evaluation ----
+// Right answers corrected for guessing: 0 is chance, 1 always right. The
+// thresholds come from a curve fitted to all answers of a group: the
+// chance of a right answer at share x is c + (1 - c) F(x), c the kind's
+// chance of guessing right, F a logistic curve rising from 0 to 1, with
+// its middle and steepness chosen so that the answers given are the most
+// likely (maximum likelihood, on a grid). Its 50 % and 80 % points tell
+// the share at which a sprite is recognised half the time and reliably.
+
+const chance = (kind) => 1 / KINDS[kind].choices.length;
+function corrected(right, all, kind) {
+  const c = chance(kind);
+  return Math.max(0, (right / all - c) / (1 - c));
+}
+const STEEPNESS = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20];
+// rows: [{ kind, share, right }]; the fitted middle and steepness, or null
+// for none.
+function fit(rows) {
+  if (!rows.length) return null;
+  let best = null;
+  for (let middle = 0.5; middle <= 100; middle += 0.5) {
+    for (const s of STEEPNESS) {
+      let likelihood = 0;
+      for (const r of rows) {
+        const c = chance(r.kind);
+        const p = Math.min(1 - 1e-6, Math.max(1e-6, c + (1 - c) / (1 + Math.exp(-(r.share - middle) / s))));
+        likelihood += Math.log(r.right ? p : 1 - p);
+      }
+      if (!best || likelihood > best.likelihood) best = { likelihood, middle, s };
+    }
+  }
+  return best;
+}
+// The share at which the fitted curve reaches `level` (0.5, 0.8), within
+// the shares shown; beyond them only that it lies there.
+function point(curve, level, shares) {
+  if (!curve) return "–";
+  const x = curve.middle + curve.s * Math.log(level / (1 - level));
+  if (x < shares[0]) return "≤" + shares[0];
+  if (x > shares[shares.length - 1]) return ">" + shares[shares.length - 1];
+  return x.toFixed(1);
+}
+// A table of corrected scores, rows grouped by `by`, columns the shares.
+function table(rows, by, title) {
+  const shares = [...new Set(rows.map((r) => r.share))].sort((a, b) => a - b);
+  const groups = [...new Set(rows.map(by))].sort();
+  let html = `<h2>${title}</h2><table><tr><th></th>${shares.map((s) => `<th>${s} %</th>`).join("")}<th>50 %</th><th>80 %</th></tr>`;
+  for (const g of groups) {
+    const mine = rows.filter((r) => by(r) === g);
+    let cells = "";
+    for (const share of shares) {
+      const here = mine.filter((r) => r.share === share);
+      if (!here.length) { cells += "<td></td>"; continue; }
+      // Corrected per row, then averaged: kinds differ in their chance.
+      const value = here.reduce((sum, r) => sum + corrected(r.right ? 1 : 0, 1, r.kind), 0) / here.length;
+      cells += `<td title="${here.filter((r) => r.right).length} of ${here.length} right">${value.toFixed(2)}</td>`;
+    }
+    const curve = fit(mine);
+    html += `<tr><td>${g}</td>${cells}<td>${point(curve, 0.5, shares)}</td><td>${point(curve, 0.8, shares)}</td></tr>`;
+  }
+  return html + "</table>";
+}
+function report(rows) {
+  return table(rows, () => "all", "All together")
+    + table(rows, (r) => r.kind, "By kind of sprite")
+    + table(rows, (r) => r.fog, "By kind of fog")
+    + table(rows, (r) => r.kind + " in " + r.fog, "By both")
+    + `<p class="note">Each cell: right answers corrected for guessing, 0 for chance, 1 for always right
+       (hover for the count). 50 % and 80 %: the share at which a sprite is recognised half the time
+       and reliably, from a curve fitted to all answers of the row.</p>`;
+}
+
+// ---- The test ----
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas");
+canvas.width = OPTIONS.w;
+canvas.height = OPTIONS.h;
+const context = canvas.getContext("2d");
+const image = context.createImageData(OPTIONS.w, OPTIONS.h);
+const view = new Uint32Array(image.data.buffer);
+const fogBuffer = new Uint32Array(OPTIONS.w * OPTIONS.h);
+
+// The canvas as large as fits, by whole multiples where it can.
+function fit() {
+  const k = Math.min(innerWidth / OPTIONS.w, innerHeight / OPTIONS.h);
+  const whole = k >= 1 ? Math.floor(k) : k;
+  canvas.style.width = OPTIONS.w * whole + "px";
+  canvas.style.height = OPTIONS.h * whole + "px";
+}
+addEventListener("resize", fit);
+
+const plan = trials(OPTIONS);
+const answers = [];
+let viewer = "";
+
+function show(id, display) {
+  for (const other of ["intro", "stage", "fix", "choose", "done"]) $(other).style.display = "none";
+  if (id) $(id).style.display = display || "block";
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function run() {
+  fit();
+  for (let i = 0; i < plan.length; i++) {
+    const t = plan[i];
+    $("progress").textContent = i + 1 + " / " + plan.length;
+    show("fix", "flex");
+    await wait(600);
+    const random = rng(t.seed);
+    const sprite = KINDS[t.kind].choices[t.answer][1];
+    const sw = sprite.w * OPTIONS.scale, sh = sprite.h * OPTIONS.scale;
+    // Near the middle: up to a tenth of the display off it.
+    const x = Math.round((OPTIONS.w - sw) / 2 + (random() - 0.5) * OPTIONS.w * 0.2);
+    const y = Math.round((OPTIONS.h - sh) / 2 + (random() - 0.5) * OPTIONS.h * 0.2);
+    const pixels = placed(sprite, x, y, OPTIONS.scale);
+    const fog = FOGS[t.fog];
+    fog.start(fogBuffer, random, OPTIONS.w, OPTIONS.h);
+    let shown = ours(pixels, t.share, random);
+    compose(view, fogBuffer, shown, OPTIONS.w);
+    context.putImageData(image, 0, 0);
+    show("stage", "flex");
+    const end = performance.now() + OPTIONS.seconds * 1000;
+    while (performance.now() < end) {
+      await wait(1000 / OPTIONS.fps);
+      if (OPTIONS.mode !== "live") continue;
+      fog.step(fogBuffer, random, OPTIONS.w, OPTIONS.h);
+      shown = ours(pixels, t.share, random);
+      compose(view, fogBuffer, shown, OPTIONS.w);
+      context.putImageData(image, 0, 0);
+    }
+    const asked = performance.now();
+    const chosen = await choose(t.kind);
+    answers.push({ ...t, chosen, right: chosen === t.answer, ms: Math.round(performance.now() - asked) });
+  }
+  $("progress").textContent = "";
+  finish();
+}
+
+// The choices of a kind; resolves to the index chosen, -1 for "don't know".
+function choose(kind) {
+  return new Promise((resolve) => {
+    const box = $("choose");
+    box.replaceChildren();
+    const ask = document.createElement("div");
+    ask.textContent = KINDS[kind].ask;
+    const options = document.createElement("div");
+    options.className = "options";
+    KINDS[kind].choices.forEach(([label], i) => {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => resolve(i);
+      options.append(b);
+    });
+    const none = document.createElement("button");
+    none.textContent = "don't know";
+    none.className = "quiet";
+    none.onclick = () => resolve(-1);
+    box.append(ask, options, none);
+    show("choose", "flex");
+  });
+}
+
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  a.download = name;
+  a.click();
+}
+
+function finish() {
+  const result = { viewer, options: OPTIONS, answers, when: new Date().toISOString() };
+  const done = $("done");
+  done.innerHTML = `<h1>Done, thank you</h1><p><button id="save">Save the results</button></p>` + report(answers);
+  $("save").onclick = () => download(`perception-${viewer || "anon"}-${OPTIONS.seed}.json`, JSON.stringify(result, null, 1));
+  show("done");
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+// Results of several viewers, from their files, evaluated together.
+function combine(files) {
+  Promise.all([...files].map((f) => f.text().then(JSON.parse))).then((results) => {
+    const rows = results.flatMap((r) => r.answers);
+    $("combined").innerHTML = `<p>${results.length} viewers, ${rows.length} answers.</p>` + report(rows);
+  }).catch((e) => { $("combined").textContent = "Could not read them: " + e; });
+}
+
+// One trial's first frame, without asking: ?preview=KIND,FOG,SHARE,CHOICE
+// shows what the viewers will see.
+function preview(text) {
+  const [kind, fog, share, choice] = text.split(",");
+  if (!KINDS[kind] || !FOGS[fog]) return false;
+  const t = { kind, fog, share: Number(share) || 50, answer: Number(choice) || 0, seed: OPTIONS.seed };
+  const random = rng(t.seed);
+  const sprite = KINDS[kind].choices[t.answer % KINDS[kind].choices.length][1];
+  const x = Math.round((OPTIONS.w - sprite.w * OPTIONS.scale) / 2);
+  const y = Math.round((OPTIONS.h - sprite.h * OPTIONS.scale) / 2);
+  FOGS[fog].start(fogBuffer, random, OPTIONS.w, OPTIONS.h);
+  compose(view, fogBuffer, ours(placed(sprite, x, y, OPTIONS.scale), t.share, random), OPTIONS.w);
+  context.putImageData(image, 0, 0);
+  fit();
+  show("stage", "flex");
+  return true;
+}
+
+function intro() {
+  const o = OPTIONS;
+  $("intro").innerHTML = `
+<h1>Perception test</h1>
+<p>You will see ${plan.length} pictures of a display full of other people's pixels. Near the
+middle of each is a small sprite: a shape, a digit or a ship. Look at each for
+${o.seconds} seconds, then say what it was. Guess when unsure; say "don't know" only
+when you saw nothing.</p>
+<p class="note">Show this full-screen on a screen like the real display, or on it, and look
+from where the players stand. The display: ${o.w} × ${o.h} pixels, sprites at scale ${o.scale},
+${o.mode === "live" ? `changing ${o.fps} times a second` : "still"}; shares ${o.shares.join(", ")} %;
+seed ${o.seed}. Options go in the address: w, h, scale, seconds, mode (live or still), fps,
+shares, kinds (${Object.keys(KINDS).join(", ")}), fogs (${Object.keys(FOGS).join(", ")}),
+repeat, seed.</p>
+<label>Your name or a sign <input id="viewer" autocomplete="off"></label>
+<p><button id="start">Start, full-screen</button></p>
+<h2>Evaluate</h2>
+<p class="note">The saved results of one or more viewers, evaluated together.</p>
+<p><input type="file" id="files" accept="application/json" multiple></p>
+<div id="combined"></div>`;
+  $("start").onclick = () => {
+    viewer = $("viewer").value.trim();
+    document.documentElement.requestFullscreen().catch(() => {}).finally(run);
+  };
+  $("files").onchange = (e) => combine(e.target.files);
+  show("intro");
+}
+
+if (!(params.has("preview") && preview(params.get("preview")))) intro();
+</script>
+</body>
+</html>

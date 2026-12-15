@@ -1,6 +1,6 @@
 # Soundings
 
-Status: planned
+Status: active
 
 The captain measures how much of the display its crew holds: it has the
 sailors draw a rectangle of one colour, has one sailor read a sample of
@@ -17,8 +17,8 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Test images for the perception test | open |
-| 2 | The threshold, from the user's test | open |
+| 1 | Test images for the perception test | done |
+| 2 | The threshold, from the user's test | done |
 | 3 | Sailors read: order and report | open |
 | 4 | The captain sounds | open |
 | 5 | Reported: log, telemetry, harbour's office | open |
@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Test images for the perception test
 
-Status: open
+Status: done
 
 Goal: the user can find out from how many of a sprite's pixels on it
 people recognise it.
@@ -45,9 +45,28 @@ people recognise it.
 - Perhaps also a way to show them on drydock, for a look at a real
   screen from a distance.
 
+Built: [tools/perception](../../tools/perception/README.md), one page
+that makes the images in the browser from a seed, shows them and keeps
+the answers, instead of image files and a sheet. Sprites: filled shapes,
+outlined shapes, irrpixel's digits, pixel pirates' ship heading one of
+eight ways; fog: black, random colours, flat rectangles, half-drawn
+patterns. Each trial shows the sprite near the middle of a display of
+the size given, for a few seconds, ours and the fog changing ten times
+a second (or one still frame), then asks what it was out of the kind's
+choices: forced choice, so that right answers above chance tell
+recognition and the viewer need not judge it. The page saves the
+answers as a file and evaluates the files of several viewers together:
+right answers corrected for guessing, per share, and the share at which
+they reach one half, by kind of sprite and of fog. The lit corner of
+irrpixel's maze was left out: it has no clear choices to ask for. For a
+real screen from a distance the page runs full-screen on any screen or
+on the display itself, so drydock is not needed. Checked: the trials,
+shares, sprites, fogs and evaluation with node outside the repository,
+the frames by screenshots.
+
 ## 2. The threshold
 
-Status: open
+Status: done
 
 Goal: the captain's default threshold comes from people looking.
 
@@ -55,6 +74,40 @@ Goal: the captain's default threshold comes from people looking.
 - The result goes here: the share per kind of sprite and fog, and the
   one default the captain uses; if the kinds differ too much for one
   number, an amendment to ADR 36.
+
+Built: the user ran the test twice on 2026-12-14 and 2026-12-15 on a
+screen of 1920 × 1080 pixels, live, sprites at scale 2, 3 seconds each:
+first all kinds and fogs once at 5 to 90 % (128 answers), then noise and
+patterns three times at 15 to 60 % (192 answers).
+
+- Black and flat blocks of colour hide nothing: even 5 % was seen almost
+  always. A calm background lets each of our pixels stand out, and the
+  eye gathers them over the changing frames. The threshold comes from
+  noise and patterns.
+- Both rounds together, noise and patterns, 256 answers; the shares at
+  which a sprite is recognised half the time and reliably (50 % and 80 %
+  of the fitted curve):
+
+  | | 50 % | 80 % |
+  | --- | --- | --- |
+  | all | 25 % | 37 % |
+  | noise | 29 % | 36 % |
+  | patterns | 20 % | 34 % |
+  | filled shape | 16 % | 17 % |
+  | digit | 23 % | 28 % |
+  | ship | 25 % | 29 % |
+  | outline | 48 % | 50 % |
+
+- **The captain's default threshold: 35 %**, at which digits and ships
+  are recognised reliably in noise. One number will do; the kinds differ,
+  which game authors should know: filled shapes hold with far fewer of
+  their pixels than thin outlines, which need about half.
+- One viewer, at one screen: others, the real display and its distance
+  may give other numbers. The test page evaluates the files of several
+  viewers together, to check it.
+- The page's evaluation now fits the curve itself (50 % and 80 %),
+  instead of the share at which single shares first reach one half,
+  which jumped with few answers.
 
 ## 3. Sailors read
 
