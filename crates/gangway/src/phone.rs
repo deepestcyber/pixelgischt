@@ -56,6 +56,11 @@ pub const MAX_MESSAGE: usize = 8 * 1024;
 /// up to the 240 frames of the fastest screens.
 pub const MAX_RATE: u32 = 500;
 
+/// How long a phone has, from its answer, to open its channels and be
+/// welcomed as a player; then gangway lets it go, so that phones that never
+/// come aboard do not hold the places of those that would.
+pub const BOARDING: Duration = Duration::from_secs(10);
+
 /// From phone to gangway, on `ctl`.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -333,6 +338,8 @@ pub enum PhoneError {
     TooLong(usize),
     #[error("the phone sends more than {MAX_RATE} messages a second")]
     Flood,
+    #[error("the phone did not come aboard within {} s", BOARDING.as_secs())]
+    NotAboard,
 }
 
 /// Counts a phone's messages in windows of a second.
@@ -584,7 +591,8 @@ pub type Operator<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// (`deck` says so) or `stop` is set. Its hello names its ticket, which
 /// makes it a player and brings it aboard; then, once per tick of the game
 /// on `board`, it is brought up to date and its controls become input. An
-/// end comes to the captain only once `operator` redeemed its ticket.
+/// end comes to the captain only once `operator` redeemed its ticket. A
+/// phone not welcomed as a player within [`BOARDING`] is let go.
 pub fn serve(
     mut link: Link,
     display: &str,
@@ -605,7 +613,11 @@ pub fn serve(
     let mut again = false;
     let mut next = Instant::now();
     let mut rate = Rate::new(next);
+    let boarding = next + BOARDING;
     while !stop.load(Ordering::Relaxed) {
+        if controls.is_none() && Instant::now() >= boarding {
+            return Err(PhoneError::NotAboard);
+        }
         let wait = next
             .saturating_duration_since(Instant::now())
             .max(Duration::from_millis(1));

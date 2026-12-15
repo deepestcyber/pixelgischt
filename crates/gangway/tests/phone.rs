@@ -18,8 +18,8 @@ use common::{LOCAL, Phone};
 use gangway::board::{Board, Tickets};
 use gangway::link::Link;
 use gangway::phone::{
-    self, AboutInfo, CHUNK, ICON, IconInfo, MAX_MESSAGE, MAX_RATE, PhoneError, PictureInfo,
-    ToPhone, VERSION,
+    self, AboutInfo, BOARDING, CHUNK, ICON, IconInfo, MAX_MESSAGE, MAX_RATE, PhoneError,
+    PictureInfo, ToPhone, VERSION,
 };
 use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{
@@ -133,21 +133,25 @@ impl Gangway {
     fn connect_for_result(&self) -> (Phone, thread::JoinHandle<Result<(), PhoneError>>) {
         let (mut phone, offer) = Phone::new();
         let (link, answer) = Link::answer(LOCAL, &offer).unwrap();
-        let served = {
-            let (board, tickets, deck, stop) = (
-                Arc::clone(&self.board),
-                Arc::clone(&self.tickets),
-                Arc::clone(&self.deck),
-                Arc::clone(&self.stop),
-            );
-            thread::spawn(move || {
-                let operator = |ticket: &str| (ticket == GOOD).then(|| "anna".to_string());
-                phone::serve(link, "hall", &board, &tickets, &deck, &operator, &stop)
-            })
-        };
+        let served = self.serve(link);
         phone.accept(&answer);
         phone.open();
         (phone, served)
+    }
+
+    /// Serves `link` at the hall, in a thread that ends with what serving
+    /// it came to.
+    fn serve(&self, link: Link) -> thread::JoinHandle<Result<(), PhoneError>> {
+        let (board, tickets, deck, stop) = (
+            Arc::clone(&self.board),
+            Arc::clone(&self.tickets),
+            Arc::clone(&self.deck),
+            Arc::clone(&self.stop),
+        );
+        thread::spawn(move || {
+            let operator = |ticket: &str| (ticket == GOOD).then(|| "anna".to_string());
+            phone::serve(link, "hall", &board, &tickets, &deck, &operator, &stop)
+        })
     }
 
     fn stop(&self, served: thread::JoinHandle<()>) {
@@ -774,4 +778,81 @@ fn a_phone_that_floods_is_let_go() {
         phone.say(r#"{"motion":false}"#);
     }
     assert!(matches!(ended(&mut phone, served), PhoneError::Flood));
+}
+
+/// Waits for the thread serving a phone to end, at most `within`, and what
+/// it came to; `phone`, if any, keeps its link going meanwhile.
+fn ended_within(
+    mut phone: Option<&mut Phone>,
+    served: thread::JoinHandle<Result<(), PhoneError>>,
+    within: Duration,
+) -> Result<(), PhoneError> {
+    let deadline = Instant::now() + within;
+    while !served.is_finished() {
+        assert!(Instant::now() < deadline, "gangway kept serving");
+        match phone.as_mut() {
+            Some(phone) => {
+                let _ = phone.link.poll(Duration::from_millis(10));
+            }
+            None => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    served.join().unwrap()
+}
+
+#[test]
+fn an_offer_without_candidates_is_let_go_after_the_boarding_time() {
+    let (gangway, _input) = Gangway::new(turn(), vec![]);
+    // Such an offer has nothing to check, so its ICE never fails.
+    let (_phone, offer) = Phone::new();
+    let bare: String = offer
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("a=candidate"))
+        .collect();
+    assert_ne!(bare, offer);
+    let (link, _answer) = Link::answer(LOCAL, &bare).unwrap();
+    let started = Instant::now();
+    let served = gangway.serve(link);
+    let came = ended_within(None, served, BOARDING + Duration::from_secs(5));
+    assert!(matches!(came, Err(PhoneError::NotAboard)), "{came:?}");
+    assert!(started.elapsed() >= BOARDING);
+}
+
+#[test]
+fn a_phone_that_never_says_hello_is_let_go_after_the_boarding_time() {
+    let (gangway, _input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect_for_result();
+    let came = ended_within(Some(&mut phone), served, BOARDING + Duration::from_secs(5));
+    assert!(matches!(came, Err(PhoneError::NotAboard)), "{came:?}");
+}
+
+#[test]
+fn a_refused_phone_is_let_go_after_the_boarding_time() {
+    let (gangway, _input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect_for_result();
+    assert!(matches!(
+        phone.hello(VERSION + 1, TICKET),
+        ToPhone::Refused { .. }
+    ));
+    let came = ended_within(Some(&mut phone), served, BOARDING + Duration::from_secs(5));
+    assert!(matches!(came, Err(PhoneError::NotAboard)), "{came:?}");
+}
+
+#[test]
+fn a_player_aboard_stays_after_the_boarding_time() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    phone.game();
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    let after = Instant::now() + BOARDING + Duration::from_secs(1);
+    while Instant::now() < after {
+        phone.state(r#"{"turn":[0,false]}"#);
+        phone.link.poll(Duration::from_millis(50)).unwrap();
+        while input.try_recv().is_ok() {}
+    }
+    assert!(!served.is_finished());
+    phone.state(r#"{"turn":[1,true]}"#);
+    assert_eq!(next(&mut phone, &input), event(1, "turn", 1.0));
+    gangway.stop(served);
 }

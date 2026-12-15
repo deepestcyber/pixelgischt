@@ -1,6 +1,6 @@
 # Hardening
 
-Status: planned
+Status: active
 
 The [security review of 2026-12-15](../security/2026-12-15-review.md)
 found no injection, sandbox escape or way around authentication, but
@@ -19,18 +19,19 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Finding | Status |
 | --- | --- | --- | --- |
-| 1 | Phones that never come aboard | 1, high | open |
+| 1 | Phones that never come aboard | 1, high | done |
 | 2 | One ticket per connection | 2, medium | open |
 | 3 | Sailors' connections bounded | 3, medium | open |
 | 4 | Lines from the display bounded | 4, medium | open |
 | 5 | Slow requests at harbour | 5, low | open |
 | 6 | What a phone makes others do | 6, 7, low | open |
 | 7 | Scratch directory and plain HTTP | 8, low | open |
-| 8 | Docs | | open |
+| 8 | Many phones behind one address | found in part 1 | open |
+| 9 | Docs | | open |
 
 ## 1. Phones that never come aboard
 
-Status: open
+Status: done
 
 Goal: nobody fills gangway's 64 places for phones with phones that never
 play.
@@ -46,6 +47,22 @@ play.
   place is free again; a phone that connects and never says hello the
   same; a phone that says hello in time stays; the limit per address;
   harbour's limit for addresses of one /64.
+
+Built: `gangway::phone::BOARDING`, 10 s from the answer; a phone not
+welcomed as a player by then ends with `PhoneError::NotAboard` and frees
+its place, also one whose offer had no candidates, one that never said
+hello and one that was refused. Tests for those three and for a player
+who stays past it. A real phone in the LAN is aboard within a second or
+two.
+
+Not built, on purpose: the limit per address in gangway and the count per
+/64 in harbour. The phones of an event come to harbour from few
+addresses: behind the event's NAT all from one IPv4 address, and over
+IPv6 all from the /64 of its WLAN. A limit per address or per /64 counts
+the whole event as one sender, and gangway does not even know the address
+of an offer without candidates. With the deadline, holding all 64 places
+takes 64 offers every 10 s, more than 6 a second; at harbour's 10 offers a
+minute per address that needs some 40 addresses at once.
 
 ## 2. One ticket per connection
 
@@ -131,7 +148,29 @@ Goal: the two hardening points of the review.
 - Tests: the scratch directory's mode and name; an `http://` URL to
   another host is refused, one to loopback taken.
 
-## 8. Docs
+## 8. Many phones behind one address
+
+Status: open
+
+Goal: the phones of an event can all join at once, though harbour sees
+them come from one address.
+
+harbour takes at most 10 offers a minute from an address. Behind an
+event's NAT every phone has the same IPv4 address, so when 30 people scan
+the QR code together, all after the tenth get 429; over IPv6 the same
+would follow from counting per /64. The limit was meant against one host
+sending many offers, not against many phones of one place.
+
+- To be decided in the part: a limit per address high enough for a full
+  installation (64 phones and their reloads); a limit per display instead
+  of per address, as gangway holds at most 64 anyway; or one that grows
+  with the offers that led to a phone coming aboard, which harbour would
+  have to learn from gangway.
+- Tests: as many offers from one address as an installation takes
+  phones, within a minute, are passed on; a host sending far more is
+  still stopped.
+
+## 9. Docs
 
 Status: open
 
