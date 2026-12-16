@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | Slow requests at harbour | 5, low | open |
 | 6 | What a phone makes others do | 6, 7, low | open |
 | 7 | Scratch directory and plain HTTP | 8, low | open |
-| 8 | Many phones behind one address | found in part 1 | open |
+| 8 | Many phones behind one address | found in part 1 | done |
 | 9 | Docs | | open |
 
 ## 1. Phones that never come aboard
@@ -185,7 +185,7 @@ Goal: the two hardening points of the review.
 
 ## 8. Many phones behind one address
 
-Status: open
+Status: done
 
 Goal: the phones of an event can all join at once, though harbour sees
 them come from one address.
@@ -204,6 +204,14 @@ sending many offers, not against many phones of one place.
 - Tests: as many offers from one address as an installation takes
   phones, within a minute, are passed on; a host sending far more is
   still stopped.
+
+Built: the first, a limit per address high enough. harbour takes 128
+offers a minute from an address, an installation's 64 phones twice over.
+Part 1 made it safe to: a phone that never comes aboard holds its place
+in gangway for 10 s only, so one address keeps at most some 20 places
+taken. protocol.md says the new number. Test: 128 offers from one
+address within a minute pass; the tests that a host over the limit is
+turned away stay as they were.
 
 ## 9. Docs
 

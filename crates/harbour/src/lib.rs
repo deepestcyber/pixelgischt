@@ -103,7 +103,11 @@ impl Default for Timing {
 pub struct Limits {
     /// Offers waiting for gangway.
     pub pending: usize,
-    /// Offers from one address in [`OFFER_WINDOW`].
+    /// Offers from one address in [`OFFER_WINDOW`]: as many as a whole
+    /// installation's phones make, twice, as an event's phones come from
+    /// the one address of its NAT. A phone that never comes aboard holds
+    /// its place in gangway only for a few seconds, so that more from one
+    /// host cannot lock the others out.
     pub offers: usize,
     /// Requests at once, all together.
     pub requests: usize,
@@ -113,7 +117,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             pending: 32,
-            offers: 10,
+            offers: 128,
             requests: 256,
         }
     }
@@ -881,6 +885,19 @@ mod tests {
         assert!(state.count_offer(b, 2, start));
         // Once the window has passed, the address may offer again.
         assert!(state.count_offer(a, 2, start + OFFER_WINDOW));
+    }
+
+    #[test]
+    fn a_whole_event_behind_one_address_may_join_within_a_minute() {
+        // The phones of an event come from one address behind its NAT: an
+        // installation's 64 phones, each perhaps twice, pass.
+        let mut state = Logbook::default();
+        let event: IpAddr = "198.51.100.7".parse().unwrap();
+        let start = Instant::now();
+        let limit = Limits::default().offers;
+        for i in 0..128 {
+            assert!(state.count_offer(event, limit, start), "offer {i}");
+        }
     }
 
     #[test]
