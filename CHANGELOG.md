@@ -33,4 +33,4 @@ in.
 - Games: Tracer, Pixel Pirates and Irrpixel.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
-- A Nix flake with harbour's package and NixOS module.
+- A Nix flake with a package of each binary and harbour's NixOS module.

@@ -14,39 +14,89 @@
       version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
     in
     {
-      packages = forAll (pkgs: {
-        # harbour, the server on the internet (ADR 18). Only its crate is
-        # built and tested; the workspace comes along for Cargo.
-        harbour = pkgs.rustPlatform.buildRustPackage {
-          pname = "harbour";
-          inherit version;
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./crates
+      packages = forAll (
+        pkgs:
+        let
+          # Every binary of the workspace, built and tested once; the
+          # packages below take theirs from it, so that each brings only
+          # what it runs.
+          workspace = pkgs.rustPlatform.buildRustPackage {
+            pname = "pixelgischt-workspace";
+            inherit version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                # The shipped games, which tests play.
+                ./games
+              ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+            # nixpkgs links rusqlite against its own SQLite, not the bundled one,
+            # and aws-lc-sys against its AWS-LC (it sets AWS_LC_SYS_USE_SYSTEM).
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [
+              pkgs.sqlite
+              pkgs.aws-lc
+            ];
+            cargoBuildFlags = [ "--workspace" ];
+            cargoTestFlags = [ "--workspace" ];
+          };
+          # A package of `bins` from the workspace, copied, so that it does
+          # not hold on to the others.
+          slice =
+            name: bins: extra:
+            pkgs.runCommand name
+              (
+                {
+                  inherit version;
+                  meta.mainProgram = name;
+                }
+                // extra.attrs or { }
+              )
+              ''
+                mkdir -p $out/bin
+                ${pkgs.lib.concatMapStringsSep "\n" (bin: "cp ${workspace}/bin/${bin} $out/bin/") bins}
+                ${extra.script or ""}
+              '';
+        in
+        rec {
+          # harbour, the server on the internet (ADR 18).
+          harbour = slice "harbour" [ "harbour" ] { };
+          # The captain finds the helm next to itself.
+          captain = slice "captain" [
+            "captain"
+            "helm"
+          ] { };
+          sailor = slice "sailor" [ "sailor" ] { };
+          spyglass = slice "spyglass" [ "spyglass" ] { };
+          # drydock opens its window through libX11 and libXcursor, which it
+          # loads when it runs; headless it needs neither.
+          drydock = slice "drydock" [ "drydock" ] {
+            attrs.nativeBuildInputs = [ pkgs.makeWrapper ];
+            script = ''
+              wrapProgram $out/bin/drydock --prefix LD_LIBRARY_PATH : ${
+                pkgs.lib.makeLibraryPath [
+                  pkgs.libx11
+                  pkgs.libxcursor
+                ]
+              }
+            '';
+          };
+          default = pkgs.symlinkJoin {
+            name = "pixelgischt-${version}";
+            paths = [
+              captain
+              sailor
+              harbour
+              drydock
+              spyglass
             ];
           };
-          cargoLock.lockFile = ./Cargo.lock;
-          # nixpkgs links rusqlite against its own SQLite, not the bundled one,
-          # and aws-lc-sys against its AWS-LC (it sets AWS_LC_SYS_USE_SYSTEM).
-          nativeBuildInputs = [ pkgs.pkg-config ];
-          buildInputs = [
-            pkgs.sqlite
-            pkgs.aws-lc
-          ];
-          cargoBuildFlags = [
-            "-p"
-            "harbour"
-          ];
-          cargoTestFlags = [
-            "-p"
-            "harbour"
-          ];
-          meta.mainProgram = "harbour";
-        };
-      });
+        }
+      );
 
       nixosModules.harbour =
         {
@@ -155,6 +205,22 @@
         };
 
       checks = forAll (pkgs: {
+        # Every package built, the workspace's tests run once on the way;
+        # each binary says the workspace's version, and the helm lies next
+        # to the captain.
+        packages =
+          let
+            built = self.packages.${pkgs.stdenv.hostPlatform.system};
+          in
+          pkgs.runCommand "pixelgischt-packages" { } ''
+            for bin in captain sailor harbour drydock spyglass; do
+              ${built.default}/bin/$bin --version | grep -qx "$bin ${version}" \
+                || { echo "$bin does not say ${version}"; exit 1; }
+            done
+            test -x ${built.captain}/bin/helm
+            test -x ${built.default}/bin/helm
+            touch $out
+          '';
         # A VM with the module: an installation with a captain's key, made
         # and used with openssl, which logs in by signing a challenge, and
         # an admin who enters a display, whose page is then served.

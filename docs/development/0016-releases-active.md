@@ -16,7 +16,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The changelog and the version | done |
-| 2 | Nix packages for every binary | open |
+| 2 | Nix packages for every binary | done |
 | 3 | Static binaries and the archive | open |
 | 4 | CI: checks on every push, releases on tags | open |
 | 5 | harbour's module: Caddy buffers bodies | open |
@@ -54,7 +54,7 @@ built.
 
 ## 2. Nix packages for every binary
 
-Status: open
+Status: done
 
 Goal: the flake builds what an installation runs.
 
@@ -63,6 +63,16 @@ Goal: the flake builds what an installation runs.
   `packages.spyglass`, and `packages.default` with all of them; harbour
   as now.
 - `checks` build them and run the workspace's tests once.
+
+Built: one derivation builds the whole workspace and runs all its tests,
+with `games/` in its source for the tests that play them. `harbour`,
+`captain` (with `helm`), `sailor`, `drydock` and `spyglass` each copy
+their binaries out of it, so that none holds on to the others (about
+55 to 70 MiB each, glibc and the C++ runtime included); `default` joins
+them. drydock is wrapped with libX11 and libXcursor on its library path,
+which it loads only for its window. `checks.packages` asks each binary
+for `--version` and finds the helm beside the captain; harbour's VM test
+uses the new package. The helm has no `--version`: it takes no options.
 
 ## 3. Static binaries and the archive
 
