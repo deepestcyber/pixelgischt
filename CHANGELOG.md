@@ -33,6 +33,7 @@ in.
 - Games: Tracer, Pixel Pirates and Irrpixel.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
-- A Nix flake with a package of each binary and harbour's NixOS module.
+- A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads
+  request bodies whole before harbour sees them.
 - Archives for Linux on x86_64 and aarch64 with static binaries, the
   games and a README on trying it out on one machine.

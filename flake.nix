@@ -235,8 +235,16 @@
             };
 
             services.caddy.virtualHosts = lib.mkIf (cfg.virtualHost != null) {
+              # Bodies read whole before harbour sees them, as harbour needs
+              # (docs/harbour.md): more than its 64 KiB, so that a body too
+              # large reaches it at once and is refused.
               ${cfg.virtualHost}.extraConfig = ''
-                reverse_proxy ${cfg.listen}
+                request_body {
+                  max_size 1MB
+                }
+                reverse_proxy ${cfg.listen} {
+                  request_buffers 128KiB
+                }
               '';
             };
           };
@@ -357,10 +365,35 @@
             services.pixelgischt-harbour = {
               enable = true;
               forwarded = false;
+              # Caddy in front, over plain HTTP: no certificate in the VM.
+              virtualHost = "http://harbour.test";
             };
+            services.caddy.enable = true;
             environment.systemPackages = [
               pkgs.curl
               pkgs.jq
+              # Opens 300 requests through Caddy whose bodies come a byte
+              # every two seconds, and keeps them going.
+              (pkgs.writers.writePython3Bin "slow-bodies" { } ''
+                import socket
+                import time
+
+                head = (
+                    b"POST /api/login HTTP/1.1\r\nHost: harbour.test\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 1000\r\n\r\n"
+                )
+                slow = []
+                for _ in range(300):
+                    s = socket.create_connection(("127.0.0.1", 80))
+                    s.sendall(head + b"{")
+                    slow.append(s)
+                print("slow bodies open", flush=True)
+                while True:
+                    time.sleep(2)
+                    for s in slow:
+                        s.sendall(b" ")
+              '')
               pkgs.openssl
               (pkgs.writeShellScriptBin "log-in" ''
                 # Logs in to harbour at 127.0.0.1:8787 with /root/captain.pem;
@@ -429,6 +462,20 @@
             machine.succeed(f"test $({added}) = 303")
             machine.succeed(f"curl -sf {base}/d/hall | grep -q RTCPeerConnection")
             machine.succeed(f"curl -sf {auth} {base}/api/displays | jq -e '.displays[0].address == \"[fd00::5]:1337\"'")
+            # Bodies that come slowly through Caddy hold Caddy, not harbour:
+            # Caddy reads them whole before it passes them on, so harbour
+            # still answers everyone else at once (plan 0016, part 5).
+            machine.wait_for_unit("caddy.service")
+            machine.wait_for_open_port(80)
+            proxied = "curl -s -o /dev/null -w '%{http_code}' -H 'Host: harbour.test' --max-time 5"
+            machine.succeed(f"test $({proxied} http://127.0.0.1/d/hall) = 200")
+            machine.succeed("systemd-run --unit slow-bodies slow-bodies")
+            machine.wait_until_succeeds("journalctl -u slow-bodies | grep -q 'slow bodies open'")
+            machine.sleep(3)
+            for _ in range(5):
+                machine.succeed(f"test $({proxied} http://127.0.0.1/d/hall) = 200")
+                machine.succeed(f"test $({proxied} -X POST http://127.0.0.1/api/challenge) = 200")
+            machine.succeed("systemctl is-active slow-bodies")
           '';
         };
       });

@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Nix packages for every binary | done |
 | 3 | Static binaries and the archive | done |
 | 4 | CI: checks on every push, releases on tags | done |
-| 5 | harbour's module: Caddy buffers bodies | open |
+| 5 | harbour's module: Caddy buffers bodies | done |
 | 6 | The captain's NixOS module | open |
 | 7 | The sailors' NixOS module | open |
 | 8 | All three in one VM | open |
@@ -144,7 +144,7 @@ first push shows CI, the first tag the release.
 
 ## 5. harbour's module: Caddy buffers bodies
 
-Status: open
+Status: done
 
 Goal: the module puts harbour behind a proxy that reads bodies whole, as
 [harbour.md](../harbour.md) says it must
@@ -155,6 +155,17 @@ Goal: the module puts harbour behind a proxy that reads bodies whole, as
   Caddy beside nginx.
 - The VM test sends a body slowly and sees another request answered
   meanwhile.
+
+Built: the module's Caddy host has `request_body { max_size 1MB }` and
+`reverse_proxy … { request_buffers 128KiB }`: Caddy streams bodies by
+default, so until now a deployment with the module was open to finding
+5. 128 KiB, more than harbour's 64 KiB, so that a body too large reaches
+harbour whole and is refused at once instead of holding it for the rest.
+harbour.md shows the same host for Caddy beside nginx. The VM test puts
+Caddy in front over plain HTTP, opens 300 requests whose bodies come a
+byte every two seconds, and asks for a page and a challenge five times
+each, within 5 s: without the buffers the first challenge failed, with
+them all answered in about a second.
 
 ## 6. The captain's NixOS module
 

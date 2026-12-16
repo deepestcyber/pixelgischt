@@ -17,7 +17,8 @@ the internet it sits behind a reverse proxy, which does three things for it:
   that sends many bodies slowly would otherwise hold all 256 and leave
   everyone else, the captains' `/api/dock` included, with 503
   ([security review](security/2026-12-15-review.md), finding 5). nginx
-  buffers request bodies by default (`proxy_request_buffering on`).
+  buffers request bodies by default (`proxy_request_buffering on`); Caddy
+  does not, and needs `request_buffers`.
 
 A captain's `GET /api/dock` waits up to 25 s for an offer, so the proxy's
 read timeout has to be longer than that; nginx's default of 60 s is.
@@ -40,6 +41,30 @@ server {
     }
 }
 ```
+
+## Caddy
+
+harbour's NixOS module writes this host when `virtualHost` is set; Caddy
+gets the certificate itself.
+
+```caddy
+harbour.example.org {
+    # Larger bodies end here, as nginx's client_max_body_size.
+    request_body {
+        max_size 1MB
+    }
+    reverse_proxy 127.0.0.1:8787 {
+        # Whole bodies before harbour sees them. More than harbour's 64 KiB,
+        # so that a body too large reaches it at once and is refused.
+        request_buffers 128KiB
+    }
+}
+```
+
+Caddy passes `Host` on and sets `X-Forwarded-For` to the client's
+address by default, and waits for harbour's answer as long as it takes.
+
+## Both
 
 `Host` is passed on as the client sent it: a captain's login signature
 covers harbour's host ([protocol](protocol.md)), and harbour checks it
