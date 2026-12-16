@@ -250,6 +250,170 @@
           };
         };
 
+      # The captain of an installation, run as a service (ADR 31, ADR 38).
+      # Its key is made at the first start in /var/lib/pixelgischt-captain
+      # and kept; `pixelgischt-captain key`, as root, prints it for an admin
+      # to register with the installation in harbour's office. Displays,
+      # games and the figurehead come from harbour.
+      nixosModules.captain =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.services.pixelgischt-captain;
+          unit = "pixelgischt-captain";
+          state = "/var/lib/${unit}";
+          port = lib.toInt (lib.last (lib.splitString ":" cfg.listen));
+          # The options every run and the key command share.
+          common = [
+            "--key"
+            "${state}/captain.key"
+          ];
+          args =
+            common
+            ++ [
+              "--harbour"
+              cfg.harbour
+              "--listen"
+              cfg.listen
+              "--cache"
+              "/var/cache/${unit}/games"
+              "--stats"
+              "${state}/stats"
+              "--sound-every"
+              (toString cfg.soundEvery)
+            ]
+            ++ lib.optionals (cfg.announce != null) [
+              "--announce"
+              cfg.announce
+            ]
+            ++ lib.optionals (cfg.announcePhones != null) [
+              "--announce-phones"
+              cfg.announcePhones
+            ]
+            ++ cfg.extraArgs;
+        in
+        {
+          options.services.pixelgischt-captain = {
+            enable = lib.mkEnableOption "the captain, which runs pixelgischt's games for an installation";
+
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.captain;
+              description = "The captain package, with the helm beside the captain.";
+            };
+
+            harbour = lib.mkOption {
+              type = lib.types.str;
+              example = "https://harbour.example.org";
+              description = ''
+                harbour's URL, over HTTPS (plain HTTP only to this host). The
+                captain logs in there with its key and gets its displays and
+                games from there.
+              '';
+            };
+
+            listen = lib.mkOption {
+              type = lib.types.str;
+              default = "[::]:1339";
+              description = "Where sailors log in, as HOST:PORT.";
+            };
+
+            announce = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "[fd00::9]:1339";
+              description = ''
+                Where sailors reach the captain in the LAN, as HOST:PORT, which
+                harbour tells them. By default the address of the route to
+                harbour with the port of `listen`.
+              '';
+            };
+
+            announcePhones = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "Where phones reach the captain in the LAN, an IP address; by default the host of `announce`.";
+            };
+
+            soundEvery = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 15;
+              description = "Minutes from one sounding of the display to the next; 0 takes none.";
+            };
+
+            openFirewall = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Whether to open the port of `listen` for the sailors. The
+                phones' WebRTC uses a port the captain picks for each phone and
+                reaches out from first.
+              '';
+            };
+
+            extraArgs = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              example = [
+                "--trace"
+                "/var/lib/pixelgischt-captain/trace.jsonl"
+              ];
+              description = "More of the captain's options; `captain --help` lists them.";
+            };
+          };
+
+          config = lib.mkIf cfg.enable {
+            # `pixelgischt-captain key` prints the key, made if there is
+            # none, as the service's user on its state directory.
+            environment.systemPackages = [
+              (pkgs.writeShellScriptBin unit ''
+                exec ${pkgs.systemd}/bin/systemd-run --quiet --wait --pipe --collect \
+                  --property=DynamicUser=yes --property=User=${unit} \
+                  --property=StateDirectory=${unit} --property=StateDirectoryMode=0700 \
+                  ${lib.getExe cfg.package} ${lib.escapeShellArgs common} "$@"
+              '')
+            ];
+            networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ port ];
+            systemd.services.${unit} = {
+              description = "pixelgischt captain";
+              wantedBy = [ "multi-user.target" ];
+              wants = [ "network-online.target" ];
+              after = [ "network-online.target" ];
+              serviceConfig = {
+                ExecStart = "${lib.getExe cfg.package} ${lib.escapeShellArgs args}";
+                StateDirectory = unit;
+                StateDirectoryMode = "0700";
+                CacheDirectory = unit;
+                DynamicUser = true;
+                Restart = "on-failure";
+                RestartSec = 5;
+                NoNewPrivileges = true;
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                PrivateTmp = true;
+                PrivateDevices = true;
+                ProtectKernelTunables = true;
+                ProtectKernelModules = true;
+                ProtectControlGroups = true;
+                RestrictAddressFamilies = [
+                  "AF_INET"
+                  "AF_INET6"
+                  "AF_UNIX"
+                ];
+                RestrictNamespaces = true;
+                LockPersonality = true;
+                MemoryDenyWriteExecute = true;
+                SystemCallArchitectures = "native";
+                CapabilityBoundingSet = "";
+              };
+            };
+          };
+        };
+
       checks = forAll (pkgs: {
         # The checks before every commit (AGENTS.md), with the toolchain of
         # flake.lock; the workspace's tests run in its build.
@@ -294,6 +458,54 @@
               python3 tools/release/check.py
               touch $out
             '';
+        # A VM with harbour and the captain's module: the captain makes its
+        # key once and keeps it across a restart, prints it for the office,
+        # and logs in to harbour once an admin has registered it.
+        captain = pkgs.testers.runNixOSTest {
+          name = "pixelgischt-captain";
+          nodes.machine = {
+            imports = [
+              self.nixosModules.harbour
+              self.nixosModules.captain
+            ];
+            services.pixelgischt-harbour = {
+              enable = true;
+              forwarded = false;
+            };
+            services.pixelgischt-captain = {
+              enable = true;
+              harbour = "http://127.0.0.1:8787";
+              announce = "[fd00::9]:1339";
+              soundEvery = 0;
+              openFirewall = true;
+            };
+          };
+          testScript = ''
+            machine.wait_for_unit("pixelgischt-harbour.service")
+            machine.wait_for_unit("pixelgischt-captain.service")
+            machine.wait_for_open_port(1339)
+            state = "/var/lib/private/pixelgischt-captain"
+            machine.wait_until_succeeds(f"test -s {state}/captain.key")
+            machine.succeed(f"test $(stat -c %a {state}/captain.key) = 600")
+            machine.succeed(f"test $(stat -c %a {state}) = 700")
+            key = machine.succeed("pixelgischt-captain key").strip()
+            assert key.startswith("ed25519:") and len(key) == 72, key
+            # Kept across a restart: made once.
+            machine.succeed("systemctl restart pixelgischt-captain.service")
+            machine.wait_for_open_port(1339)
+            assert machine.succeed("pixelgischt-captain key").strip() == key
+            made = machine.succeed("journalctl -u pixelgischt-captain | grep -c 'made a key'").strip()
+            assert made == "1", made
+            # Unknown to harbour, then registered as an admin would in the
+            # office: the captain logs in and asks for its displays.
+            machine.succeed("pixelgischt-harbour installation add hall")
+            machine.succeed(f"pixelgischt-harbour installation key hall {key}")
+            machine.wait_until_succeeds(
+                "journalctl -u pixelgischt-captain | grep -q 'harbour lists no display'", timeout=60
+            )
+            machine.succeed("systemctl is-active pixelgischt-captain.service")
+          '';
+        };
         # The archive unpacked: every binary is static and says the
         # version, and captain and sailor from it draw on its drydock.
         archive =

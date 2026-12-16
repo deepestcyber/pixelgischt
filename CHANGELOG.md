@@ -35,5 +35,7 @@ in.
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads
   request bodies whole before harbour sees them.
+- A NixOS module for the captain, which keeps its key in its state
+  directory; `pixelgischt-captain key` prints it for harbour's office.
 - Archives for Linux on x86_64 and aarch64 with static binaries, the
   games and a README on trying it out on one machine.

@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Static binaries and the archive | done |
 | 4 | CI: checks on every push, releases on tags | done |
 | 5 | harbour's module: Caddy buffers bodies | done |
-| 6 | The captain's NixOS module | open |
+| 6 | The captain's NixOS module | done |
 | 7 | The sailors' NixOS module | open |
 | 8 | All three in one VM | open |
 | 9 | How to release, and 0.1.0 | open |
@@ -169,7 +169,7 @@ them all answered in about a second.
 
 ## 6. The captain's NixOS module
 
-Status: open
+Status: done
 
 Goal: a captain runs as a service on NixOS.
 
@@ -180,6 +180,21 @@ Goal: a captain runs as a service on NixOS.
 - Hardening as for harbour; the ports opened in the firewall when asked.
 - VM test: the service starts, makes its key once, keeps it across a
   restart, and prints it.
+
+Built: `nixosModules.captain` with `services.pixelgischt-captain`:
+`harbour`, `listen` (`[::]:1339`), `announce`, `announcePhones`,
+`soundEvery`, `openFirewall` (the sailors' port) and `extraArgs` for the
+rest. The service runs with a dynamic user and harbour's hardening; the
+key (mode 0600) and the sailors' totals live in
+`/var/lib/pixelgischt-captain` (mode 0700), the games from GitHub in
+`/var/cache/pixelgischt-captain`. `pixelgischt-captain key`, as root,
+prints the key as the service's user, to paste into the installation's
+page in the office; the captain also logs it at each start. The phones'
+WebRTC needs no open port: the captain picks one per phone and sends
+first, so the firewall lets the answers in; plan 0009's field test is to
+confirm that on a NixOS captain. VM test with harbour beside it: key
+made once, same after a restart, printed; registered, the captain logs
+in and asks for its displays.
 
 ## 7. The sailors' NixOS module
 
