@@ -20,30 +20,45 @@
           # Every binary of the workspace, built and tested once; the
           # packages below take theirs from it, so that each brings only
           # what it runs.
-          workspace = pkgs.rustPlatform.buildRustPackage {
-            pname = "pixelgischt-workspace";
-            inherit version;
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                # The shipped games, which tests play.
-                ./games
-              ];
-            };
-            cargoLock.lockFile = ./Cargo.lock;
-            # nixpkgs links rusqlite against its own SQLite, not the bundled one,
-            # and aws-lc-sys against its AWS-LC (it sets AWS_LC_SYS_USE_SYSTEM).
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [
-              pkgs.sqlite
-              pkgs.aws-lc
-            ];
-            cargoBuildFlags = [ "--workspace" ];
-            cargoTestFlags = [ "--workspace" ];
+          workspace = build pkgs { };
+          # The same, linked statically against musl, for the release's
+          # archive, which runs on any Linux (ADR 38). Tested above; the
+          # archive's check runs these.
+          static = build pkgs.pkgsStatic {
+            doCheck = false;
+            # Not a static PIE: nixpkgs' static libstdc++, which Luau needs in
+            # the helm, is not built position-independent.
+            RUSTFLAGS = "-C relocation-model=static";
           };
+          build =
+            p: extra:
+            p.rustPlatform.buildRustPackage (
+              {
+                pname = "pixelgischt-workspace";
+                inherit version;
+                src = pkgs.lib.fileset.toSource {
+                  root = ./.;
+                  fileset = pkgs.lib.fileset.unions [
+                    ./Cargo.toml
+                    ./Cargo.lock
+                    ./crates
+                    # The shipped games, which tests play.
+                    ./games
+                  ];
+                };
+                cargoLock.lockFile = ./Cargo.lock;
+                # nixpkgs links rusqlite against its own SQLite, not the bundled one,
+                # and aws-lc-sys against its AWS-LC (it sets AWS_LC_SYS_USE_SYSTEM).
+                nativeBuildInputs = [ p.buildPackages.pkg-config ];
+                buildInputs = [
+                  p.sqlite
+                  p.aws-lc
+                ];
+                cargoBuildFlags = [ "--workspace" ];
+                cargoTestFlags = [ "--workspace" ];
+              }
+              // extra
+            );
           # A package of `bins` from the workspace, copied, so that it does
           # not hold on to the others.
           slice =
@@ -63,6 +78,25 @@
               '';
         in
         rec {
+          # The release's archive for this system (ADR 38): the static
+          # binaries, the games, the changelog and a README, with its
+          # SHA-256 beside it. Made alike on every build: names sorted,
+          # owners and times fixed.
+          archive =
+            let
+              name = "pixelgischt-${version}-${pkgs.stdenv.hostPlatform.system}";
+            in
+            pkgs.runCommand name { } ''
+              mkdir -p ${name} $out
+              cp ${static}/bin/* ${name}/
+              cp -r ${./games} ${name}/games
+              cp ${./CHANGELOG.md} ${name}/CHANGELOG.md
+              cp ${./tools/release/archive/README.md} ${name}/README.md
+              chmod -R u+w,go-w ${name}
+              tar --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner \
+                -c ${name} | gzip -9n > $out/${name}.tar.gz
+              (cd $out && sha256sum ${name}.tar.gz > ${name}.tar.gz.sha256)
+            '';
           # harbour, the server on the internet (ADR 18).
           harbour = slice "harbour" [ "harbour" ] { };
           # The captain finds the helm next to itself.
@@ -205,6 +239,51 @@
         };
 
       checks = forAll (pkgs: {
+        # The archive unpacked: every binary is static and says the
+        # version, and captain and sailor from it draw on its drydock.
+        archive =
+          let
+            built = self.packages.${pkgs.stdenv.hostPlatform.system};
+          in
+          pkgs.runCommand "pixelgischt-archive-check"
+            {
+              nativeBuildInputs = [
+                pkgs.file
+                pkgs.netcat
+              ];
+            }
+            ''
+              tar xzf ${built.archive}/*.tar.gz
+              cd pixelgischt-${version}-*/
+              (cd ${built.archive} && sha256sum -c *.sha256)
+              for bin in captain helm sailor harbour drydock spyglass; do
+                file -L $bin | grep -q "statically linked" \
+                  || { echo "$bin is not static: $(file -L $bin)"; exit 1; }
+              done
+              for bin in captain sailor harbour drydock spyglass; do
+                ./$bin --version | grep -qx "$bin ${version}"
+              done
+              # The captain keeps its key in the home directory.
+              export HOME=$PWD/home
+              ./drydock --headless --listen 127.0.0.1:1337 --control 127.0.0.1:1338 &
+              sleep 1
+              ./captain --display hall=127.0.0.1:1337 &
+              sleep 2
+              ./sailor --captain 127.0.0.1:1339 --plain &
+              for _ in $(seq 30); do
+                sleep 1
+                pixels=$(echo STATS | nc -N -w 2 127.0.0.1 1338 | head -1 \
+                  | grep -o " pixels=[0-9]*" | cut -d= -f2)
+                echo "drawn: $pixels"
+                if [ "''${pixels:-0}" -gt 10000 ]; then
+                  kill $(jobs -p)
+                  touch $out
+                  exit 0
+                fi
+              done
+              echo "the sailor drew nothing"
+              exit 1
+            '';
         # Every package built, the workspace's tests run once on the way;
         # each binary says the workspace's version, and the helm lies next
         # to the captain.

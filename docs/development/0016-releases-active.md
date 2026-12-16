@@ -17,7 +17,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The changelog and the version | done |
 | 2 | Nix packages for every binary | done |
-| 3 | Static binaries and the archive | open |
+| 3 | Static binaries and the archive | done |
 | 4 | CI: checks on every push, releases on tags | open |
 | 5 | harbour's module: Caddy buffers bodies | open |
 | 6 | The captain's NixOS module | open |
@@ -76,7 +76,7 @@ uses the new package. The helm has no `--version`: it takes no options.
 
 ## 3. Static binaries and the archive
 
-Status: open
+Status: done
 
 Goal: binaries that run on any Linux, x86_64 and aarch64.
 
@@ -88,6 +88,27 @@ Goal: binaries that run on any Linux, x86_64 and aarch64.
   them; `SHA256SUMS` beside the archives.
 - Tests: each binary starts with `--version` and says X.Y.Z; drydock,
   captain and a sailor from the archive draw on a headless drydock.
+
+Built: `packages.static` builds the workspace with nixpkgs' `pkgsStatic`
+(musl), without its tests, which the dynamic build runs. Luau, AWS-LC
+and SQLite all link statically; the binaries are static executables, not
+static PIEs, as nixpkgs' static libstdc++, which Luau brings into the
+helm, is not built position-independent: the linker refuses it in a
+PIE. The cost is a fixed address for the program's code; stack, heap
+and libraries' data stay randomised. NixOS machines run the dynamic
+packages of part 2, which are PIEs. drydock from the archive runs only
+headless: a static binary cannot load libX11, and drydock says so and
+asks for `--headless`.
+
+`packages.archive` makes `pixelgischt-X.Y.Z-SYSTEM.tar.gz` with its
+`.sha256`, alike on every build (names sorted, owner and times fixed):
+the six binaries, `games/`, `CHANGELOG.md` and the README from
+`tools/release/archive/`, which says how to try it on one machine. About
+17 MiB for x86_64. `checks.archive` unpacks it, checks the sum, finds
+every binary static, asks each for its version, and runs drydock,
+captain and a sailor from it until the sailor has drawn; it also ran on
+a plain Ubuntu outside Nix. CI sums both archives into `SHA256SUMS`
+(part 4).
 
 ## 4. CI: checks on every push, releases on tags
 
