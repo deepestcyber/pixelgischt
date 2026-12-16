@@ -1,0 +1,144 @@
+# Releases
+
+Status: planned
+
+pixelgischt gets releases
+([ADR 38](../adr/0038-releases-versions-binaries-changelog-and-nixos.md)):
+one SemVer version for the workspace, tags `vX.Y.Z`, a changelog written
+as the work goes, static Linux binaries for x86_64 and aarch64 from
+GitHub Actions, and NixOS modules for harbour, captain and sailors. The
+first release, 0.1.0, ends the plan. Background: harbour's package,
+module and VM test in `flake.nix`, [harbour.md](../harbour.md), the
+[protocol](../protocol.md).
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | The changelog and the version | open |
+| 2 | Nix packages for every binary | open |
+| 3 | Static binaries and the archive | open |
+| 4 | CI: checks on every push, releases on tags | open |
+| 5 | harbour's module: Caddy buffers bodies | open |
+| 6 | The captain's NixOS module | open |
+| 7 | The sailors' NixOS module | open |
+| 8 | All three in one VM | open |
+| 9 | How to release, and 0.1.0 | open |
+
+## 1. The changelog and the version
+
+Status: open
+
+Goal: there is a record of what changed, and every commit keeps it.
+
+- `CHANGELOG.md` at the root, *Keep a Changelog*: an `Unreleased`
+  section, and for 0.1.0 a short summary of what pixelgischt is and can
+  do so far, as there was no release before.
+- `AGENTS.md`: a change someone running or playing notices gets its line
+  under `Unreleased` in the same commit.
+- A check, run by CI on tags: the tag is the workspace's version, and
+  the changelog has a section for it. A script in `tools/`, with tests
+  of its own.
+
+## 2. Nix packages for every binary
+
+Status: open
+
+Goal: the flake builds what an installation runs.
+
+- `packages.captain` with the helm beside it (the captain finds the
+  helm next to itself), `packages.sailor`, `packages.drydock`,
+  `packages.spyglass`, and `packages.default` with all of them; harbour
+  as now.
+- `checks` build them and run the workspace's tests once.
+
+## 3. Static binaries and the archive
+
+Status: open
+
+Goal: binaries that run on any Linux, x86_64 and aarch64.
+
+- Built statically through Nix (musl); to find out: Luau's C++ in mlua,
+  AWS-LC, SQLite. If one does not link statically, it is said here and
+  decided anew.
+- The archive `pixelgischt-X.Y.Z-x86_64-linux.tar.gz` (and `aarch64`):
+  the binaries, `games/`, `CHANGELOG.md`, a short README on starting
+  them; `SHA256SUMS` beside the archives.
+- Tests: each binary starts with `--version` and says X.Y.Z; drydock,
+  captain and a sailor from the archive draw on a headless drydock.
+
+## 4. CI: checks on every push, releases on tags
+
+Status: open
+
+Goal: GitHub Actions checks each push and makes each release.
+
+- On each push and pull request: `cargo fmt --check`, clippy with
+  `-D warnings`, `cargo test`, `nix flake check`.
+- On a tag `vX.Y.Z`: part 1's check, the archives of part 3 for both
+  platforms (aarch64 natively or through Nix), a GitHub Release with the
+  changelog's section as its text and the archives and sums attached.
+- The actions used are named, with their versions pinned; ask before
+  adding one that is not Nix's installer, a cache or GitHub's own.
+
+## 5. harbour's module: Caddy buffers bodies
+
+Status: open
+
+Goal: the module puts harbour behind a proxy that reads bodies whole, as
+[harbour.md](../harbour.md) says it must
+([plan 0015](0015-hardening-completed.md), part 5).
+
+- The module's Caddy host sets `request_buffers` on its
+  `reverse_proxy`, enough for harbour's 64 KiB bodies; harbour.md shows
+  Caddy beside nginx.
+- The VM test sends a body slowly and sees another request answered
+  meanwhile.
+
+## 6. The captain's NixOS module
+
+Status: open
+
+Goal: a captain runs as a service on NixOS.
+
+- `services.pixelgischt-captain`: harbour's URL, `listen`, `input`,
+  `announce` and `announce-phones`, the sounding's options, extra
+  arguments; the key in the state directory, made at the first start;
+  a command that prints the key to register in harbour.
+- Hardening as for harbour; the ports opened in the firewall when asked.
+- VM test: the service starts, makes its key once, keeps it across a
+  restart, and prints it.
+
+## 7. The sailors' NixOS module
+
+Status: open
+
+Goal: one machine runs any number of sailors as services.
+
+- `services.pixelgischt-sailor.instances.<name>`: harbour's URL for the
+  installation, the name, extra arguments; one unit each, no state.
+- VM test: two instances start and look for their captain.
+
+## 8. All three in one VM
+
+Status: open
+
+Goal: the modules work together.
+
+- One machine: harbour, an installation with the captain's key, the
+  captain, two sailors and a headless drydock as the display; the sailors
+  find the captain through harbour (plain HTTP on the same host), log in
+  over TLS, and drydock shows their pixels.
+
+## 9. How to release, and 0.1.0
+
+Status: open
+
+Goal: the first release, and the way to the next ones written down.
+
+- `docs/release.md`: choose the version, move `Unreleased` into it, set
+  it in `Cargo.toml`, commit, tag, push; what CI does then; how to
+  update a NixOS machine.
+- Release 0.1.0.
+- Open before it: the licence. There is none yet, and a release others
+  may download needs one.
