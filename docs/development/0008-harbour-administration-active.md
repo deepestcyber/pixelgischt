@@ -36,7 +36,8 @@ Status values: `open`, `in progress`, `done`.
 | 5 | gangway in the captain, the phones bounded | done |
 | 6 | The captain's key: registered in harbour, login by challenge | done |
 | 7 | Displays in harbour: entered by admins, fetched by the captain | done |
-| 8 | Statistics in harbour, the tick rate in the game | open |
+| 8 | Statistics in harbour | open |
+| 8b | The tick rate in the game | done |
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
 | 10a | Games on offer: the GitHub loader | done |
 | 10b | Games on offer: entries in harbour | done |
@@ -339,11 +340,11 @@ Beyond the plan:
 - There is no `harbour display` command; displays are entered in the
   office. The statistics page still shows the display's name (part 8).
 
-## 8. Statistics in harbour, the tick rate in the game
+## 8. Statistics in harbour
 
 Status: open
 
-Goal: harbour keeps the sailors' totals; each game says its tick rate.
+Goal: harbour keeps the sailors' totals.
 
 - harbour: migration for the totals per installation and sailor name
   (pixels, bytes, first and last seen); `/api/stats` takes the captain's
@@ -365,9 +366,34 @@ Goal: harbour keeps the sailors' totals; each game says its tick rate.
   today or for admins only.
 - The captain: a random run id at start; no totals file; `--stats` and
   `stats` in the TOML file go.
-- The manifest's tick rate, within fixed bounds, 30 without it; the
-  captain plays each game, the figurehead too, at its rate;
-  `--tick-rate` goes. Docs: interface.
+
+## 8b. The tick rate in the game
+
+Status: done
+
+Goal: each game says its tick rate; taken out of part 8 (2026-12-16), as
+it does not hang on the statistics.
+
+- The manifest's `tick_rate`, 1 to 60, 30 without it; the captain plays
+  each game, the figurehead too, at its rate, and gangway turns the
+  phones' state into input at that rate; `--tick-rate` goes. Docs:
+  interface.
+- Tests: a manifest with a rate, without one, and one out of bounds; the
+  bridge plays a game at its rate and tells gangway; the option is gone.
+
+Built: `tick_rate` in the manifest, checked to be 1 to `MAX_TICK_RATE`,
+60; `Manifest::tick_rate` gives `TICK_RATE`, 30, when it is unsaid. The
+bridge's `Pace::of_each_game` takes each game's rate, the figurehead's
+too; `Pace::at` keeps a rate for all, for tests and measurements. The
+rate goes with the game's controller through the notice to gangway's
+board, at which the phones' state becomes input. `--tick-rate` is gone
+from the captain. The game interface says it, and that a tick longer
+than the time to the next makes ticks missed. Tests: the manifest with a
+rate, without one and out of bounds; a game at 5 ticks a second ticks 3
+to 7 times in a second and tells gangway 5; the board takes each game's
+rate; the option is refused. The two tests of the bridge and the board
+fail with the rate taken out.
+
 
 ## 9. Sailors find the captain
 

@@ -84,7 +84,8 @@ impl Board {
         self.rate.load(Ordering::Relaxed).max(1)
     }
 
-    /// What the captain says when it welcomes gangway.
+    /// The ticks a second of the game that plays now, as its manifest says,
+    /// at which the phones' state becomes input.
     pub fn welcome(&self, rate: u32) {
         self.rate.store(rate, Ordering::Relaxed);
     }

@@ -32,6 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pixelgischt::game::{Answer, Command, Input};
+use pixelgischt::manifest::{Manifest, TICK_RATE};
 use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
 use pixelgischt::quarters::{Phase, Request};
 
@@ -183,8 +184,9 @@ impl Displays {
 /// The pace of the game.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
-    /// From one tick to the next.
-    pub tick: Duration,
+    /// From one tick to the next; `None` for each game's own tick rate,
+    /// from its manifest.
+    pub tick: Option<Duration>,
     /// How long the helm may take to load the game.
     pub start: Duration,
     /// How long it may take to answer a tick.
@@ -194,14 +196,36 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// Ticks at `rate` a second.
-    pub fn at(rate: u32) -> Pace {
+    /// Each game at the tick rate its manifest says.
+    pub fn of_each_game() -> Pace {
         Pace {
-            tick: Duration::from_secs(1) / rate.max(1),
+            tick: None,
             start: Duration::from_secs(5),
             answer: Duration::from_secs(1),
             restart: Duration::from_secs(2),
         }
+    }
+
+    /// Every game at `rate` ticks a second, whatever it says: for tests and
+    /// measurements.
+    pub fn at(rate: u32) -> Pace {
+        Pace {
+            tick: Some(Duration::from_secs(1) / rate.max(1)),
+            ..Pace::of_each_game()
+        }
+    }
+
+    /// From one tick to the next of the game in `dir`, and the ticks a
+    /// second that makes.
+    fn tick_of(&self, dir: Option<&Path>) -> (Duration, u32) {
+        let tick = self.tick.unwrap_or_else(|| {
+            let rate = dir
+                .and_then(|dir| Manifest::read(dir).ok())
+                .map_or(TICK_RATE, |m| m.tick_rate());
+            Duration::from_secs(1) / rate
+        });
+        let rate = (Duration::from_secs(1).as_nanos() / tick.as_nanos().max(1)).max(1);
+        (tick, u32::try_from(rate).unwrap_or(u32::MAX))
     }
 }
 
@@ -615,6 +639,11 @@ fn sail(
         ..
     } = *bridge;
     let size = crew.station().size;
+    let dir = match wanted {
+        Wanted::Figurehead { dir, .. } | Wanted::Game { dir, .. } => Some(dir.as_path()),
+        Wanted::Hold { .. } => None,
+    };
+    let (tick, rate) = pace.tick_of(dir);
     let ask = |to: &mut dyn Write, command: &Command, within: Duration| -> Result<Answer, Over> {
         write_frame(&mut &mut *to, command)?;
         to.flush().map_err(ProtocolError::from)?;
@@ -659,18 +688,18 @@ fn sail(
     }
     // Who came and went while it loaded is in its start.
     quarters.take_events();
-    notice.post(controller, pictures);
+    notice.post(controller, pictures, rate);
     notice.change(&changes);
     *n += 1;
     crew.order(*n, orders, &weights);
-    let mut next = Instant::now() + pace.tick;
+    let mut next = Instant::now() + tick;
     let mut watch = Watch::new(Instant::now());
     while !bridge.stop.load(Ordering::Relaxed) {
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
             thread::sleep(wait);
         }
         // Behind: no catching up.
-        let (due, missed) = watch::next_tick(next + pace.tick, Instant::now(), pace.tick);
+        let (due, missed) = watch::next_tick(next + tick, Instant::now(), tick);
         next = due;
         watch.missed(missed);
         let began = Instant::now();
@@ -866,11 +895,68 @@ mod tests {
 
     fn quick() -> Pace {
         Pace {
-            tick: Duration::from_millis(10),
+            tick: Some(Duration::from_millis(10)),
             start: Duration::from_secs(5),
             answer: Duration::from_millis(500),
             restart: Duration::from_millis(50),
         }
+    }
+
+    #[test]
+    fn a_game_is_played_at_its_own_tick_rate() {
+        let dir = game(
+            "rate",
+            r#"
+            local dot
+            return {
+                start = function() dot = pg.sprite{image = "dot", x = 1, y = 2} end,
+                tick = function() dot:move(1, 0) end,
+            }
+            "#,
+        );
+        let manifest = std::fs::read_to_string(dir.join("pixelgischt.toml")).unwrap();
+        std::fs::write(
+            dir.join("pixelgischt.toml"),
+            format!("tick_rate = 5\n{manifest}"),
+        )
+        .unwrap();
+        let crew = Arc::new(Crew::new(Instant::now(), hall()));
+        let batches = crew.join(1, "deck").batches;
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop) = (Arc::new(Notice::new()), Arc::new(AtomicBool::new(false)));
+        let handle = {
+            let (crew, notice, stop) = (Arc::clone(&crew), Arc::clone(&notice), Arc::clone(&stop));
+            thread::spawn(move || {
+                let pace = Pace {
+                    tick: None,
+                    ..quick()
+                };
+                bridge_on(
+                    &displays(),
+                    &helms,
+                    &crew,
+                    &calls,
+                    &notice,
+                    pace,
+                    &stop,
+                    &mut alone(dir),
+                );
+            })
+        };
+        // The first batch: the game's start.
+        next(&batches);
+        let started = Instant::now();
+        let mut ticks = 0;
+        while started.elapsed() < Duration::from_millis(1000) {
+            if batches.recv_timeout(Duration::from_millis(50)).is_ok() {
+                ticks += 1;
+            }
+        }
+        assert!((3..=7).contains(&ticks), "{ticks} ticks in a second");
+        // gangway hears the rate with the game.
+        assert_eq!(notice.read().rate, 5);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 
     /// A bridge running, with one sailor joined.

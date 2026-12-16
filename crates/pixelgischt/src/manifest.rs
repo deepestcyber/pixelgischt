@@ -27,6 +27,12 @@ pub const MAX_IMAGES: usize = 256;
 /// Most players a game may seat.
 pub const MAX_PLAYERS: u32 = 64;
 
+/// Ticks a second of a game whose manifest does not say.
+pub const TICK_RATE: u32 = 30;
+
+/// The most ticks a second a game may ask for; the fewest is 1.
+pub const MAX_TICK_RATE: u32 = 60;
+
 /// Most characters of the description (ADR 35).
 pub const MAX_DESCRIPTION: usize = 280;
 
@@ -75,6 +81,8 @@ pub enum ManifestError {
     Pictures(usize),
     #[error("{FILE}: players {0:?}: from 1 to at most {MAX_PLAYERS}, the fewest first")]
     Players([u32; 2]),
+    #[error("{FILE}: tick_rate {0}: from 1 to {MAX_TICK_RATE} ticks a second")]
+    TickRate(u32),
     #[error("{FILE}: settings: {0}")]
     Settings(String),
     #[error("{FILE}: {0}")]
@@ -124,6 +132,9 @@ pub struct Manifest {
     /// A square PNG within the game, checked by [`Manifest::icon`].
     #[serde(default)]
     pub icon: Option<String>,
+    /// Ticks a second, 1 to [`MAX_TICK_RATE`]; [`TICK_RATE`] when unsaid.
+    #[serde(default)]
+    pub tick_rate: Option<u32>,
 }
 
 /// A setting with the values of its choices, which only the game sees.
@@ -353,6 +364,11 @@ fn players() -> [u32; 2] {
 }
 
 impl Manifest {
+    /// Ticks a second the game is played at.
+    pub fn tick_rate(&self) -> u32 {
+        self.tick_rate.unwrap_or(TICK_RATE)
+    }
+
     /// Reads the manifest in `dir`.
     pub fn read(dir: &Path) -> Result<Manifest, ManifestError> {
         let text = read_text(dir, FILE)?;
@@ -367,6 +383,11 @@ impl Manifest {
         }
         if manifest.images.len() > MAX_IMAGES {
             return Err(ManifestError::TooManyImages(manifest.images.len()));
+        }
+        if let Some(rate) = manifest.tick_rate
+            && !(1..=MAX_TICK_RATE).contains(&rate)
+        {
+            return Err(ManifestError::TickRate(rate));
         }
         manifest
             .controller
@@ -662,6 +683,39 @@ mod tests {
         let manifest = Manifest::read(&dir).unwrap();
         assert_eq!(manifest.players, [2, 2]);
         assert!(manifest.late);
+    }
+
+    #[test]
+    fn reads_the_tick_rate() {
+        let read = |extra: &str| {
+            Manifest::read(&game_dir(&[(
+                FILE,
+                format!("name = \"x\"\nentry = \"m\"\n{extra}").as_bytes(),
+            )]))
+        };
+        assert_eq!(read("").unwrap().tick_rate(), TICK_RATE);
+        assert_eq!(TICK_RATE, 30);
+        assert_eq!(read("tick_rate = 10").unwrap().tick_rate(), 10);
+        assert_eq!(read("tick_rate = 1").unwrap().tick_rate(), 1);
+        assert_eq!(
+            read(&format!("tick_rate = {MAX_TICK_RATE}"))
+                .unwrap()
+                .tick_rate(),
+            MAX_TICK_RATE
+        );
+        for bad in ["0", "61", "1000"] {
+            assert!(
+                matches!(
+                    read(&format!("tick_rate = {bad}")),
+                    Err(ManifestError::TickRate(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            read("tick_rate = -1"),
+            Err(ManifestError::Parse(_))
+        ));
     }
 
     #[test]

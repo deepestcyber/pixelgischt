@@ -195,14 +195,7 @@ fn main() -> anyhow::Result<()> {
         }
         let harbour = Harbour { dock, position };
         gangway::start(
-            &harbour,
-            &displays,
-            &stowage,
-            config.tick_rate,
-            &notice,
-            send,
-            &logbook,
-            &stop,
+            &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
         )
         .context("starting gangway")?;
     } else {
@@ -270,7 +263,7 @@ fn main() -> anyhow::Result<()> {
         calls: &input,
         notice: &notice,
         logbook: &logbook,
-        pace: Pace::at(config.tick_rate),
+        pace: Pace::of_each_game(),
         stowage: config.harbour.is_some().then_some(&*stowage),
         soundings: Some(Soundings {
             rules,

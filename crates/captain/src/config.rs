@@ -57,10 +57,6 @@ pub struct Config {
     #[arg(long, value_name = "PATH")]
     pub helm: Option<PathBuf>,
 
-    /// Ticks of the game a second.
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=1000))]
-    pub tick_rate: u32,
-
     /// Where players' input comes in as lines of text, as HOST:PORT, for
     /// playing without phones.
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1341")]
@@ -293,6 +289,11 @@ mod tests {
     }
 
     #[test]
+    fn the_games_say_their_tick_rate() {
+        assert!(parse(&["--tick-rate", "30"]).is_err());
+    }
+
+    #[test]
     fn harbour_is_reached_over_https_but_on_this_host() {
         let config = parse(&["--harbour", "https://harbour.example.org"]).unwrap();
         assert_eq!(
@@ -324,7 +325,6 @@ mod tests {
         );
         assert_eq!(config.helm, None);
         assert_eq!(config.cache, None);
-        assert_eq!(config.tick_rate, 30);
         assert_eq!(config.input, "127.0.0.1:1341");
         assert_eq!(config.harbour, None);
         assert_eq!(config.announce_phones, None);
@@ -351,8 +351,6 @@ mod tests {
             "games/bow",
             "--helm",
             "/opt/helm",
-            "--tick-rate",
-            "1",
             "--input",
             "0.0.0.0:3",
             "--stats",
@@ -379,7 +377,6 @@ mod tests {
                 figurehead: Some("games/bow".into()),
                 helm: Some("/opt/helm".into()),
                 cache: None,
-                tick_rate: 1,
                 input: "0.0.0.0:3".into(),
                 harbour: None,
                 announce: None,
@@ -403,8 +400,6 @@ mod tests {
         );
         // No trace unless asked for.
         assert_eq!(parse(&[]).unwrap().trace, None);
-        assert!(parse(&["--tick-rate", "0"]).is_err());
-        assert!(parse(&["--tick-rate", "1001"]).is_err());
         let harboured = parse(&[
             "--harbour",
             "https://h.example",

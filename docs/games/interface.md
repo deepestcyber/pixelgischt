@@ -38,6 +38,11 @@ frames = 4
   are seated; its opener can start it once the fewest are.
 - `late`: whether players may join while the game runs; `false` when left
   out.
+- `tick_rate`: how often a second the captain calls `tick`, from 1 to 60;
+  30 when left out. A calm game needs fewer, a game of quick reactions
+  more. Sprites move by their velocity between ticks, so a low rate keeps
+  them smooth; only turns come coarser. The phones' input reaches the
+  game at the same rate.
 - `description`: what the game is, in one paragraph of plain text without
   line breaks, at most 280 characters. The phones show it in the list of
   games ([ADR 35](../adr/0035-games-describe-themselves-in-their-manifest.md)).
@@ -204,7 +209,8 @@ seconds without input from them; the phones then show its outcome for 10
 seconds, while the game still runs without input, and the figurehead
 follows.
 
-The captain calls `tick` at a fixed rate (30 a second by default). `input`
+The captain calls `tick` at the game's rate, `tick_rate` in the manifest
+(30 a second when unsaid). `input`
 is a list of the players' inputs since the last tick, each a table
 `{ player = 1, control = "turn", value = 1 }`, for the controls of the
 [controller](#the-controller). Input comes from players' phones through gangway
@@ -350,7 +356,7 @@ figurehead starts anew.
 | What | Limit |
 | --- | --- |
 | Loading the script and `start` | 2 seconds |
-| One `tick` | 100 ms; the captain also waits no longer than 1 second for the answer |
+| One `tick` | 100 ms; the captain also waits no longer than 1 second for the answer. A tick longer than the time to the next makes the ticks between missed, not caught up |
 | Memory of the script | 64 MiB |
 | Sprites at a time | 10,000 |
 | Lanterns at a time | 256 |

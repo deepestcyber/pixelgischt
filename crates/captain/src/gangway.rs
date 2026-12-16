@@ -44,6 +44,8 @@ pub struct Posted {
     pub controller: Arc<Controller>,
     pub pictures: Arc<Vec<Picture>>,
     pub rig: Rig,
+    /// The game's ticks a second, at which the phones' state becomes input.
+    pub rate: u32,
     /// The state of play.
     pub status: Arc<Status>,
     /// What the games say of themselves, by their ids (ADR 35).
@@ -69,8 +71,9 @@ impl Notice {
 
     /// Posts the controller of a game that starts, with the images the
     /// phones may show; nothing is set on it yet.
-    pub fn post(&self, controller: Controller, pictures: Vec<Picture>) {
+    pub fn post(&self, controller: Controller, pictures: Vec<Picture>, rate: u32) {
         let mut posted = self.lock();
+        posted.rate = rate;
         posted.game += 1;
         posted.version += 1;
         posted.controller = Arc::new(controller);
@@ -200,6 +203,9 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     let mut told = notice.read();
     board.status((*told.status).clone());
     board.about((*told.about).clone());
+    if told.rate > 0 {
+        board.welcome(told.rate);
+    }
     board.post((*told.controller).clone(), (*told.pictures).clone());
     board.rig(told.rig.clone());
     if *told.stats != Stats::default() {
@@ -219,6 +225,7 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
             board.about((*posted.about).clone());
         }
         if posted.game != told.game {
+            board.welcome(posted.rate);
             board.post((*posted.controller).clone(), (*posted.pictures).clone());
         }
         if posted.game != told.game || posted.rig != told.rig {
@@ -286,21 +293,18 @@ pub struct Harbour {
 /// installation's displays and hands what they do to `calls`. The list of
 /// displays from harbour goes to `displays`, its games to `stowage`, each
 /// first and on each change. The
-/// phones turn their state into input `rate` times a second. Runs until
-/// `stop` is set.
-#[allow(clippy::too_many_arguments)] // What gangway works with, plainly.
+/// phones turn their state into input at the tick rate of the game that
+/// plays, as `notice` says. Runs until `stop` is set.
 pub fn start(
     harbour: &Harbour,
     displays: &Arc<Displays>,
     stowage: &Arc<Stowage>,
-    rate: u32,
     notice: &Arc<Notice>,
     calls: SyncSender<Call>,
     logbook: &Arc<Logbook>,
     stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
     let board = Arc::new(Board::new());
-    board.welcome(rate);
     {
         let (notice, board, stop) = (Arc::clone(notice), Arc::clone(&board), Arc::clone(stop));
         thread::Builder::new()
@@ -419,9 +423,19 @@ mod tests {
     }
 
     #[test]
+    fn the_board_takes_each_games_tick_rate() {
+        let (notice, board, stop) = mirrored();
+        notice.post(controller("turn"), vec![], 10);
+        until(&board, |b| b.rate() == 10);
+        notice.post(controller("fire"), vec![], 60);
+        until(&board, |b| b.rate() == 60);
+        stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
     fn the_board_mirrors_each_new_controller_and_what_is_set_on_it() {
         let (notice, board, stop) = mirrored();
-        notice.post(controller("turn"), vec![picture()]);
+        notice.post(controller("turn"), vec![picture()], 30);
         notice.change(&[hull(0.5)]);
         until(&board, |b| {
             *b.game().controller == controller("turn") && hull_of(b).is_some()
@@ -437,7 +451,7 @@ mod tests {
         });
         // Another game: its controller and nothing set.
         let before = board.game().n;
-        notice.post(controller("fire"), vec![]);
+        notice.post(controller("fire"), vec![], 30);
         until(&board, |b| b.game().n == before + 1);
         assert_eq!(*board.game().controller, controller("fire"));
         assert_eq!(hull_of(&board), None);
@@ -472,7 +486,7 @@ mod tests {
         notice.about(race("Twice round."));
         until(&board, |b| *b.game().about == race("Twice round."));
         // A new game keeps it.
-        notice.post(controller("turn"), vec![]);
+        notice.post(controller("turn"), vec![], 30);
         until(&board, |b| *b.game().controller == controller("turn"));
         assert_eq!(*board.game().about, race("Twice round."));
         stop.store(true, Ordering::Relaxed);
@@ -481,7 +495,7 @@ mod tests {
     #[test]
     fn what_was_posted_before_the_mirror_started_is_on_the_board() {
         let notice = Arc::new(Notice::new());
-        notice.post(controller("turn"), vec![]);
+        notice.post(controller("turn"), vec![], 30);
         notice.change(&[hull(1.0)]);
         let board = Board::new();
         let stop = AtomicBool::new(true);
@@ -643,7 +657,7 @@ mod tests {
         let posted = notice.read();
         assert_eq!(*posted.controller, Controller::default());
         assert_eq!(notice.wait(posted.version, Duration::from_millis(10)), None);
-        notice.post(controller("turn"), vec![]);
+        notice.post(controller("turn"), vec![], 30);
         let news = notice
             .wait(posted.version, Duration::from_millis(10))
             .unwrap();
