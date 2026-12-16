@@ -37,6 +37,7 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   [ADR 1](adr/0001-record-architecture-decisions.md); write it as `Proposed` and let the user
   accept it.
 - [protocol.md](protocol.md) specifies the messages between captain and sailors.
+- [harbour.md](harbour.md) says how harbour runs on the internet, behind its reverse proxy.
 - [games/](games/) holds sketches of games, such as the [pioneer games](games/pioneers.md) that
   set the engine's requirements, and the [game interface](games/interface.md) for writing one.
   Games themselves live in `games/` at the root.

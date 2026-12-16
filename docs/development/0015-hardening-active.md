@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | One ticket per connection | 2, medium | done |
 | 3 | Sailors' connections bounded | 3, medium | done |
 | 4 | Lines from the display bounded | 4, medium | done |
-| 5 | Slow requests at harbour | 5, low | open |
+| 5 | Slow requests at harbour | 5, low | done |
 | 6 | What a phone makes others do | 6, 7, low | done |
 | 7 | Scratch directory and plain HTTP | 8, low | done |
 | 8 | Many phones behind one address | found in part 1 | done |
@@ -143,7 +143,7 @@ sounding; the latter hung before.
 
 ## 5. Slow requests at harbour
 
-Status: open
+Status: done
 
 Goal: one host cannot hold harbour's 256 requests with slow bodies.
 
@@ -153,6 +153,14 @@ Goal: one host cannot hold harbour's 256 requests with slow bodies.
   proxy that buffers bodies.
 - Tests: slow bodies from one client leave room for others, as the
   decision has it.
+
+Decided: the docs, no code. harbour runs behind a reverse proxy for
+HTTPS anyway, and nginx reads bodies whole by default. Built:
+[harbour.md](../harbour.md), how harbour runs on the internet: HTTPS,
+`X-Forwarded-For` with `forwarded = true`, bodies buffered, the read
+timeout longer than the dock's 25 s, an nginx example; linked from
+AGENTS.md, protocol.md and harbour's configuration. No tests: nothing in
+harbour changed.
 
 ## 6. What a phone makes others do
 

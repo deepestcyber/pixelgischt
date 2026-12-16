@@ -7,6 +7,8 @@
 //! database = "/var/lib/pixelgischt-harbour/harbour.sqlite"
 //! ```
 //!
+//! How harbour runs behind its reverse proxy: `docs/harbour.md`.
+//!
 //! The displays are not configured here: the captain names them.
 //! Installations are made with `harbour installation add NAME`, and their
 //! captain's key registered with `harbour installation key NAME KEY`

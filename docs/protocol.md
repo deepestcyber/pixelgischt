@@ -389,4 +389,6 @@ phones' page and gangway:
 
 Any request gets 503 while 256 others are being served. Behind a reverse
 proxy (`forwarded = true`), the address for the limit is the last entry of
-`X-Forwarded-For`.
+`X-Forwarded-For`. The proxy reads each body whole before it passes the
+request on, so that slow bodies cannot hold those 256
+([harbour.md](harbour.md)).
