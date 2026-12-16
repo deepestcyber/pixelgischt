@@ -1,0 +1,36 @@
+# Changelog
+
+What changed in each release of pixelgischt, for those who run it, play
+it or write games for it. The form follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/) as
+[ADR 38](docs/adr/0038-releases-versions-binaries-changelog-and-nixos.md)
+says. [docs/AGENTS.md](docs/AGENTS.md) says when a change gets its line.
+
+## [Unreleased]
+
+The first release. pixelgischt plays games on a contested Pixelflut
+display, where the other clients' pixels are the fog the game is played
+in.
+
+### Added
+
+- captain: runs the game and spreads its sprites over the sailors; keeps
+  the crew's numbers and takes soundings of how much of the display the
+  crew holds.
+- sailors: draw their share of the sprites on the display over a wired
+  LAN, find their captain through harbour and log in over TLS, pinning
+  its key.
+- helm: runs one game, written in Luau, in a sandbox with limits on time
+  and memory; each game says in its manifest what it is, how many it
+  seats, its settings, its controller and its tick rate.
+- Phones as controllers over WebRTC, through harbour and the captain's
+  gangway: lobbies, settings chosen in the lobby, waiting for a seat,
+  the state of play and the crew's numbers.
+- harbour: serves the phones' web app, the installations' public pages
+  and statistics, and the office where admins keep installations,
+  displays and the games on offer, which the captain loads from GitHub.
+- Games: Tracer, Pixel Pirates and Irrpixel.
+- drydock, a simulated contested display for development, and spyglass,
+  which shows what sailors and captain say to each other.
+- A Nix flake with harbour's package and NixOS module.

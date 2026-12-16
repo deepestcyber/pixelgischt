@@ -41,6 +41,8 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
 - [games/](games/) holds sketches of games, such as the [pioneer games](games/pioneers.md) that
   set the engine's requirements, and the [game interface](games/interface.md) for writing one.
   Games themselves live in `games/` at the root.
+- [CHANGELOG.md](../CHANGELOG.md) says what changed in each release
+  ([ADR 38](adr/0038-releases-versions-binaries-changelog-and-nixos.md)).
 - [development/](development/) holds the plans. Before starting work, check for `active` plans and
   work within them. Update a plan as part of the work, following
   [development/README.md](development/README.md).
@@ -84,11 +86,24 @@ crates use them with `<name>.workspace = true`.
 Every change to behaviour ships with tests that cover it: the normal path, edge cases and error
 paths. A bug fix starts with a test that fails on the bug.
 
+## Changelog
+
+A change that someone running pixelgischt, playing it or writing a game
+notices gets its line in [CHANGELOG.md](../CHANGELOG.md), under
+`Unreleased`, in the commit that makes it: under `Added`, `Changed`,
+`Deprecated`, `Removed`, `Fixed` or `Security`. The line says what changed
+for them, not how it was built. Refactoring, tests and docs of the
+development need none.
+
+## Checks
+
 Before every commit, run these checks and commit only when all pass:
 
 - `cargo fmt --check` (run `cargo fmt` to fix)
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
+- `python3 -m unittest discover -s tools/release`, when `CHANGELOG.md` or
+  `tools/release/` changed
 
 Fix clippy findings in the code. An `#[allow(clippy::...)]` needs a comment saying why, and only
 where the lint is wrong for that spot.

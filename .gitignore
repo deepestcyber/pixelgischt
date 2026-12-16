@@ -32,3 +32,6 @@ flamegraph.svg
 # Prototypes: build output and logs of local test runs
 /prototypes/**/target/
 /prototypes/**/phones.log
+
+# Python bytecode of the tools
+__pycache__/

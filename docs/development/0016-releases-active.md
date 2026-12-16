@@ -1,6 +1,6 @@
 # Releases
 
-Status: planned
+Status: active
 
 pixelgischt gets releases
 ([ADR 38](../adr/0038-releases-versions-binaries-changelog-and-nixos.md)):
@@ -15,7 +15,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The changelog and the version | open |
+| 1 | The changelog and the version | done |
 | 2 | Nix packages for every binary | open |
 | 3 | Static binaries and the archive | open |
 | 4 | CI: checks on every push, releases on tags | open |
@@ -27,7 +27,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. The changelog and the version
 
-Status: open
+Status: done
 
 Goal: there is a record of what changed, and every commit keeps it.
 
@@ -39,6 +39,18 @@ Goal: there is a record of what changed, and every commit keeps it.
 - A check, run by CI on tags: the tag is the workspace's version, and
   the changelog has a section for it. A script in `tools/`, with tests
   of its own.
+
+Built: `CHANGELOG.md`, whose `Unreleased` holds the summary that becomes
+0.1.0. `tools/release/check.py` (Python's standard library only): without
+a tag it checks the changelog is well formed (`Unreleased` first and
+undated, then versions with dates, newest first, none empty); with
+`vX.Y.Z` also that it is the workspace's version and the newest section;
+`--notes` prints that section for the release's text.
+`tools/release/test_check.py` tests it and that the repository's
+changelog is well formed; `AGENTS.md` has the rule for changelog lines
+and runs the tests among the checks when the changelog or the tool
+changes. Python, not Rust: CI and the release run it before anything is
+built.
 
 ## 2. Nix packages for every binary
 
