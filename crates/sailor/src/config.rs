@@ -37,7 +37,8 @@ pub struct Config {
     #[arg(
         long,
         value_name = "URL",
-        conflicts_with_all = ["captain", "velocity"]
+        conflicts_with_all = ["captain", "velocity"],
+        value_parser = harbour_url
     )]
     pub harbour: Option<String>,
 
@@ -157,6 +158,11 @@ fn parse_velocity(value: &str) -> Result<(f64, f64), String> {
     Ok((number(x)?, number(y)?))
 }
 
+/// harbour's URL, over HTTPS but on this host.
+fn harbour_url(url: &str) -> Result<String, String> {
+    pixelgischt::login::check_harbour_url(url).map(|()| url.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +258,9 @@ mod tests {
         assert!(parse(&["--harbour", url, "--display", "d:1"]).is_err());
         assert!(parse(&["--harbour", url, "--sprite", "a.png@0,0"]).is_err());
         assert!(parse(&["--harbour", url, "--velocity", "1,1"]).is_err());
+        // Plain HTTP only on this host: the pin comes that way.
+        assert!(parse(&["--harbour", "http://h.example/api/crew/hall"]).is_err());
+        assert!(parse(&["--harbour", "http://127.0.0.1:8787/api/crew/hall"]).is_ok());
     }
 
     #[test]

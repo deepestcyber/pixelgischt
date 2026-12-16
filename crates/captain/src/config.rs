@@ -69,8 +69,8 @@ pub struct Config {
     /// harbour's URL, such as `https://harbour.example.org`: with it, the
     /// captain holds the players' phones, which find it through harbour,
     /// and logs in there with its key. Without it, players play only
-    /// through the input port.
-    #[arg(long, value_name = "URL")]
+    /// through the input port. Over HTTPS, but on this host.
+    #[arg(long, value_name = "URL", value_parser = harbour_url)]
     pub harbour: Option<String>,
 
     /// Where sailors reach the captain in the LAN, as HOST:PORT, which
@@ -273,6 +273,11 @@ fn check(displays: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
+/// harbour's URL, over HTTPS but on this host.
+fn harbour_url(url: &str) -> Result<String, String> {
+    pixelgischt::login::check_harbour_url(url).map(|()| url.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +290,17 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         Config::command().debug_assert();
+    }
+
+    #[test]
+    fn harbour_is_reached_over_https_but_on_this_host() {
+        let config = parse(&["--harbour", "https://harbour.example.org"]).unwrap();
+        assert_eq!(
+            config.harbour.as_deref(),
+            Some("https://harbour.example.org")
+        );
+        assert!(parse(&["--harbour", "http://127.0.0.1:8787"]).is_ok());
+        assert!(parse(&["--harbour", "http://harbour.example.org"]).is_err());
     }
 
     #[test]
@@ -403,9 +419,12 @@ mod tests {
 
     #[test]
     fn with_harbour_sailors_log_in_from_the_lan() {
-        assert_eq!(parse(&["--harbour", "h"]).unwrap().listen(), "[::]:1339");
         assert_eq!(
-            parse(&["--harbour", "h", "--listen", "10.0.0.5:2"])
+            parse(&["--harbour", "https://h.example"]).unwrap().listen(),
+            "[::]:1339"
+        );
+        assert_eq!(
+            parse(&["--harbour", "https://h.example", "--listen", "10.0.0.5:2"])
                 .unwrap()
                 .listen(),
             "10.0.0.5:2"
@@ -418,18 +437,32 @@ mod tests {
         // Found from the route to harbour when not given.
         let config = parse(&["--harbour", "https://h.example"]).unwrap();
         assert_eq!((config.announce, config.announce_phones), (None, None));
-        let config = parse(&["--harbour", "h", "--announce", "[fd00::5]:1339"]).unwrap();
+        let config = parse(&[
+            "--harbour",
+            "https://h.example",
+            "--announce",
+            "[fd00::5]:1339",
+        ])
+        .unwrap();
         assert_eq!(config.announce.as_deref(), Some("[fd00::5]:1339"));
-        assert!(parse(&["--harbour", "h", "--announce", "captain.lan:1339"]).is_ok());
+        assert!(
+            parse(&[
+                "--harbour",
+                "https://h.example",
+                "--announce",
+                "captain.lan:1339"
+            ])
+            .is_ok()
+        );
         for bad in ["10.0.0.5", "[fe80::1]:1339", "10.0.0.5:0"] {
             assert!(
-                parse(&["--harbour", "h", "--announce", bad]).is_err(),
+                parse(&["--harbour", "https://h.example", "--announce", bad]).is_err(),
                 "{bad}"
             );
         }
         for bad in ["nonsense", "fe80::1", "169.254.0.1", "10.0.0.5:1"] {
             assert!(
-                parse(&["--harbour", "h", "--announce-phones", bad]).is_err(),
+                parse(&["--harbour", "https://h.example", "--announce-phones", bad]).is_err(),
                 "{bad}"
             );
         }

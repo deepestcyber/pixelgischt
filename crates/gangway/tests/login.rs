@@ -65,3 +65,13 @@ fn the_dock_logs_in_once_its_key_is_registered() {
     assert!(again.next(&gangway::dock::Versions::default()).is_ok());
     std::fs::remove_file(&path).unwrap();
 }
+
+#[test]
+fn the_dock_takes_harbour_over_https_but_on_this_host() {
+    assert!(matches!(
+        Dock::new("http://harbour.example.org", TestKey::new()),
+        Err(DockError::Plain(_))
+    ));
+    assert!(Dock::new("https://harbour.example.org", TestKey::new()).is_ok());
+    assert!(Dock::new("http://127.0.0.1:8787", TestKey::new()).is_ok());
+}

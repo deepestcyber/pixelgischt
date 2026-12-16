@@ -12,7 +12,6 @@
 //! not.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pixelgischt::games::{Games, Listed};
@@ -46,6 +45,8 @@ pub enum GameError {
     Full,
     #[error("there is no installation {0:?}")]
     NoInstallation(String),
+    #[error("making a directory to load the game in: {0}")]
+    Scratch(std::io::Error),
 }
 
 impl From<rusqlite::Error> for GameError {
@@ -140,7 +141,7 @@ pub fn check(site: &str, text: &str, following: bool) -> Result<Checked, GameErr
     if following && reference.is_commit() {
         return Err(GameError::FollowsCommit(reference.to_string()));
     }
-    let dir = scratch();
+    let dir = scratch().map_err(GameError::Scratch)?;
     let loaded = Loader::with_site(dir.clone(), site)
         .load(&reference)
         .and_then(|game| {
@@ -161,14 +162,21 @@ pub fn check(site: &str, text: &str, following: bool) -> Result<Checked, GameErr
     })
 }
 
-/// A directory of its own for one load.
-fn scratch() -> PathBuf {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    std::env::temp_dir().join(format!(
-        "harbour-game-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed)
-    ))
+/// A directory of its own for one load, made now, for harbour alone: a
+/// random name, so that nobody else on the host can make it first and put
+/// a game there, and mode 0700.
+fn scratch() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    loop {
+        let name: u128 = rand::random();
+        let dir = std::env::temp_dir().join(format!("harbour-game-{name:032x}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            // Not to be expected, but not to be taken either.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -380,6 +388,22 @@ mod tests {
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
     const NEWER: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+    #[test]
+    fn each_load_gets_a_new_directory_for_harbour_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (scratch().unwrap(), scratch().unwrap());
+        assert_ne!(a, b);
+        for dir in [&a, &b] {
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{dir:?}");
+            // Its name is not to be guessed: no process id, a long random part.
+            let name = dir.file_name().unwrap().to_str().unwrap();
+            assert!(!name.contains(&std::process::id().to_string()), "{name}");
+            assert!(name.len() >= "harbour-game-".len() + 32, "{name}");
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
 
     fn checked(text: &str, commit: &str, name: &str) -> Checked {
         Checked {

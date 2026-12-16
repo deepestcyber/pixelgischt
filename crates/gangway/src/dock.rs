@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use pixelgischt::display::Listing;
 use pixelgischt::games::Games;
-use pixelgischt::login::{PUBLIC_KEY, hex, host_of, message, unhex, write_key};
+use pixelgischt::login::{PUBLIC_KEY, check_harbour_url, hex, host_of, message, unhex, write_key};
 use pixelgischt::stats::Stats;
 use pixelgischt::telemetry::Telemetry;
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,8 @@ pub enum DockError {
     Json(#[from] serde_json::Error),
     #[error("harbour's URL {0:?} is not one")]
     Url(String),
+    #[error("{0}")]
+    Plain(String),
     #[error("harbour's challenge is not hex")]
     Challenge,
     #[error("harbour refuses the captain's key: register it with the installation")]
@@ -154,6 +156,7 @@ impl Dock {
     /// dock logs in with `signer` when it first needs to.
     pub fn new(base: &str, signer: Arc<dyn Signer>) -> Result<Dock, DockError> {
         let host = host_of(base).ok_or_else(|| DockError::Url(base.to_string()))?;
+        check_harbour_url(base).map_err(DockError::Plain)?;
         Ok(Dock {
             agent: Agent::config_builder()
                 .http_status_as_error(false)

@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 | 4 | Lines from the display bounded | 4, medium | done |
 | 5 | Slow requests at harbour | 5, low | open |
 | 6 | What a phone makes others do | 6, 7, low | open |
-| 7 | Scratch directory and plain HTTP | 8, low | open |
+| 7 | Scratch directory and plain HTTP | 8, low | done |
 | 8 | Many phones behind one address | found in part 1 | done |
 | 9 | Docs | | open |
 
@@ -172,7 +172,7 @@ at the rate of its messages.
 
 ## 7. Scratch directory and plain HTTP
 
-Status: open
+Status: done
 
 Goal: the two hardening points of the review.
 
@@ -182,6 +182,15 @@ Goal: the two hardening points of the review.
   for loopback, which tests and development use.
 - Tests: the scratch directory's mode and name; an `http://` URL to
   another host is refused, one to loopback taken.
+
+Built: harbour makes the directory for each load at once, named
+`harbour-game-` and 128 random bits in hex, with mode 0700, and takes
+none that exists. `login::check_harbour_url` takes HTTPS, and plain HTTP
+only to a loopback address or `localhost`; the captain's and the
+sailor's `--harbour` check with it, and so does gangway's `Dock`. Tests
+for each. harbour without a reverse proxy still shows `http://` URLs in
+the office, which sailors then refuse unless on the same host; behind
+the proxy, as in use, they are `https://`.
 
 ## 8. Many phones behind one address
 

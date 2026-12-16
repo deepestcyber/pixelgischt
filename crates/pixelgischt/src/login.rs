@@ -43,6 +43,34 @@ pub fn host_of(url: &str) -> Option<String> {
     Some(normal_host(authority, default))
 }
 
+/// Whether `url` is fit to reach harbour by: HTTPS, or plain HTTP to this
+/// host (a loopback address or `localhost`), for tests and development.
+/// Elsewhere plain HTTP would let anyone on the way change the address and
+/// the pin sailors take the captain by, and the captain's session.
+pub fn check_harbour_url(url: &str) -> Result<(), String> {
+    let host = host_of(url).ok_or_else(|| format!("{url:?} is no HTTP or HTTPS URL"))?;
+    let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    if scheme.as_deref() == Some("https") {
+        return Ok(());
+    }
+    // Without the port; an IPv6 address comes in brackets.
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    let local = name == "localhost"
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if local {
+        Ok(())
+    } else {
+        Err(format!(
+            "{url:?}: harbour is reached over HTTPS, plain HTTP only on this host"
+        ))
+    }
+}
+
 /// A `Host` header as harbour got it, made comparable with [`host_of`]:
 /// lower case, without the port of HTTP or HTTPS. Behind a reverse proxy
 /// the scheme is not known, so both default ports are left out.
@@ -144,6 +172,34 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harbour_is_reached_over_https_but_on_this_host() {
+        for good in [
+            "https://harbour.example.org",
+            "https://harbour.example.org/api/crew/hall",
+            "HTTPS://10.0.0.5:8443/",
+            "http://127.0.0.1:8787",
+            "http://127.1.2.3/api/crew/hall",
+            "http://[::1]:8787/",
+            "http://localhost:8787",
+            "http://LOCALHOST/",
+        ] {
+            assert_eq!(check_harbour_url(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "http://harbour.example.org",
+            "http://10.0.0.5:8787/api/crew/hall",
+            "http://[fd00::1]:8787",
+            "http://localhost.example.org",
+            "http://127.0.0.1.example.org",
+            "ftp://harbour.example.org",
+            "harbour.example.org",
+            "https://",
+        ] {
+            assert!(check_harbour_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn pins_are_the_hash_of_the_keys_spki() {
