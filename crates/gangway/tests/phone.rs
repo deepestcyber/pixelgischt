@@ -18,7 +18,7 @@ use common::{LOCAL, Phone};
 use gangway::board::{Board, Tickets};
 use gangway::link::Link;
 use gangway::phone::{
-    self, AboutInfo, BOARDING, CHUNK, ICON, IconInfo, MAX_MESSAGE, MAX_RATE, PhoneError,
+    self, AboutInfo, BOARDING, CHUNK, ICON, IconInfo, MAX_ENDS, MAX_MESSAGE, MAX_RATE, PhoneError,
     PictureInfo, ToPhone, VERSION,
 };
 use gangway::{Deck, Hail, Handed};
@@ -32,8 +32,12 @@ use pixelgischt::telemetry::Reach;
 
 const TICKET: &str = "ticket0123456789";
 
-/// The operator ticket harbour redeems, for admin anna.
-const GOOD: &str = "operator-ticket";
+/// The operator ticket harbour redeems, for admin anna: 32 bytes in hex,
+/// as harbour makes them.
+const GOOD: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+/// One of the same form harbour does not know.
+const UNKNOWN: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
 fn control(name: &str, kind: Kind) -> Control {
     Control {
@@ -82,6 +86,8 @@ struct Gangway {
     tickets: Arc<Tickets>,
     deck: Deck,
     stop: Arc<AtomicBool>,
+    /// How often gangway asked harbour to redeem a ticket.
+    asked: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Gangway {
@@ -114,6 +120,7 @@ impl Gangway {
                 }
             }),
             stop: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
         };
         (gangway, input)
     }
@@ -142,14 +149,18 @@ impl Gangway {
     /// Serves `link` at the hall, in a thread that ends with what serving
     /// it came to.
     fn serve(&self, link: Link) -> thread::JoinHandle<Result<(), PhoneError>> {
-        let (board, tickets, deck, stop) = (
+        let (board, tickets, deck, stop, asked) = (
             Arc::clone(&self.board),
             Arc::clone(&self.tickets),
             Arc::clone(&self.deck),
             Arc::clone(&self.stop),
+            Arc::clone(&self.asked),
         );
         thread::spawn(move || {
-            let operator = |ticket: &str| (ticket == GOOD).then(|| "anna".to_string());
+            let operator = |ticket: &str| {
+                asked.fetch_add(1, Ordering::Relaxed);
+                (ticket == GOOD).then(|| "anna".to_string())
+            };
             phone::serve(link, "hall", &board, &tickets, &deck, &operator, &stop)
         })
     }
@@ -725,7 +736,7 @@ fn only_an_operator_ticket_harbour_redeems_ends_the_game() {
     assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
     // A plain end, or a ticket harbour does not know: nothing.
     phone.say(r#"{"request":"end"}"#);
-    phone.say(r#"{"end":"made-up"}"#);
+    phone.say(&format!(r#"{{"end":"{UNKNOWN}"}}"#));
     quiet(&mut phone, &input);
     phone.say(&format!(r#"{{"end":"{GOOD}"}}"#));
     assert_eq!(
@@ -899,4 +910,37 @@ fn an_old_page_takes_no_player() {
     assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     gangway.stop(served);
     old_served.join().unwrap();
+}
+
+#[test]
+fn a_ticket_of_the_wrong_form_is_not_taken_to_harbour() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    let long = "a".repeat(4000);
+    for bad in ["made-up", &GOOD[1..], &GOOD.to_uppercase(), &long] {
+        phone.say(&format!(r#"{{"end":"{bad}"}}"#));
+    }
+    quiet(&mut phone, &input);
+    assert_eq!(gangway.asked.load(Ordering::Relaxed), 0);
+    gangway.stop(served);
+}
+
+#[test]
+fn a_phone_has_a_few_tries_to_end() {
+    let (gangway, input) = Gangway::new(turn(), vec![]);
+    let (mut phone, served) = gangway.connect();
+    assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
+    assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
+    for _ in 0..MAX_ENDS + 5 {
+        phone.say(&format!(r#"{{"end":"{UNKNOWN}"}}"#));
+    }
+    quiet(&mut phone, &input);
+    assert_eq!(gangway.asked.load(Ordering::Relaxed), MAX_ENDS as usize);
+    // Its tries spent, not even a good ticket goes to harbour.
+    phone.say(&format!(r#"{{"end":"{GOOD}"}}"#));
+    quiet(&mut phone, &input);
+    assert_eq!(gangway.asked.load(Ordering::Relaxed), MAX_ENDS as usize);
+    gangway.stop(served);
 }

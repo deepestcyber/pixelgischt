@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Sailors' connections bounded | 3, medium | done |
 | 4 | Lines from the display bounded | 4, medium | done |
 | 5 | Slow requests at harbour | 5, low | open |
-| 6 | What a phone makes others do | 6, 7, low | open |
+| 6 | What a phone makes others do | 6, 7, low | done |
 | 7 | Scratch directory and plain HTTP | 8, low | done |
 | 8 | Many phones behind one address | found in part 1 | done |
 | 9 | Docs | | open |
@@ -156,7 +156,7 @@ Goal: one host cannot hold harbour's 256 requests with slow bodies.
 
 ## 6. What a phone makes others do
 
-Status: open
+Status: done
 
 Goal: a phone cannot make the captain load from GitHub or call harbour
 at the rate of its messages.
@@ -169,6 +169,17 @@ at the rate of its messages.
 - Tests: opening and leaving again and again loads the game once a
   minute at most; a failed load keeps the game on offer; a ticket of the
   wrong form calls nobody; the tries per phone end.
+
+Built: `stowage::Pace` with `retry` and `refresh`; a lobby loads a game
+that follows its branch anew only when it was loaded more than
+`REFRESH`, a minute, ago. A game to load anew stays on offer as it was
+until the new one loaded; when loading fails, it stays, and is tried
+again after `RETRY`. This also mends what the stowage's own docs said
+and it did not: it dropped the game before loading it anew. gangway takes
+an operator ticket to harbour only when it is 64 lower-case hex digits,
+as harbour makes them, and at most `MAX_ENDS`, 5, times a connection.
+Tests for each; the bridge's test of lobbies loading anew runs with a
+refresh of zero.
 
 ## 7. Scratch directory and plain HTTP
 

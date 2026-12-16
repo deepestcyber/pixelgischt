@@ -56,6 +56,19 @@ pub const MAX_MESSAGE: usize = 8 * 1024;
 /// up to the 240 frames of the fastest screens.
 pub const MAX_RATE: u32 = 500;
 
+/// How often a phone may have harbour redeem an operator ticket; then it
+/// gets no more tries.
+pub const MAX_ENDS: u32 = 5;
+
+/// Whether `ticket` has the form of harbour's operator tickets: 32 bytes in
+/// lower-case hex.
+fn operator_ticket(ticket: &str) -> bool {
+    ticket.len() == 64
+        && ticket
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// How long a phone has, from its answer, to open its channels and be
 /// welcomed as a player; then gangway lets it go, so that phones that never
 /// come aboard do not hold the places of those that would.
@@ -614,6 +627,8 @@ pub fn serve(
     let mut next = Instant::now();
     let mut rate = Rate::new(next);
     let boarding = next + BOARDING;
+    // The operator tickets taken to harbour.
+    let mut ends = 0;
     // The ticket this connection took, and its player.
     let mut held: Option<(String, u32)> = None;
     while !stop.load(Ordering::Relaxed) {
@@ -700,6 +715,13 @@ pub fn serve(
                     }
                     Ok(FromPhone::End(ticket)) if controls.is_some() => {
                         let player = controls.as_ref().expect("checked").player;
+                        // Only what could be one of harbour's tickets goes
+                        // there, and only a few times.
+                        if !operator_ticket(&ticket) || ends >= MAX_ENDS {
+                            println!("gangway: player {player} tried to end, without a ticket");
+                            continue;
+                        }
+                        ends += 1;
                         let Some(admin) = operator(&ticket) else {
                             println!("gangway: player {player} tried to end, without a ticket");
                             continue;

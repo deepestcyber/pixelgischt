@@ -189,7 +189,7 @@ fn main() -> anyhow::Result<()> {
                 .spawn(move || {
                     let loader = Loader::new(cache);
                     let load = |reference: &_| loader.load(reference).map_err(|e| e.to_string());
-                    stowage::run(&stowage, &load, stowage::RETRY, &stop);
+                    stowage::run(&stowage, &load, stowage::Pace::default(), &stop);
                 })
                 .context("starting the stowage thread")?;
         }

@@ -3,11 +3,13 @@
 //! the loader of ADR 14 and hands them to the bridge, which offers them.
 //!
 //! A pinned entry names its commit and is loaded once. One that follows
-//! its branch is loaded when it is listed, and again each time a lobby
-//! opens for it, so that its game plays the branch as it is then; until the
-//! new one is loaded, the one before stays on offer, and a game that runs
-//! stays on the commit it started with. A game that does not load is left
-//! out and tried again after [`RETRY`].
+//! its branch is loaded when it is listed, and again when a lobby opens for
+//! it, at most once in [`REFRESH`], so that its game plays the branch as it
+//! is then, but lobbies opened again and again do not load it each time;
+//! until the new one is loaded, the one before stays on offer, also when
+//! loading it anew fails, and a game that runs stays on the commit it
+//! started with. A game that does not load is left out, or kept as it was,
+//! and tried again after [`RETRY`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -23,6 +25,28 @@ use crate::quarters::Berth;
 
 /// Waits before trying again the games that did not load.
 pub const RETRY: Duration = Duration::from_secs(30);
+
+/// Loads a game that follows its branch anew at most this often, however
+/// often lobbies open for it.
+pub const REFRESH: Duration = Duration::from_secs(60);
+
+/// How often the stowage goes to GitHub, at most.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// Waits before trying again the games that did not load.
+    pub retry: Duration,
+    /// Loads a game that follows its branch anew at most this often.
+    pub refresh: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace {
+            retry: RETRY,
+            refresh: REFRESH,
+        }
+    }
+}
 
 /// How long the thread waits at most before it looks at `stop`.
 const NAP: Duration = Duration::from_millis(200);
@@ -118,24 +142,34 @@ impl Stowage {
 pub fn run(
     stowage: &Stowage,
     load: &dyn Fn(&Reference) -> Result<Game, String>,
-    retry_after: Duration,
+    pace: Pace,
     stop: &AtomicBool,
 ) {
-    // The games loaded, by the reference harbour gave.
-    let mut kept: HashMap<String, Game> = HashMap::new();
+    // The games loaded, by the reference harbour gave, and when.
+    let mut kept: HashMap<String, (Game, Instant)> = HashMap::new();
+    // Following entries to load anew; until they are, the ones kept stay.
+    let mut stale: BTreeSet<String> = BTreeSet::new();
     let mut retry = None;
     while let Some((listed, refresh)) = stowage.wait(retry, stop) {
         let all: Vec<&Listed> = listed.games.iter().chain(&listed.figurehead).collect();
-        // Following entries a lobby opened for are loaded anew.
+        // Following entries a lobby opened for are loaded anew, unless they
+        // were loaded lately.
         for listed in all.iter().filter(|l| refresh.contains(&l.id)) {
-            if Reference::parse(&listed.reference).is_ok_and(|r| !r.is_commit()) {
-                kept.remove(&listed.reference);
+            let following = Reference::parse(&listed.reference).is_ok_and(|r| !r.is_commit());
+            let lately = kept
+                .get(&listed.reference)
+                .is_some_and(|(_, at)| at.elapsed() < pace.refresh);
+            if following && !lately {
+                stale.insert(listed.reference.clone());
             }
         }
         kept.retain(|reference, _| all.iter().any(|l| l.reference == *reference));
+        stale.retain(|reference| all.iter().any(|l| l.reference == *reference));
         let mut failed = false;
         let mut get = |listed: &Listed| -> Option<Game> {
-            if let Some(game) = kept.get(&listed.reference) {
+            if let Some((game, _)) = kept.get(&listed.reference)
+                && !stale.contains(&listed.reference)
+            {
                 return Some(game.clone());
             }
             let reference = match Reference::parse(&listed.reference) {
@@ -154,13 +188,15 @@ pub fn run(
                         listed.reference,
                         &game.commit[..game.commit.len().min(7)]
                     );
-                    kept.insert(listed.reference.clone(), game.clone());
+                    kept.insert(listed.reference.clone(), (game.clone(), Instant::now()));
+                    stale.remove(&listed.reference);
                     Some(game)
                 }
                 Err(e) => {
                     eprintln!("captain: loading {}: {e}", listed.reference);
                     failed = true;
-                    None
+                    // The one loaded before, if any, stays on offer.
+                    kept.get(&listed.reference).map(|(game, _)| game.clone())
                 }
             }
         };
@@ -170,7 +206,7 @@ pub fn run(
             .filter_map(|listed| get(listed).map(|game| berth(listed.id, game)))
             .collect();
         let figurehead = listed.figurehead.as_ref().and_then(&mut get).map(|g| g.dir);
-        retry = failed.then(|| Instant::now() + retry_after);
+        retry = failed.then(|| Instant::now() + pace.retry);
         stowage.lock().loaded = Some(Loaded { figurehead, berths });
     }
 }
@@ -290,12 +326,23 @@ mod tests {
             .collect()
     }
 
-    /// Runs the stowage with `github` until the test ends.
+    /// Runs the stowage with `github` until the test ends; a game that
+    /// follows its branch loads anew for each lobby.
     fn running(github: &Arc<Github>, retry: Duration) -> (Arc<Stowage>, Stop) {
+        running_every(github, retry, Duration::ZERO)
+    }
+
+    /// The same, loading anew at most once in `refresh`.
+    fn running_every(
+        github: &Arc<Github>,
+        retry: Duration,
+        refresh: Duration,
+    ) -> (Arc<Stowage>, Stop) {
         let stowage = Arc::new(Stowage::new());
         let stop = Arc::new(AtomicBool::new(false));
         let (s, g, halt) = (Arc::clone(&stowage), Arc::clone(github), Arc::clone(&stop));
-        thread::spawn(move || run(&s, &|r| g.load(r), retry, &halt));
+        let pace = Pace { retry, refresh };
+        thread::spawn(move || run(&s, &|r| g.load(r), pace, &halt));
         (stowage, Stop(stop))
     }
 
@@ -406,5 +453,49 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         assert_eq!(stowage.take(), None);
         assert_eq!(github.loads("anna/games/idle"), 1);
+    }
+
+    #[test]
+    fn lobbies_opened_again_and_again_load_the_game_once_in_a_while() {
+        let github = Arc::new(Github::default());
+        let (stowage, _stop) = running_every(&github, RETRY, Duration::from_millis(300));
+        stowage.list(games(vec![listed(3, "anna/games/lift@main")], None));
+        assert_eq!(names(&next(&stowage)), [("3", "anna/games/lift@main #1")]);
+        // Open, leave, open again: loaded just now, it stays.
+        for _ in 0..5 {
+            stowage.refresh("3");
+            assert_eq!(names(&next(&stowage)), [("3", "anna/games/lift@main #1")]);
+        }
+        assert_eq!(github.loads("anna/games/lift@main"), 1);
+        // Once the time has passed, a lobby loads it anew.
+        thread::sleep(Duration::from_millis(350));
+        stowage.refresh("3");
+        assert_eq!(names(&next(&stowage)), [("3", "anna/games/lift@main #2")]);
+    }
+
+    #[test]
+    fn a_game_that_does_not_load_anew_stays_on_offer_as_it_was() {
+        let github = Arc::new(Github::default());
+        let (stowage, _stop) = running(&github, Duration::from_millis(100));
+        stowage.list(games(vec![listed(3, "anna/games/swim@main")], None));
+        assert_eq!(names(&next(&stowage)), [("3", "anna/games/swim@main #1")]);
+        github
+            .failing
+            .lock()
+            .unwrap()
+            .insert("anna/games/swim@main".into());
+        stowage.refresh("3");
+        // GitHub is away: the one loaded before, still on offer, also when
+        // tried again.
+        assert_eq!(names(&next(&stowage)), [("3", "anna/games/swim@main #1")]);
+        assert_eq!(names(&next(&stowage)), [("3", "anna/games/swim@main #1")]);
+        github.failing.lock().unwrap().clear();
+        let loaded = loop {
+            let loaded = next(&stowage);
+            if names(&loaded) != [("3", "anna/games/swim@main #1")] {
+                break loaded;
+            }
+        };
+        assert_eq!(names(&loaded), [("3", "anna/games/swim@main #2")]);
     }
 }

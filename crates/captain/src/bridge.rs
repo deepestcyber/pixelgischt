@@ -1458,7 +1458,14 @@ mod tests {
             let _halt = Halt(&stop);
             let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
             let (displays, logbook, load) = (&displays, &logbook, &load);
-            scope.spawn(move || stowage::run(stowed, load, stowage::RETRY, halt));
+            scope.spawn(move || {
+                // Each lobby loads anew here, as the test opens one at once.
+                let pace = stowage::Pace {
+                    refresh: Duration::ZERO,
+                    ..stowage::Pace::default()
+                };
+                stowage::run(stowed, load, pace, halt)
+            });
             scope.spawn(move || {
                 let bridge = Bridge {
                     launch: &helms,
