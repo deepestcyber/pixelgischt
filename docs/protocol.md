@@ -8,7 +8,9 @@ a world of a map and dark sprites, seen by lanterns
 
 Messages are the Rust enums `Order` (captain to sailor) and `Report` (sailor
 to captain) in `pixelgischt`, each sent as a frame: a 4-byte little-endian
-length, then the message in postcard, at most 64 MiB. The variants and their
+length, then the message in postcard, at most 64 MiB; what a sailor sends
+at most 4 KiB, and the captain refuses a larger frame by its length, before
+it takes its bytes. The variants and their
 fields below are in wire order; new ones go at the end.
 
 The frames go over TLS 1.3
@@ -23,6 +25,13 @@ TLS when chosen explicitly (`--plain`); the captain takes both on one port
 and tells them apart by the first two bytes, `16 03` for TLS, which a plain
 `Hello` of less than 256 bytes never starts with. A captain working with
 harbour takes no plain sailor: it answers its `Hello` with `Refused`.
+
+The captain takes at most 64 connections at once that are not yet
+welcomed, 16 of them from one address, and closes one over that at once;
+each has 10 seconds from being taken to its `Welcome`, handshake
+included. A sailor welcomed no longer counts against its address, so a
+machine may run as many as it likes; the crew takes at most 512 sailors,
+and answers the `Hello` of one more with `Refused`.
 
 ## Terms
 
@@ -176,10 +185,19 @@ measured in practice.
 
 ## Errors
 
-A frame over 64 MiB, a frame that does not decode, an `Image` whose pixels
+A frame over 64 MiB (from a sailor, over 4 KiB), a frame that does not decode, an `Image` whose pixels
 do not fit its size, an order before `Welcome` or a `Welcome` again, or a
 reference to an unknown image or sprite ends the connection with a logged
 error. The sailor logs in again and gets everything anew.
+
+## Reading the display
+
+The captain and a sailor without a captain ask the display `SIZE`, and
+soundings read pixels with `PX x y`. Of each line the display sends, at
+most 64 bytes are kept; the rest is read and dropped. The answer to
+`SIZE` is waited for at most 5 seconds in all, a sounding's reads at most
+its timeout, however slowly the bytes come. A long line before the
+answer to `SIZE` is skipped; a cut answer counts as malformed.
 
 ## Gangway and captain
 
@@ -214,6 +232,9 @@ which gangway turns the phones' state into input; then
 | `Stats` | `Stats { display, game, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs), per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. Once there are any, and every 2 seconds while they change. |
 
 gangway holds at most 64 phones; further offers get no answer. A phone
+not welcomed within 10 seconds of gangway's answer is let go, whether
+its connection never came about, it never said hello or it was refused,
+so that it holds no place. A phone
 that sends a message over 8 KiB, or more than 500 messages in a second on
 its two channels, is let go, and so is one that falls 2 MiB behind in
 what it is sent. A fault in one phone's thread ends only that phone.
@@ -233,7 +254,11 @@ opened by the page, with JSON messages
   the phone has a motion sensor the player allowed, and `{"motion":true}`
   follows when that changes; `name` is the name the player gave, and
   `{"name":"Bo"}` follows when they give another. gangway answers
-  `{"welcome":{"player":N}}` or `{"refused":{"reason":"..."}}`. The first
+  `{"welcome":{"player":N}}` or `{"refused":{"reason":"..."}}`. A
+  connection takes one ticket: a later hello with the same ticket is
+  welcomed again, one with another refused, and one of an out-of-date
+  page takes none. When gangway keeps 10 000 tickets, the one used
+  longest ago goes. The first
   welcome of a connection brings the player aboard (`Aboard` to the
   captain). What the player asks for goes as `{"request":{"open":"tracer"}}`,
   `{"request":"join"}`, `{"request":{"queue":7}}`, `{"request":"start"}`,
@@ -242,7 +267,9 @@ opened by the page, with JSON messages
   ignored. An admin logged in to harbour ends the lobby or the game with
   `{"end":"TICKET"}`, a ticket the page got from harbour
   (`POST /admin/ticket?display=NAME`); gangway has harbour redeem it
-  (`POST /api/operator`) and only then sends `End` to the captain. A plain
+  (`POST /api/operator`) and only then sends `End` to the captain; only a
+  ticket of harbour's form, 64 lower-case hex digits, goes there, and at
+  most 5 a connection. A plain
   `{"request":"end"}` is ignored. Once welcomed, the page reports what it
   measured about itself every 2 seconds
   ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)):

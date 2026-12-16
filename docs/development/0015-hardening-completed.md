@@ -1,6 +1,6 @@
 # Hardening
 
-Status: active
+Status: completed
 
 The [security review of 2026-12-15](../security/2026-12-15-review.md)
 found no injection, sandbox escape or way around authentication, but
@@ -27,7 +27,7 @@ Status values: `open`, `in progress`, `done`.
 | 6 | What a phone makes others do | 6, 7, low | done |
 | 7 | Scratch directory and plain HTTP | 8, low | done |
 | 8 | Many phones behind one address | found in part 1 | done |
-| 9 | Docs | | open |
+| 9 | Docs | | done |
 
 ## 1. Phones that never come aboard
 
@@ -243,9 +243,16 @@ turned away stay as they were.
 
 ## 9. Docs
 
-Status: open
+Status: done
 
 - [protocol.md](../protocol.md): the new limits and deadlines (phones,
   sailors, display lines, operator tickets).
 - The review gets a line for each finding saying in which part it was
   closed.
+
+Built: protocol.md has the limits and deadlines: a sailor's frames, the
+muster's connections and its 10 s, the crew's 512, a phone's 10 s to come
+aboard, one ticket per connection, the form and tries of an operator
+ticket, and the lines read from the display, in a section of their own.
+The review says for each finding in which part, and commit, it was
+closed.

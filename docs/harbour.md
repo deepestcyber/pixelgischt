@@ -5,7 +5,7 @@ the internet it sits behind a reverse proxy, which does three things for it:
 
 - **HTTPS.** Phones, captains and sailors reach harbour over HTTPS only;
   captains and sailors refuse plain HTTP to any host but their own
-  ([plan 0015](development/0015-hardening-active.md), part 7), as the
+  ([plan 0015](development/0015-hardening-completed.md), part 7), as the
   sailors take the captain's pin from harbour.
 - **The client's address.** The proxy appends the client's address to
   `X-Forwarded-For`, and harbour's configuration says `forwarded = true`;
