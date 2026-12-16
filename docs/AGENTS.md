@@ -105,5 +105,7 @@ Before every commit, run these checks and commit only when all pass:
 - `python3 -m unittest discover -s tools/release`, when `CHANGELOG.md` or
   `tools/release/` changed
 
+CI runs all of them, with the toolchain of `flake.lock`, as `nix flake check`.
+
 Fix clippy findings in the code. An `#[allow(clippy::...)]` needs a comment saying why, and only
 where the lint is wrong for that spot.

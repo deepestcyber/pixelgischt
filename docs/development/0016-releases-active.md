@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The changelog and the version | done |
 | 2 | Nix packages for every binary | done |
 | 3 | Static binaries and the archive | done |
-| 4 | CI: checks on every push, releases on tags | open |
+| 4 | CI: checks on every push, releases on tags | done |
 | 5 | harbour's module: Caddy buffers bodies | open |
 | 6 | The captain's NixOS module | open |
 | 7 | The sailors' NixOS module | open |
@@ -112,7 +112,7 @@ a plain Ubuntu outside Nix. CI sums both archives into `SHA256SUMS`
 
 ## 4. CI: checks on every push, releases on tags
 
-Status: open
+Status: done
 
 Goal: GitHub Actions checks each push and makes each release.
 
@@ -123,6 +123,24 @@ Goal: GitHub Actions checks each push and makes each release.
   changelog's section as its text and the archives and sums attached.
 - The actions used are named, with their versions pinned; ask before
   adding one that is not Nix's installer, a cache or GitHub's own.
+
+Built: the flake's checks now hold everything AGENTS.md runs before a
+commit: `fmt`, `clippy` (with `clippy.toml` in the source, without which
+the tests' `unwrap`s fail) and the workspace's tests, all with the
+toolchain of `flake.lock`, plus `release` (the tool's tests and the
+changelog). `.github/workflows/ci.yml` runs `nix flake check` on
+x86_64 on each push to main and each pull request, harbour's VM test
+included; on GitHub's aarch64 runner, which has no KVM, it builds and
+tests the packages and the archive. `.github/workflows/release.yml`, on
+a tag `v*`: the tag must be on main and pass `check.py`; each platform
+builds its archive natively, after the packages' tests and the archive's
+check; the last job sums both into `SHA256SUMS` and makes the GitHub
+Release with `gh`, the changelog's section as its text. Actions, pinned
+to commits: `actions/checkout`, `actions/upload-artifact`,
+`actions/download-artifact`, `cachix/install-nix-action` (which opens
+KVM) and `DeterminateSystems/magic-nix-cache-action`; `gh` instead of a
+release action. actionlint finds nothing. Not run on GitHub yet: the
+first push shows CI, the first tag the release.
 
 ## 5. harbour's module: Caddy buffers bodies
 

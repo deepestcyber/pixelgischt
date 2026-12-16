@@ -41,6 +41,8 @@
                   fileset = pkgs.lib.fileset.unions [
                     ./Cargo.toml
                     ./Cargo.lock
+                    # Its lints, for the clippy check.
+                    ./clippy.toml
                     ./crates
                     # The shipped games, which tests play.
                     ./games
@@ -78,6 +80,8 @@
               '';
         in
         rec {
+          # The whole workspace, dynamic and tested, and static.
+          inherit workspace static;
           # The release's archive for this system (ADR 38): the static
           # binaries, the games, the changelog and a README, with its
           # SHA-256 beside it. Made alike on every build: names sorted,
@@ -239,6 +243,49 @@
         };
 
       checks = forAll (pkgs: {
+        # The checks before every commit (AGENTS.md), with the toolchain of
+        # flake.lock; the workspace's tests run in its build.
+        fmt =
+          pkgs.runCommand "pixelgischt-fmt"
+            {
+              nativeBuildInputs = [
+                pkgs.cargo
+                pkgs.rustfmt
+              ];
+            }
+            ''
+              cp -r ${./Cargo.toml} Cargo.toml
+              cp -r ${./crates} crates
+              cargo fmt --all --check
+              touch $out
+            '';
+        clippy = self.packages.${pkgs.stdenv.hostPlatform.system}.workspace.overrideAttrs (old: {
+          pname = "pixelgischt-clippy";
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.clippy ];
+          buildPhase = ''
+            runHook preBuild
+            cargo clippy --workspace --all-targets --offline -- -D warnings
+            runHook postBuild
+          '';
+          doCheck = false;
+          installPhase = "touch $out";
+        });
+        # The release's tool and the changelog it reads.
+        release =
+          pkgs.runCommand "pixelgischt-release-check"
+            {
+              nativeBuildInputs = [ pkgs.python3 ];
+            }
+            ''
+              mkdir -p tools
+              cp -r ${./tools/release} tools/release
+              cp ${./CHANGELOG.md} CHANGELOG.md
+              cp ${./Cargo.toml} Cargo.toml
+              chmod -R u+w tools
+              python3 -m unittest discover -s tools/release
+              python3 tools/release/check.py
+              touch $out
+            '';
         # The archive unpacked: every binary is static and says the
         # version, and captain and sailor from it draw on its drydock.
         archive =
