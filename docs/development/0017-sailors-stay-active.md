@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Version 1 for the long run | done |
 | 2 | Each version's bytes fixed in tests | done |
 | 3 | The sailor never ends | done |
-| 4 | Restarted from outside | open |
+| 4 | Restarted from outside | done |
 | 5 | harbour shows the sailors' versions | open |
 | 6 | Docs and release notes | open |
 | 7 | The last release's sailor against the current captain | open |
@@ -132,7 +132,7 @@ tests, and `retry` has no end.
 
 ## 4. Restarted from outside
 
-Status: open
+Status: done
 
 Goal: what the process cannot catch, the system catches.
 
@@ -141,6 +141,16 @@ Goal: what the process cannot catch, the system catches.
 - The archive's README: running a sailor as a systemd user service, or
   in a shell loop, so it comes back.
 - The sailor VM test: killing the sailor with `SIGKILL` brings it back.
+
+Built: both modules restart with `Restart = "always"` after 5 s and
+have `startLimitIntervalSec = 0`. The sailor VM test checks that there
+is no start limit and kills the sailor six times, alternately with
+`SIGKILL` and `SIGTERM`; it comes back each time. With the old
+`on-failure` it failed: systemd counts an end by `SIGTERM` as clean and
+did not restart. The archive's README has a section on keeping a sailor
+running: a systemd user service with lingering, or a loop under
+`nohup`, as a sailor started in a terminal ends with it otherwise
+(`SIGHUP`, which the sailor cannot ignore without `unsafe` or a crate).
 
 ## 5. harbour shows the sailors' versions
 

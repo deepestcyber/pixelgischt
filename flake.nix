@@ -353,6 +353,7 @@
             systemd.services.${unit} = {
               description = "pixelgischt captain";
               wantedBy = [ "multi-user.target" ];
+              startLimitIntervalSec = 0;
               wants = [ "network-online.target" ];
               after = [ "network-online.target" ];
               serviceConfig = {
@@ -361,7 +362,8 @@
                 StateDirectoryMode = "0700";
                 CacheDirectory = unit;
                 DynamicUser = true;
-                Restart = "on-failure";
+                # Back after anything, however often (ADR 39).
+                Restart = "always";
                 RestartSec = 5;
                 NoNewPrivileges = true;
                 ProtectSystem = "strict";
@@ -455,6 +457,7 @@
             lib.nameValuePair "pixelgischt-sailor-${key}" {
               description = "pixelgischt sailor ${sailor.name}";
               wantedBy = [ "multi-user.target" ];
+              startLimitIntervalSec = 0;
               wants = [ "network-online.target" ];
               after = [ "network-online.target" ];
               serviceConfig = {
@@ -472,7 +475,8 @@
                   )
                 }";
                 DynamicUser = true;
-                Restart = "on-failure";
+                # Back after anything, however often (ADR 39).
+                Restart = "always";
                 RestartSec = 5;
                 NoNewPrivileges = true;
                 ProtectSystem = "strict";
@@ -714,6 +718,19 @@
                 )
             machine.sleep(5)
             machine.succeed("systemctl is-active pixelgischt-sailor-deck-1.service pixelgischt-sailor-deck-2.service")
+            # Killed, the way nothing in the sailor can catch, or ended
+            # cleanly by someone, it is back, again and again.
+            service = "pixelgischt-sailor-deck-1.service"
+            machine.succeed(f"systemctl show -p StartLimitIntervalUSec --value {service} | grep -qx 0")
+            for signal in ["KILL", "TERM"] * 3:
+                pid = machine.succeed(f"systemctl show -p MainPID --value {service}").strip()
+                machine.succeed(f"kill -{signal} {pid}")
+                machine.wait_until_succeeds(
+                    f"test \"$(systemctl show -p MainPID --value {service})\" != {pid}"
+                    f" -a \"$(systemctl show -p MainPID --value {service})\" != 0",
+                    timeout=30,
+                )
+            machine.succeed(f"systemctl is-active {service}")
           '';
         };
         # Every package built, the workspace's tests run once on the way;

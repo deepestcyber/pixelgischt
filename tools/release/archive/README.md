@@ -36,3 +36,37 @@ back. Input for the game comes as lines on port 1341; see
 An installation with phones runs its captain with `--harbour` and its
 sailors with `--harbour` and `--name`; harbour's admins enter the
 installation, its displays and its games.
+
+## Keeping a sailor running
+
+A sailor once started keeps going by itself: it logs in again when its
+captain is restarted or updated, however long that takes, and carries on
+when nobody reads its output any more. What it cannot catch in itself,
+such as being killed or running out of memory, needs whatever started it
+to start it again. On a machine with systemd, as a user service:
+
+    mkdir -p ~/.config/systemd/user
+    cat > ~/.config/systemd/user/pixelgischt-sailor.service <<UNIT
+    [Unit]
+    Description=pixelgischt sailor
+    StartLimitIntervalSec=0
+
+    [Service]
+    ExecStart=$PWD/sailor --harbour URL --name NAME
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=default.target
+    UNIT
+    systemctl --user enable --now pixelgischt-sailor
+    loginctl enable-linger
+
+with harbour's URL for the installation and the sailor's name; the last
+line keeps it running after you log out. Without systemd, a loop does
+it, started so that logging out does not end it:
+
+    nohup sh -c 'while :; do ./sailor --harbour URL --name NAME; sleep 5; done' \
+        > sailor.log 2>&1 &
+
+On NixOS, the module `services.pixelgischt-sailor` does all of this.
