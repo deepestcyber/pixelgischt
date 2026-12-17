@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 6 | The captain's NixOS module | done |
 | 7 | The sailors' NixOS module | done |
 | 8 | All three in one VM | done |
-| 9 | How to release, and 0.1.0 | open |
+| 9 | How to release, and 0.1.0 | in progress |
 
 ## 1. The changelog and the version
 
@@ -263,7 +263,7 @@ with one key; both fail with the rename.
 
 ## 9. How to release, and 0.1.0
 
-Status: open
+Status: in progress
 
 Goal: the first release, and the way to the next ones written down.
 
@@ -271,5 +271,10 @@ Goal: the first release, and the way to the next ones written down.
   it in `Cargo.toml`, commit, tag, push; what CI does then; how to
   update a NixOS machine.
 - Release 0.1.0.
-- Open before it: the licence. There is none yet, and a release others
-  may download needs one.
+
+`docs/release.md` written: the version, the changelog, `Cargo.toml` and
+`Cargo.lock`, the checks, the archives tried locally, commit, tag; what
+release.yml does, how to retag after a failed run and why a made release
+keeps its tag; how a NixOS installation follows a release by its tag,
+and the archive with `SHA256SUMS` without NixOS. ADR 38 accepted
+(2026-12-17).

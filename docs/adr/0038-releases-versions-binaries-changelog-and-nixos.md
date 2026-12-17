@@ -4,7 +4,7 @@ Date: 2026-12-16
 
 ## Status
 
-Proposed
+Accepted
 
 Builds on [ADR 2](0002-rust-as-platform.md) (Rust as the platform) and
 [ADR 28](0028-harbour-as-the-administration.md) (harbour on the

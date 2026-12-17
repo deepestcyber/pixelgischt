@@ -42,7 +42,8 @@ Names follow ship terminology (captain, sailor, crew). Keep new component names 
   set the engine's requirements, and the [game interface](games/interface.md) for writing one.
   Games themselves live in `games/` at the root.
 - [CHANGELOG.md](../CHANGELOG.md) says what changed in each release
-  ([ADR 38](adr/0038-releases-versions-binaries-changelog-and-nixos.md)).
+  ([ADR 38](adr/0038-releases-versions-binaries-changelog-and-nixos.md));
+  [release.md](release.md) says how to make one.
 - [development/](development/) holds the plans. Before starting work, check for `active` plans and
   work within them. Update a plan as part of the work, following
   [development/README.md](development/README.md).
