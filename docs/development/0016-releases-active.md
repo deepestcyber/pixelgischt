@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | harbour's module: Caddy buffers bodies | done |
 | 6 | The captain's NixOS module | done |
 | 7 | The sailors' NixOS module | done |
-| 8 | All three in one VM | open |
+| 8 | All three in one VM | done |
 | 9 | How to release, and 0.1.0 | open |
 
 ## 1. The changelog and the version
@@ -233,7 +233,7 @@ harbour while no captain is registered, and keep running.
 
 ## 8. All three in one VM
 
-Status: open
+Status: done
 
 Goal: the modules work together.
 
@@ -241,6 +241,25 @@ Goal: the modules work together.
   captain, two sailors and a headless drydock as the display; the sailors
   find the captain through harbour (plain HTTP on the same host), log in
   over TLS, and drydock shows their pixels.
+
+Built: `checks.crew`, a VM with the three modules and drydock as a
+headless service. The admin's work comes first, as in the office: an
+installation, its display at drydock's address (with a title, which a
+display needs), then the key `pixelgischt-captain key` prints. The
+captain logs in and lists the display, both sailors log in over TLS with
+the pin from harbour, and drydock counts more than 1000 pixels: the
+soundings', each minute here, as no game can be loaded from GitHub in
+the VM. The first sounding ran before the sailors had joined and saw
+nothing, which the test allows for.
+
+It found a bug: `pixelgischt-captain key`, run while the service made
+its key at the first start, made one too, and the rename of the later
+replaced the earlier's file. The captain ran with one key, the file and
+the office had the other, and the captain was refused until restarted.
+The key is now linked into place, which never replaces a file, under a
+temporary name unique to each attempt; who finds one there meanwhile
+takes it. Tests: a key made meanwhile is kept, and 16 makers at once end
+with one key; both fail with the rename.
 
 ## 9. How to release, and 0.1.0
 

@@ -590,6 +590,94 @@
             machine.succeed("systemctl is-active pixelgischt-captain.service")
           '';
         };
+        # A whole installation on one machine, from the modules: harbour,
+        # the captain, two sailors and drydock as the display. An admin
+        # enters the display and registers the captain's key; the captain
+        # logs in, the sailors find it through harbour and log in over TLS
+        # with its pin, and drydock counts what they draw for its sounding.
+        crew =
+          let
+            built = self.packages.${pkgs.stdenv.hostPlatform.system};
+          in
+          pkgs.testers.runNixOSTest {
+            name = "pixelgischt-crew";
+            nodes.machine = {
+              imports = [
+                self.nixosModules.harbour
+                self.nixosModules.captain
+                self.nixosModules.sailor
+              ];
+              services.pixelgischt-harbour = {
+                enable = true;
+                forwarded = false;
+              };
+              services.pixelgischt-captain = {
+                enable = true;
+                harbour = "http://127.0.0.1:8787";
+                announce = "127.0.0.1:1339";
+                # Nothing is played: a sounding each minute is what the
+                # crew draws.
+                soundEvery = 1;
+              };
+              services.pixelgischt-sailor.instances = {
+                deck-1.harbour = "http://127.0.0.1:8787/api/crew/hall";
+                deck-2.harbour = "http://127.0.0.1:8787/api/crew/hall";
+              };
+              systemd.services.drydock = {
+                wantedBy = [ "multi-user.target" ];
+                serviceConfig = {
+                  ExecStart = "${pkgs.lib.getExe built.drydock} --headless --listen 127.0.0.1:1337 --control 127.0.0.1:1338";
+                  DynamicUser = true;
+                  PrivateTmp = true;
+                };
+              };
+              environment.systemPackages = [
+                pkgs.curl
+                pkgs.netcat
+              ];
+            };
+            testScript = ''
+              machine.wait_for_unit("pixelgischt-harbour.service")
+              machine.wait_for_unit("drydock.service")
+              machine.wait_for_open_port(8787)
+              machine.wait_for_open_port(1338)
+              base = "http://127.0.0.1:8787"
+              # The admin's work: an installation, its display, in the office.
+              machine.succeed("pixelgischt-harbour installation add hall")
+              machine.succeed("echo 'a long password here' | pixelgischt-harbour admin add anna")
+              cookie = machine.succeed(
+                  f"curl -s -D - -o /dev/null -d 'name=anna&password=a+long+password+here' {base}/admin/login"
+                  " | grep -i '^set-cookie' | sed 's/.*harbour_session=\\([^;]*\\).*/\\1/'"
+              ).strip()
+              added = machine.succeed(
+                  f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Cookie: harbour_session={cookie}'"
+                  f" -d name=hall -d title=Hall --data-urlencode 'address=127.0.0.1:1337' {base}/admin/installations/hall/displays"
+              ).strip()
+              assert added == "303", added
+              # The captain's key, as an admin pastes it into the office.
+              machine.wait_for_unit("pixelgischt-captain.service")
+              key = machine.succeed("pixelgischt-captain key").strip()
+              machine.succeed(f"pixelgischt-harbour installation key hall {key}")
+              machine.wait_until_succeeds(
+                  "journalctl -u pixelgischt-captain | grep -q 'harbour lists the displays hall'", timeout=60
+              )
+              # Both sailors follow it over TLS, with the pin from harbour.
+              for deck in ["deck-1", "deck-2"]:
+                  machine.wait_until_succeeds(
+                      f"journalctl -u pixelgischt-sailor-{deck} | grep -q 'following captain 127.0.0.1:1339 (TLS) as {deck}'",
+                      timeout=120,
+                  )
+              # And draw: drydock counts their pixels.
+              machine.wait_until_succeeds(
+                  "test $(echo STATS | nc -N -w 2 127.0.0.1 1338 | head -1"
+                  " | grep -o ' pixels=[0-9]*' | cut -d= -f2) -gt 1000",
+                  timeout=180,
+              )
+              machine.wait_until_succeeds(
+                  "journalctl -u pixelgischt-captain | grep -q 'sounding of display hall'", timeout=120
+              )
+            '';
+          };
         # Two sailors on one machine, each its own service with its name,
         # asking harbour for the captain of their installation.
         sailor = pkgs.testers.runNixOSTest {

@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use gangway::dock::Signer;
 use pixelgischt::link::Captain;
@@ -104,29 +104,33 @@ pub fn default_path_here() -> Result<PathBuf, KeyError> {
 /// The key in the file at `path`, made there first if there is none; and
 /// whether it was made now. A file others may read is refused.
 pub fn load_or_make(path: &Path) -> Result<(Key, bool), KeyError> {
-    let io = |e| KeyError::Io(path.to_path_buf(), e);
     match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.is_file() {
-                return Err(KeyError::NotAFile(path.into()));
-            }
-            if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(KeyError::Open(path.into()));
-            }
-            let pkcs8 = fs::read(path).map_err(io)?;
-            let pair =
-                Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| KeyError::Bad(path.into()))?;
-            Ok((Key { pair, pkcs8 }, false))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((make(path)?, true)),
-        Err(e) => Err(io(e)),
+        Ok(_) => Ok((load(path)?, false)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => make(path),
+        Err(e) => Err(KeyError::Io(path.to_path_buf(), e)),
     }
 }
 
-/// Makes a key and keeps it at `path`: in directories made with mode 0700,
-/// with mode 0600, written under another name first and then renamed, so
-/// the file is whole or not there.
-fn make(path: &Path) -> Result<Key, KeyError> {
+/// The key in the file at `path`, which is to be the captain's alone.
+fn load(path: &Path) -> Result<Key, KeyError> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| KeyError::Io(path.into(), e))?;
+    if !metadata.is_file() {
+        return Err(KeyError::NotAFile(path.into()));
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(KeyError::Open(path.into()));
+    }
+    let pkcs8 = fs::read(path).map_err(|e| KeyError::Io(path.into(), e))?;
+    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| KeyError::Bad(path.into()))?;
+    Ok(Key { pair, pkcs8 })
+}
+
+/// Makes a key and keeps it at `path`, and whether it was made now: in
+/// directories made with mode 0700, with mode 0600, written under another
+/// name first and then linked to `path`, so the file is whole or not
+/// there. A key another process put there meanwhile is kept and taken, as
+/// `captain key` may run beside the captain's first start.
+fn make(path: &Path) -> Result<(Key, bool), KeyError> {
     let io = |e| KeyError::Io(path.to_path_buf(), e);
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| KeyError::Make)?;
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| KeyError::Make)?;
@@ -140,7 +144,13 @@ fn make(path: &Path) -> Result<Key, KeyError> {
     let name = path
         .file_name()
         .map_or_else(|| FILE.into(), |n| n.to_string_lossy().into_owned());
-    let temporary = path.with_file_name(format!(".{name}.{}.new", std::process::id()));
+    // Unique to this attempt, as others may be making one beside it.
+    let mut nonce = [0u8; 8];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| KeyError::Make)?;
+    let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let temporary = path.with_file_name(format!(".{name}.{nonce}.new"));
     let written = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -149,16 +159,21 @@ fn make(path: &Path) -> Result<Key, KeyError> {
             .open(&temporary)?;
         file.write_all(pkcs8.as_ref())?;
         file.sync_all()?;
-        fs::rename(&temporary, path)
+        // A link, unlike a rename, never replaces what is there.
+        fs::hard_link(&temporary, path)
     })();
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(io(e));
+    let _ = fs::remove_file(&temporary);
+    match written {
+        Ok(()) => Ok((
+            Key {
+                pair,
+                pkcs8: pkcs8.as_ref().to_vec(),
+            },
+            true,
+        )),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok((load(path)?, false)),
+        Err(e) => Err(io(e)),
     }
-    Ok(Key {
-        pair,
-        pkcs8: pkcs8.as_ref().to_vec(),
-    })
 }
 
 #[cfg(test)]
@@ -193,6 +208,37 @@ mod tests {
         UnparsedPublicKey::new(&ED25519, key.public())
             .verify(b"ahoy", &signature)
             .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_made_meanwhile_is_kept_not_replaced() {
+        // Another process, `captain key` beside the service, made the key
+        // after this one found none: this one takes it, made by the other.
+        let dir = temp("meanwhile");
+        let path = dir.join("captain.key");
+        let (first, _) = load_or_make(&path).unwrap();
+        let (second, made) = make(&path).unwrap();
+        assert!(!made);
+        assert_eq!(second.public(), first.public());
+        assert_eq!(load_or_make(&path).unwrap().0.public(), first.public());
+        let names: Vec<_> = fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(names.len(), 1, "nothing left over");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn makers_at_once_end_with_one_key() {
+        let dir = temp("at-once");
+        let path = dir.join("captain.key");
+        let keys: Vec<[u8; PUBLIC_KEY]> = std::thread::scope(|scope| {
+            let makers: Vec<_> = (0..16)
+                .map(|_| scope.spawn(|| load_or_make(&path).unwrap().0.public()))
+                .collect();
+            makers.into_iter().map(|m| m.join().unwrap()).collect()
+        });
+        let kept = load_or_make(&path).unwrap().0.public();
+        assert!(keys.iter().all(|k| *k == kept));
         fs::remove_dir_all(&dir).unwrap();
     }
 
