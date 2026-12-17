@@ -1,0 +1,134 @@
+# Sailors stay
+
+Status: planned
+
+A sailor once started keeps drawing, across restarts of the captain and
+across releases
+([ADR 39](../adr/0039-sailors-stay-across-captains-and-releases.md)).
+It comes before the first release, 0.1.0
+([plan 0016](0016-releases-active.md), part 9), so that version 1 of the
+protocol is the first that later captains speak. Background: the
+[protocol](../protocol.md), `crates/sailor/src/main.rs`, the sailor's
+NixOS module in `flake.nix`.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | Version 1 for the long run | open |
+| 2 | Each version's bytes fixed in tests | open |
+| 3 | The sailor never ends | open |
+| 4 | Restarted from outside | open |
+| 5 | harbour shows the sailors' versions | open |
+| 6 | Docs and release notes | open |
+| 7 | The last release's sailor against the current captain | open |
+
+## 1. Version 1 for the long run
+
+Status: open
+
+Goal: the protocol can grow without leaving sailors behind.
+
+- `Hello { protocol, seed, name, software }`: the sailor's protocol
+  version, its only one, and its software version (the crate's, as
+  `0.1.0`, at most 32 printable ASCII characters).
+- `pixelgischt::protocol`: `PROTOCOL`, the version the sailor speaks;
+  the captain's `MIN_PROTOCOL..=PROTOCOL`, both 1 for now.
+- The captain keeps each sailor's version with it, for what it sends
+  later, and refuses one outside its range with a reason naming the
+  range, too old or too new; the sailor logs it and tries again later,
+  as for any other failure.
+- `protocol.md`: the rules of ADR 39 (what a new version may change, the
+  captain speaks the sailor's version), the new field.
+- Tests: a sailor of each version in range is welcomed, one below and
+  one above is refused with its reason, the version kept with the
+  sailor.
+
+## 2. Each version's bytes fixed in tests
+
+Status: open
+
+Goal: a change that breaks a version on the wire turns a test red.
+
+- Fixed bytes of every message of version 1, both directions, written
+  out in the test source; the test encodes and decodes each and compares.
+  When version 2 comes, the captain's side of version 1 keeps these
+  bytes; the sailor only needs those of its own version.
+- A note in `protocol.md` and next to the test: these bytes change
+  never; a new version gets its own.
+
+## 3. The sailor never ends
+
+Status: open
+
+Goal: nothing in the sailor's own code stops it after it started.
+
+- Every thread (each connection to the display, the stay with the
+  captain with its ping thread, the mover) runs under `catch_unwind`;
+  a panic is logged with its message and the part starts over, after a
+  wait that grows on repeated panics.
+- `follow`: no `?` that leaves it; starting or stopping the connections
+  to the display is tried again when it fails.
+- Waiting between attempts at captain and harbour doubles up to 60 s,
+  with up to a fifth of chance added; drawing to the display keeps its
+  short waits.
+- Tests, each starting with one that fails today: a connection thread
+  that panics is started again and draws; the stay with the captain
+  panicking leads to a new login; a captain gone for longer than the
+  longest wait is found again; the waits grow and stay within their
+  bounds.
+
+## 4. Restarted from outside
+
+Status: open
+
+Goal: what the process cannot catch, the system catches.
+
+- The sailor's NixOS module: `Restart = "always"`, `RestartSec = 5`,
+  and no limit on start bursts. The same for the captain's module.
+- The archive's README: running a sailor as a systemd user service, or
+  in a shell loop, so it comes back.
+- The sailor VM test: killing the sailor with `SIGKILL` brings it back.
+
+## 5. harbour shows the sailors' versions
+
+Status: open
+
+Goal: operators see what their sailor runs, and why a refused one does
+not draw.
+
+- The captain keeps each sailor's software and protocol version and
+  passes them on with the sailors' numbers to harbour.
+- The captain remembers sailors it refused for their version, by name,
+  for ten minutes, and passes them on as well.
+- harbour's public statistics page and the office's telemetry show both
+  versions per sailor, and the refused ones marked as too old or too
+  new.
+- Tests in captain and harbour; the crew VM test checks the versions on
+  the public page.
+
+## 6. Docs and release notes
+
+Status: open
+
+Goal: the docs say what ADR 39 decides.
+
+- `docs/release.md`: captain, helm and harbour of a release go
+  together; sailors of other releases keep working; raising
+  `MIN_PROTOCOL` is a line under `Removed`.
+- The changelog: sailors keep going on their own, harbour shows their
+  versions.
+
+## 7. The last release's sailor against the current captain
+
+Status: open
+
+Goal: an old sailor binary, not only old bytes, works with the new
+captain.
+
+- Only once a release exists: a flake check fetches the sailor from the
+  last release's archive, pinned by its hash, and runs it in a VM with
+  the current harbour, captain and drydock, like the crew test.
+- `docs/release.md`: after each release, the pin moves to it.
+- Until 0.1.0 exists, this part waits; the plan may be completed
+  without it, with the part moved to the backlog.
