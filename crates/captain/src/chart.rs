@@ -52,6 +52,18 @@ impl Chart {
                     Err(_) => self.frames.remove(id),
                 };
             }
+            &Order::Fill {
+                id,
+                width,
+                height,
+                colour,
+            } => {
+                self.images.insert(id, order.clone());
+                match protocol::fill(width, height, colour) {
+                    Ok(frame) => self.frames.insert(id, vec![frame]),
+                    Err(_) => self.frames.remove(&id),
+                };
+            }
             Order::Forget { id } => {
                 self.images.remove(id);
                 self.frames.remove(id);
@@ -159,13 +171,13 @@ impl Chart {
 
     /// Forgets sprites that have gone by themselves by `now`; returns them.
     pub fn prune(&mut self, now: u64) -> Vec<u32> {
-        let images = &self.images;
+        let frames = &self.frames;
         let mut gone = Vec::new();
         self.sprites.retain(|&id, s| {
             let ended = s.expires.is_some_and(|t| t <= now)
-                || match (s.animation, images.get(&s.image)) {
-                    (Some((t, fps, End::Remove)), Some(Order::Image { frames, .. })) => {
-                        let lasts = f64::from(*frames) / f64::from(fps) * 1e6;
+                || match (s.animation, frames.get(&s.image)) {
+                    (Some((t, fps, End::Remove)), Some(frames)) => {
+                        let lasts = frames.len() as f64 / f64::from(fps) * 1e6;
                         t as f64 + lasts <= now as f64
                     }
                     _ => false,
@@ -199,7 +211,7 @@ impl Chart {
         self.sprites.get(&sprite).is_some_and(|s| s.dark)
     }
 
-    /// What every sailor holds: the `Image` orders of the images known
+    /// What every sailor holds: the `Image` and `Fill` orders of the images known
     /// now, then the map, if one is laid.
     pub fn shared(&self) -> Vec<Order> {
         self.images.values().chain(&self.map).cloned().collect()
@@ -477,6 +489,32 @@ mod tests {
             t: 5,
             dark: false,
         }
+    }
+
+    #[test]
+    fn a_fill_is_kept_and_counted_as_an_image() {
+        let fill = Order::Fill {
+            id: 1,
+            width: 4,
+            height: 2,
+            colour: 0x123456,
+        };
+        let mut chart = Chart::default();
+        chart.apply(&fill);
+        chart.apply(&at(7, 1, 0, 0, false));
+        assert_eq!(chart.replay(), [fill.clone(), at(7, 1, 0, 0, false)]);
+        assert_eq!(chart.scene(0, DISPLAY), 8);
+        // It ends an animation that removes its sprite after its one frame.
+        chart.apply(&Order::Animate {
+            sprite: 7,
+            t: 0,
+            fps: 2.0,
+            end: End::Remove,
+        });
+        assert!(chart.prune(400_000).is_empty());
+        assert_eq!(chart.prune(500_000), [7]);
+        chart.apply(&Order::Forget { id: 1 });
+        assert!(chart.replay().is_empty());
     }
 
     #[test]

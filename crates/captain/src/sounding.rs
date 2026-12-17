@@ -9,11 +9,11 @@
 //! the two next to each other where it falls under the threshold: 4 steps
 //! of the 14 sizes of a display of 1920 × 1080.
 //!
-//! The rectangle is made of sprites of a tile each, so that even one the
-//! size of the display goes to the sailors as one small image; it keeps
-//! the display's proportions, in whole tiles, in the middle. Its colour
-//! changes between two from step to step, so that what is left of the
-//! step before does not count.
+//! The rectangle is one sprite of an image of one colour, sent as a
+//! `Fill`, so that even one the size of the display costs a few bytes and
+//! the sailors one sprite; it keeps the display's proportions, in whole
+//! tiles, in the middle. Its colour changes between two from step to
+//! step, so that what is left of the step before does not count.
 
 use std::fmt;
 use std::io;
@@ -130,40 +130,29 @@ pub fn sizes(width: u32, height: u32) -> Vec<Rect> {
 }
 
 /// What the crew is told for a step: whatever was drawn goes, and the
-/// rectangle comes, in `colour`, as sprites of a tile from `t` on.
+/// rectangle comes, in `colour`, as one sprite from `t` on.
 pub fn orders(rect: Rect, colour: u32, t: u64) -> Vec<Order> {
-    let (tile_w, tile_h) = (TILE.min(rect.width), TILE.min(rect.height));
-    let [_, r, g, b] = colour.to_be_bytes();
-    let pixels = [r, g, b, 255].repeat((tile_w * tile_h) as usize);
-    let mut orders = vec![
+    vec![
         Order::Clear,
-        Order::Image {
+        Order::Fill {
             id: 1,
-            width: tile_w,
-            height: tile_h,
-            frames: 1,
-            pixels,
+            width: rect.width,
+            height: rect.height,
+            colour,
         },
-    ];
-    let mut sprite = 0;
-    for row in 0..rect.height / tile_h {
-        for column in 0..rect.width / tile_w {
-            sprite += 1;
-            orders.push(Order::Place {
-                sprite,
-                image: 1,
-                frame: 0,
-                layer: 0,
-                x: (rect.x + column * tile_w) as i32,
-                y: (rect.y + row * tile_h) as i32,
-                vx: 0.0,
-                vy: 0.0,
-                t,
-                dark: false,
-            });
-        }
-    }
-    orders
+        Order::Place {
+            sprite: 1,
+            image: 1,
+            frame: 0,
+            layer: 0,
+            x: rect.x as i32,
+            y: rect.y as i32,
+            vx: 0.0,
+            vy: 0.0,
+            t,
+            dark: false,
+        },
+    ]
 }
 
 /// A step of a sounding: the rectangle and the share of it that was ours.
@@ -383,64 +372,38 @@ mod tests {
     }
 
     #[test]
-    fn a_step_clears_and_draws_the_rectangle_in_tiles() {
+    fn a_step_clears_and_draws_the_rectangle_as_one_sprite() {
         let rect = Rect {
             x: 8,
             y: 4,
-            width: 48,
-            height: 32,
+            width: 1920,
+            height: 1072,
         };
         let told = orders(rect, 0x123456, 99);
-        assert_eq!(told[0], Order::Clear);
-        let Order::Image {
-            id: 1,
-            width: 16,
-            height: 16,
-            frames: 1,
-            pixels,
-        } = &told[1]
-        else {
-            panic!("{:?}", told[1]);
-        };
-        assert_eq!(pixels.len(), 16 * 16 * 4);
-        assert_eq!(pixels[..4], [0x12, 0x34, 0x56, 255]);
-        let places: Vec<_> = told[2..]
-            .iter()
-            .map(|o| match o {
+        assert_eq!(
+            told,
+            [
+                Order::Clear,
+                Order::Fill {
+                    id: 1,
+                    width: 1920,
+                    height: 1072,
+                    colour: 0x123456,
+                },
                 Order::Place {
-                    sprite,
-                    x,
-                    y,
-                    t,
-                    dark,
-                    ..
-                } => (*sprite, *x, *y, *t, *dark),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(places.len(), 6);
-        assert_eq!(places[0], (1, 8, 4, 99, false));
-        assert_eq!(places[5], (6, 40, 20, 99, false));
-        // A rectangle smaller than a tile is one sprite of itself.
-        let small = orders(
-            Rect {
-                x: 0,
-                y: 0,
-                width: 10,
-                height: 6,
-            },
-            0,
-            0,
+                    sprite: 1,
+                    image: 1,
+                    frame: 0,
+                    layer: 0,
+                    x: 8,
+                    y: 4,
+                    vx: 0.0,
+                    vy: 0.0,
+                    t: 99,
+                    dark: false,
+                },
+            ]
         );
-        assert!(matches!(
-            small[1],
-            Order::Image {
-                width: 10,
-                height: 6,
-                ..
-            }
-        ));
-        assert_eq!(small.len(), 3);
     }
 
     fn step(area: u32, share: f64) -> Step {

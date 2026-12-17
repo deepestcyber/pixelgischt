@@ -106,6 +106,39 @@ pub struct Orders {
 }
 
 impl Orders {
+    /// Image `id` is now `frames`, unless a sprite or the map shows a frame
+    /// it does not have.
+    fn take_image(&mut self, id: u32, frames: Vec<Image>) -> Result<(), CaptainError> {
+        let count = frames.len() as u32;
+        if let Some(sprite) = self
+            .sprites
+            .values()
+            .find(|s| s.image == id && s.frame >= count)
+        {
+            return Err(CaptainError::UnknownFrame {
+                image: id,
+                frame: sprite.frame,
+            });
+        }
+        if let Some(map) = self.map.as_ref().filter(|m| m.image == id)
+            && let Some(&tile) = map
+                .cells
+                .iter()
+                .find(|&&t| t != NO_TILE && u32::from(t) >= count)
+        {
+            return Err(CaptainError::UnknownFrame {
+                image: id,
+                frame: u32::from(tile),
+            });
+        }
+        self.images.insert(id, frames);
+        // Sprites showing an image replaced draw it anew.
+        for sprite in self.sprites.values_mut().filter(|s| s.image == id) {
+            sprite.shown = None;
+        }
+        Ok(())
+    }
+
     /// Takes one order of a batch in. Changes reach the battery with the next
     /// [`step`](Orders::step), but for removals. `Pong`, `Tick` and `Moved`
     /// are the caller's and change nothing here.
@@ -127,36 +160,13 @@ impl Orders {
                 height,
                 frames,
                 pixels,
-            } => {
-                let frames = protocol::frames(width, height, frames, &pixels)?;
-                let count = frames.len() as u32;
-                if let Some(sprite) = self
-                    .sprites
-                    .values()
-                    .find(|s| s.image == id && s.frame >= count)
-                {
-                    return Err(CaptainError::UnknownFrame {
-                        image: id,
-                        frame: sprite.frame,
-                    });
-                }
-                if let Some(map) = self.map.as_ref().filter(|m| m.image == id)
-                    && let Some(&tile) = map
-                        .cells
-                        .iter()
-                        .find(|&&t| t != NO_TILE && u32::from(t) >= count)
-                {
-                    return Err(CaptainError::UnknownFrame {
-                        image: id,
-                        frame: u32::from(tile),
-                    });
-                }
-                self.images.insert(id, frames);
-                // Sprites showing an image replaced draw it anew.
-                for sprite in self.sprites.values_mut().filter(|s| s.image == id) {
-                    sprite.shown = None;
-                }
-            }
+            } => self.take_image(id, protocol::frames(width, height, frames, &pixels)?)?,
+            Order::Fill {
+                id,
+                width,
+                height,
+                colour,
+            } => self.take_image(id, vec![protocol::fill(width, height, colour)?])?,
             Order::Forget { id } => {
                 let mapped = self.map.as_ref().is_some_and(|m| m.image == id);
                 if mapped || self.sprites.values().any(|s| s.image == id) {
@@ -1252,6 +1262,53 @@ mod tests {
         assert!(matches!(
             bridge.run(image(1, &[bar(5)])),
             Err(CaptainError::UnknownFrame { image: 1, frame: 1 })
+        ));
+    }
+
+    #[test]
+    fn a_fill_is_an_image_of_one_colour() {
+        let mut bridge = Bridge::new();
+        let fill = |width, height| Order::Fill {
+            id: 1,
+            width,
+            height,
+            colour: 0x123456,
+        };
+        bridge.run(fill(4, 3)).unwrap();
+        bridge.run(place(5, 1, 0, 0.0)).unwrap();
+        bridge.step(0);
+        assert_eq!(bridge.shown(FIRST).0, 12);
+        let (filled, _) = bridge.battery.sprite(FIRST);
+        assert!(
+            filled
+                .drawn()
+                .all(|(_, _, c)| c == Color::from_u32(0x123456))
+        );
+        // It replaces the image as an `Image` would, and is drawn anew.
+        bridge.run(fill(2, 2)).unwrap();
+        assert!(bridge.step(0));
+        assert_eq!(bridge.shown(FIRST).0, 4);
+        // Not without the frame a sprite shows, nor empty.
+        bridge.run(image(2, &three())).unwrap();
+        bridge.run(place(6, 2, 0, 0.0)).unwrap();
+        bridge
+            .run(Order::Frame {
+                sprite: 6,
+                frame: 1,
+            })
+            .unwrap();
+        assert!(matches!(
+            bridge.run(Order::Fill {
+                id: 2,
+                width: 1,
+                height: 1,
+                colour: 0,
+            }),
+            Err(CaptainError::UnknownFrame { image: 2, frame: 1 })
+        ));
+        assert!(matches!(
+            bridge.run(fill(0, 3)),
+            Err(CaptainError::Protocol(_))
         ));
     }
 

@@ -119,6 +119,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | Variant | Fields | Meaning |
 | --- | --- | --- |
 | `Image` | `id: u32`, `width: u32`, `height: u32`, `frames: u32`, `pixels: Vec<u8>` | `frames` frames, each row by row, 4 bytes per pixel (RGBA); `pixels` holds `width × height × frames × 4` bytes. Alpha below 128 is transparent. A known id is replaced, and sprites showing it show the new one; it must have the frames they show. |
+| `Fill` | `id: u32`, `width: u32`, `height: u32`, `colour: u32` | As an `Image` of one frame whose every pixel is `colour` (`0xRRGGBB`), opaque: a large plain area in a few bytes, as a sounding's rectangle. At most as many pixels as an `Image` of one frame may carry. |
 | `Forget` | `id: u32` | The image is no longer needed. Sprites showing it must be removed first, and a map must not use it. |
 
 ### Map

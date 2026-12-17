@@ -267,6 +267,16 @@ pub enum Order {
     Douse {
         lantern: u32,
     },
+    /// Image `id` of one frame of `width` × `height`, every pixel
+    /// `colour` (`0xRRGGBB`), as if an [`Order::Image`] had carried it:
+    /// a large plain area in a few bytes, such as a sounding's rectangle
+    /// (ADR 36).
+    Fill {
+        id: u32,
+        width: u32,
+        height: u32,
+        colour: u32,
+    },
 }
 
 /// What happens when an animation reaches its last frame.
@@ -400,6 +410,28 @@ impl Order {
             pixels: frames.iter().flat_map(Image::to_rgba).collect(),
         })
     }
+}
+
+/// The frame an [`Order::Fill`] stands for; no larger than an
+/// [`Order::Image`] of one frame could be.
+pub fn fill(width: u32, height: u32, colour: u32) -> Result<Image, ProtocolError> {
+    let area = fill_area(width, height)?;
+    Ok(Image::new(
+        width,
+        height,
+        vec![Some(Color::from_u32(colour)); area],
+    )?)
+}
+
+/// The pixels of a fill of `width` × `height`, if it may be.
+fn fill_area(width: u32, height: u32) -> Result<usize, ProtocolError> {
+    if width == 0 || height == 0 {
+        return Err(ImageError::Empty.into());
+    }
+    (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&area| area.checked_mul(4).is_some_and(|size| size <= MAX_FRAME))
+        .ok_or(ProtocolError::TooLarge(usize::MAX))
 }
 
 /// The frames an [`Order::Image`] carries.
@@ -724,6 +756,41 @@ mod tests {
         };
         assert_eq!((width, height, count, pixels.len()), (4, 3, 2, 96));
         assert_eq!(frames(width, height, count, &pixels).unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn a_fill_is_one_plain_frame() {
+        let image = fill(3, 2, 0xe8247b).unwrap();
+        assert_eq!((image.width(), image.height()), (3, 2));
+        assert_eq!(image.drawn_count(), 6);
+        assert!(
+            image
+                .drawn()
+                .all(|(_, _, c)| c == Color::from_u32(0xe8247b))
+        );
+    }
+
+    #[test]
+    fn fills_that_do_not_fit() {
+        assert!(matches!(
+            fill(0, 2, 0),
+            Err(ProtocolError::Image(ImageError::Empty))
+        ));
+        assert!(matches!(
+            fill(2, 0, 0),
+            Err(ProtocolError::Image(ImageError::Empty))
+        ));
+        assert!(matches!(
+            fill(u32::MAX, u32::MAX, 0),
+            Err(ProtocolError::TooLarge(_))
+        ));
+        // As large as an image of one frame may be, and a row more.
+        let (side, most) = (4096, (MAX_FRAME / 4 / 4096) as u32);
+        assert_eq!(fill_area(side, most).unwrap(), MAX_FRAME / 4);
+        assert!(matches!(
+            fill_area(side, most + 1),
+            Err(ProtocolError::TooLarge(_))
+        ));
     }
 
     #[test]

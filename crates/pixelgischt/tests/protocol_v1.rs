@@ -201,6 +201,15 @@ fn orders() -> Vec<(Order, &'static str)> {
             "16000000100300000000000000000000000000803f0000803f00",
         ),
         (Order::Douse { lantern: 2 }, "020000001102"),
+        (
+            Order::Fill {
+                id: 1,
+                width: 1920,
+                height: 1072,
+                colour: 0xe8247b,
+            },
+            "0a0000001201800fb008fbc8a007",
+        ),
     ]
 }
 
@@ -235,6 +244,7 @@ fn order_variant(order: &Order) -> &'static str {
         Order::Tile { .. } => "Tile",
         Order::Lantern { .. } => "Lantern",
         Order::Douse { .. } => "Douse",
+        Order::Fill { .. } => "Fill",
     }
 }
 
@@ -283,7 +293,8 @@ fn every_order_of_version_1_keeps_its_bytes() {
         seen,
         [
             "Welcome", "Refused", "Pong", "Image", "Forget", "Place", "Move", "Frame", "Animate",
-            "Expire", "Remove", "Tick", "Clear", "Moved", "Map", "Tile", "Lantern", "Douse"
+            "Expire", "Remove", "Tick", "Clear", "Moved", "Map", "Tile", "Lantern", "Douse",
+            "Fill"
         ]
     );
 }

@@ -1931,15 +1931,15 @@ mod tests {
             let first = next(&batches);
             assert_eq!(first[0], Order::Clear);
             assert!(
-                matches!(&first[1], Order::Image { width: 16, height: 16, pixels, .. }
-                    if pixels[..3] == COLOURS[0].to_be_bytes()[1..]),
+                matches!(&first[1], &Order::Fill { width, height, colour, .. }
+                    if u64::from(width) * u64::from(height) == 768 && colour == COLOURS[0]),
                 "{first:?}"
             );
-            let tiles = first
+            let sprites = first
                 .iter()
                 .filter(|o| matches!(o, Order::Place { .. }))
                 .count();
-            assert_eq!(tiles, 768 / 256);
+            assert_eq!(sprites, 1);
             // The search: 768 above the threshold, 2048 too (0.49), 4608
             // under (0.22).
             until_taken(taken, |t| t.len() == 1);

@@ -42,7 +42,9 @@ has to be found out by looking.
 - **A sounding** is the captain's measurement of the display:
   - The crew draws a rectangle of one plain colour as a sprite, spread
     over the sailors as any sprite is, so that it shows what the crew as
-    a whole holds.
+    a whole holds. It is one sprite of an image of that colour, sent as a
+    `Fill` order, which names the image's size and colour in place of
+    its pixels (2026-12-17).
   - After the rectangle has had time to settle, the captain reads a
     random sample of its pixels back from the display, on a connection of
     its own, as it connects to learn the display's size, and counts how
@@ -62,6 +64,13 @@ has to be found out by looking.
   again at a set interval in place of the figurehead, which pauses for
   the few seconds a sounding takes. Never during a lobby or a game; a
   lobby opened during a sounding ends it at once.
+- **A change of crew calls for a sounding** (2026-12-17): when a sailor
+  logs in or leaves, the wait for the next sounding ends once the crew
+  has stayed the same for 10 seconds, so that sailors coming one after
+  another give one sounding. It runs as soon as nothing is played, and
+  the interval counts from it.
+- **Without sailors there is no sounding**: nothing is drawn, so the
+  reach is 0, said as such, without measuring.
 - **The captain reports it**: each sounding, its shares by size and the
   reach go to the log and with the telemetry to harbour (ADR 34), whose
   office shows the latest to admins.
@@ -77,11 +86,18 @@ has to be found out by looking.
 - Reading takes a connection of the captain's to the display for a few
   seconds, a few hundred pixels per step, beside the sailors' writing;
   while a sounding runs, the figurehead does not show.
-- The protocol between captain and sailors stays as it is: the
-  rectangle is a sprite like any other. The captain already reaches each
-  display to ask its size; it now also reads from it.
+- The protocol between captain and sailors gains one order, `Fill`, an
+  image of one colour given by its size (2026-12-17). The rectangle was
+  first drawn as sprites of a tile of 16 pixels showing one small image,
+  to keep the bytes few; but the sailors' work grows with the square of
+  their sprites, and a rectangle of thousands of tiles kept them busy for
+  many seconds, so that the display was read before it was drawn and the
+  large sizes read as 0 %. Otherwise the rectangle is a sprite like any
+  other. The captain already reaches each display to ask its size; it now
+  also reads from it.
 - A sounding is a snapshot: the other clients change, and so does the
-  reach. It describes the display at that time, not for good.
+  reach. It describes the display at that time, not for good. A change
+  of crew, the largest change the captain knows of, renews it.
 - The threshold depends on what is drawn (a filled block, an outline,
   text, pixel art) and on the kind of fog; one number is a simplification
   that the perception test should show to be good enough, or not.

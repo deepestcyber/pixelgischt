@@ -254,7 +254,7 @@ impl Crew {
         for order in orders {
             inner.chart.apply(&order);
             let to: Vec<SailorId> = match &order {
-                Order::Image { id, .. } => {
+                Order::Image { id, .. } | Order::Fill { id, .. } => {
                     inner.pixels.insert(*id, opaque(&order));
                     inner.sailors.keys().copied().collect()
                 }
@@ -609,9 +609,10 @@ pub fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Opaque pixels in a frame of an `Image` order, on average.
+/// Opaque pixels in a frame of an `Image` or `Fill` order, on average.
 fn opaque(image: &Order) -> u64 {
     match image {
+        Order::Fill { width, height, .. } => u64::from(*width) * u64::from(*height),
         Order::Image { frames, pixels, .. } => {
             let (rgba, _) = pixels.as_chunks::<4>();
             let count = rgba.iter().filter(|p| p[3] != 0).count() as u64;
@@ -667,6 +668,15 @@ mod tests {
         assert_eq!(crew.scene(), 8);
         crew.order(2, vec![Order::Clear], &[]);
         assert_eq!(crew.scene(), 0);
+        // A fill counts its every pixel.
+        let fill = Order::Fill {
+            id: 2,
+            width: 3,
+            height: 2,
+            colour: 0,
+        };
+        crew.order(3, vec![fill, place(2, 2)], &[]);
+        assert_eq!(crew.scene(), 6);
     }
 
     /// The orders other than `Tick` in every batch waiting.

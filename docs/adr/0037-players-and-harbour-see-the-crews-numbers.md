@@ -40,7 +40,8 @@ playing, who could bring a sailor or keep a game small.
   - **rate**: the pixels a second of all sailors together, from what they
     say they sent (ADR 21);
   - **reach**: the last sounding's reach and how long ago it was taken,
-    none before the first.
+    none before the first; 0 while no sailor is logged in;
+  - **sailors**: how many are logged in (2026-12-17).
 - **Every phone shows them** in one line on the controller, players and
   everyone else alike, as gangway passes them on with the state of play.
 - **harbour shows them** on its public statistics page with the sailors,
