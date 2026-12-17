@@ -33,3 +33,14 @@ of its own, which does not exist yet.
 - What ADR 14 asks for beside it: the operator ends a game and blocks a
   repository; everyone sees which repository the running game comes
   from.
+
+## The last release's sailor against the current captain
+
+From plan [0017](0017-sailors-stay-completed.md), part 7 (2026-12-17),
+waiting for the first release. The bytes of protocol version 1 are fixed
+in a test; an old sailor binary is not tried yet.
+
+- A flake check fetches the sailor from the last release's archive,
+  pinned by its hash, and runs it in a VM with the current harbour,
+  captain and drydock, like the crew test.
+- `docs/release.md`: after each release, the pin moves to it.

@@ -1,6 +1,6 @@
 # Sailors stay
 
-Status: active
+Status: completed
 
 A sailor once started keeps drawing, across restarts of the captain and
 across releases
@@ -20,8 +20,8 @@ Status values: `open`, `in progress`, `done`.
 | 3 | The sailor never ends | done |
 | 4 | Restarted from outside | done |
 | 5 | harbour shows the sailors' versions | done |
-| 6 | Docs and release notes | open |
-| 7 | The last release's sailor against the current captain | open |
+| 6 | Docs and release notes | done |
+| 7 | The last release's sailor against the current captain | moved to the backlog |
 
 ## 1. Version 1 for the long run
 
@@ -185,7 +185,7 @@ versions on `/stats`.
 
 ## 6. Docs and release notes
 
-Status: open
+Status: done
 
 Goal: the docs say what ADR 39 decides.
 
@@ -195,9 +195,16 @@ Goal: the docs say what ADR 39 decides.
 - The changelog: sailors keep going on their own, harbour shows their
   versions.
 
+Built: `docs/release.md` says which parts go together, that a new
+protocol version breaks no sailor and raising `MIN_PROTOCOL` does, and
+how sailors follow an update: by themselves, the captain first. The
+changelog's first release lists sailors that keep going, the modules'
+restarts, the captain speaking older protocols and harbour showing the
+versions; the archive's line names the README's section.
+
 ## 7. The last release's sailor against the current captain
 
-Status: open
+Status: moved to the backlog
 
 Goal: an old sailor binary, not only old bytes, works with the new
 captain.
@@ -208,3 +215,6 @@ captain.
 - `docs/release.md`: after each release, the pin moves to it.
 - Until 0.1.0 exists, this part waits; the plan may be completed
   without it, with the part moved to the backlog.
+
+Moved to the [backlog](backlog.md) (2026-12-17), as no release exists
+yet.

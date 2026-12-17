@@ -40,4 +40,11 @@ in.
 - A NixOS module for sailors: any number on one machine, each a service
   with its name.
 - Archives for Linux on x86_64 and aarch64 with static binaries, the
-  games and a README on trying it out on one machine.
+  games and a README on trying it out on one machine and on keeping a
+  sailor running.
+- Sailors keep going once started: they survive a panic of their own,
+  a captain restarted or updated, a harbour gone for hours and a
+  terminal closed under them, and the NixOS modules restart sailors and
+  captain after any end. A captain speaks the protocol versions of
+  older sailors, and harbour shows each sailor's software and protocol
+  version, and the sailors refused for theirs.
