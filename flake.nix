@@ -683,7 +683,9 @@
               # Both sailors on harbour's public page, with their versions.
               for deck in ["deck-1", "deck-2"]:
                   machine.wait_until_succeeds(
-                      f"curl -sf http://127.0.0.1:8787/stats | grep -q '<header>{deck}</header>'",
+                      # grep reads the page whole: with -q it would stop at the
+                      # match, and curl fail on writing the rest.
+                      f"curl -sf http://127.0.0.1:8787/stats | grep '<header>{deck}</header>' > /dev/null",
                       timeout=30,
                   )
               machine.succeed(
@@ -864,7 +866,9 @@
                 f" {base}/admin/installations/hall/displays"
             )
             machine.succeed(f"test $({added}) = 303")
-            machine.succeed(f"curl -sf {base}/d/hall | grep -q RTCPeerConnection")
+            # grep reads the page whole: with -q it would stop at the match,
+            # and curl fail on writing the rest.
+            machine.succeed(f"curl -sf {base}/d/hall | grep RTCPeerConnection > /dev/null")
             machine.succeed(f"curl -sf {auth} {base}/api/displays | jq -e '.displays[0].address == \"[fd00::5]:1337\"'")
             # Bodies that come slowly through Caddy hold Caddy, not harbour:
             # Caddy reads them whole before it passes them on, so harbour

@@ -4,7 +4,7 @@ Date: 2026-12-17
 
 ## Status
 
-Proposed
+Accepted
 
 Amends [ADR 38](0038-releases-versions-binaries-changelog-and-nixos.md)
 (the parts of one release work together) and
