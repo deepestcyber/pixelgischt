@@ -55,6 +55,9 @@ describes version 1, the newest; the captain's minimum is 1 too.
 - The captain's minimum moves only on purpose, with a line in the
   changelog under `Removed` naming the releases whose sailors it leaves
   behind.
+- The bytes of every message of a version are fixed in a test,
+  `crates/pixelgischt/tests/protocol_v1.rs` for version 1; they change
+  never, and a new version gets a file of its own.
 
 ## Terms
 

@@ -16,7 +16,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Version 1 for the long run | done |
-| 2 | Each version's bytes fixed in tests | open |
+| 2 | Each version's bytes fixed in tests | done |
 | 3 | The sailor never ends | open |
 | 4 | Restarted from outside | open |
 | 5 | harbour shows the sailors' versions | open |
@@ -57,7 +57,7 @@ each member and shown in `Crew::roster`, ready for part 5.
 
 ## 2. Each version's bytes fixed in tests
 
-Status: open
+Status: done
 
 Goal: a change that breaks a version on the wire turns a test red.
 
@@ -65,6 +65,15 @@ Goal: a change that breaks a version on the wire turns a test red.
   out in the test source; the test encodes and decodes each and compares.
   When version 2 comes, the captain's side of version 1 keeps these
   bytes; the sailor only needs those of its own version.
+
+Built: `crates/pixelgischt/tests/protocol_v1.rs` holds every report and
+order of version 1, `Animate` with each `End` and `Watch` and `Lantern`
+with and without their optional fields, each with its whole frame in
+hex; each is written and compared, and read back from the hex. An
+exhaustive `match` over the variants does not compile when a variant is
+added, and the list of variants seen must be complete. The bytes were
+taken from the encoder as it is; swapping two fields of `Tile` turns the
+test red.
 - A note in `protocol.md` and next to the test: these bytes change
   never; a new version gets its own.
 
