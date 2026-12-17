@@ -1082,6 +1082,14 @@ mod tests {
             r#"{"crew":{"scene":1,"rate":2,"reach":{"less":3},"sounded":null}}"#
         );
         assert_eq!(
+            serde_json::to_string(&ToPhone::Crew(Numbers {
+                reach: Some(pixelgischt::telemetry::Reach::Empty),
+                ..Numbers::default()
+            }))
+            .unwrap(),
+            r#"{"crew":{"scene":0,"rate":0,"reach":"empty","sounded":null}}"#
+        );
+        assert_eq!(
             serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),
             FromPhone::Motion(true)
         );

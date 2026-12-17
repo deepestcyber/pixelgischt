@@ -66,6 +66,8 @@ pub enum Reach {
     About(u64),
     /// The whole display, this many: no step fell under the threshold.
     All(u64),
+    /// Nothing: no sailor was logged in, so none was taken (ADR 36).
+    Empty,
 }
 
 /// One second of the game loop.

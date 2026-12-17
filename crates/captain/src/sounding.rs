@@ -250,6 +250,17 @@ pub struct Sounding {
 }
 
 impl Sounding {
+    /// Of `display` without sailors: nothing is drawn, nothing measured,
+    /// the reach is [`Reach::Empty`].
+    pub fn empty(display: String, threshold: f64) -> Sounding {
+        Sounding {
+            display,
+            threshold,
+            steps: Vec::new(),
+            reach: Some(Reach::Empty),
+        }
+    }
+
     /// As the telemetry has it, taken `age` seconds ago.
     pub fn telemetry(&self, age: u64) -> telemetry::Sounding {
         telemetry::Sounding {
@@ -282,6 +293,7 @@ impl fmt::Display for Sounding {
             Some(Reach::Less(n)) => write!(f, " reach under {n} px at {threshold}%"),
             Some(Reach::About(n)) => write!(f, " reach about {n} px at {threshold}%"),
             Some(Reach::All(n)) => write!(f, " reach all {n} px at {threshold}%"),
+            Some(Reach::Empty) => write!(f, " no sailors, reach 0 px"),
             None => write!(f, " no reach"),
         }
     }
@@ -535,5 +547,17 @@ mod tests {
             sounding.to_string(),
             "sounding of display hall: 256 px 98%, 512 px 30%, reach about 470 px at 35%"
         );
+    }
+
+    #[test]
+    fn an_empty_sounding_says_so() {
+        let empty = Sounding::empty("hall".into(), 0.35);
+        assert_eq!(
+            empty.to_string(),
+            "sounding of display hall: no sailors, reach 0 px"
+        );
+        let telemetry = empty.telemetry(3);
+        assert!(telemetry.steps.is_empty());
+        assert_eq!(telemetry.reach, Some(Reach::Empty));
     }
 }

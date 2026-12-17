@@ -771,8 +771,8 @@ function age(s) {
 // larger than the reach, as then it fades into the fog.
 function crew(n) {
   const r = n.reach;
-  const limit = r ? (r.less ?? r.about ?? r.all) : undefined;
-  const reach = !r ? "–" : r.less !== undefined ? "<" + short(r.less)
+  const limit = r === "empty" ? 0 : r ? (r.less ?? r.about ?? r.all) : undefined;
+  const reach = !r ? "–" : r === "empty" ? "0" : r.less !== undefined ? "<" + short(r.less)
     : r.about !== undefined ? "≈" + short(r.about) : "all " + short(r.all);
   const when = n.sounded === null || n.sounded === undefined ? "" : " · " + age(n.sounded);
   const scene = el("span", "scene " + short(n.scene), limit !== undefined && n.scene > limit ? "over" : "");

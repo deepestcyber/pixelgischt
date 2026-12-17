@@ -1,6 +1,7 @@
 //! A sounding end to end, in process (ADR 36, plan 0013 part 4): drydock
-//! as display, the captain taking a sounding at start, and one sailor
-//! drawing the rectangle, which the captain reads back from drydock.
+//! as display, the captain taking a sounding once its sailor has come,
+//! and the sailor drawing the rectangle, which the captain reads back from
+//! drydock.
 
 mod common;
 
@@ -17,6 +18,7 @@ fn the_captain_reads_back_what_its_sailor_draws() {
     let display = Display::new(SIZE);
     let rules = sounding::Rules {
         every: Some(Duration::from_secs(60)),
+        calm: Duration::from_millis(100),
         settle: Duration::from_millis(1000),
         samples: 200,
         ..sounding::Rules::default()
@@ -24,11 +26,16 @@ fn the_captain_reads_back_what_its_sailor_draws() {
     let (captain, taken) = Captain::sounding(game("tracer"), &display, SIZE, rules);
     let sailor = Sailor::new(captain.addr, 1);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while taken.lock().unwrap().is_empty() {
+    // The first may come before the sailor, empty; the sailor brings one.
+    let measured =
+        |t: &[sounding::Sounding]| t.iter().find(|s| s.reach != Some(Reach::Empty)).cloned();
+    let sounding = loop {
+        if let Some(sounding) = measured(&taken.lock().unwrap()) {
+            break sounding;
+        }
         assert!(Instant::now() < deadline, "no sounding");
         thread::sleep(Duration::from_millis(20));
-    }
-    let sounding = taken.lock().unwrap()[0].clone();
+    };
     // Nobody else draws: every step is all ours, up to the whole display.
     assert_eq!(sounding.display, "drydock");
     assert!(sounding.steps.len() >= 3, "{sounding}");

@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The rectangle as one sprite, by `Fill` | done |
 | 2 | A change of crew calls for a sounding | done |
-| 3 | No sailors, reach 0 | open |
+| 3 | No sailors, reach 0 | done |
 | 4 | The phones show the sailors | open |
 | 5 | The reach as a share of the display | open |
 
@@ -73,7 +73,7 @@ lobby none until the lobby ends; in `crew`, the count.
 
 ## 3. No sailors, reach 0
 
-Status: open
+Status: done
 
 Goal: an empty crew is not measured and says so.
 
@@ -83,6 +83,15 @@ Goal: an empty crew is not measured and says so.
 - The figurehead is not paused for it.
 - Tests: due without sailors gives reach 0 and draws nothing; the first
   sailor then brings a real sounding (part 2).
+
+Built: `Reach::Empty` (`"empty"` in JSON), `Sounding::empty`; the
+bridge's `sound` takes it without drawing or reading when the crew has
+no sailors. harbour shows it as `0 px, no sailors`, the phone as
+`reach 0`; any scene is over it. The figurehead still makes way for it
+and starts anew: without sailors nobody sees that, and keeping it
+running would need a second path through the bridge. The end-to-end
+test in `captain/tests/sounding.rs` now waits for the sounding its
+sailor brings, as the one at start comes before the sailor.
 
 ## 4. The phones show the sailors
 

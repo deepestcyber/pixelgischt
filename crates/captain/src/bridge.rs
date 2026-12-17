@@ -377,7 +377,8 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
 /// size drawn for a while and then read back. Ends early, and
 /// tells nothing, when the display cannot be read, `stop` is set or
 /// something else is wanted; returns the display to move to, if the crew
-/// is to move. The caller clears what was drawn.
+/// is to move. The caller clears what was drawn. Without sailors nothing
+/// is drawn nor read: the reach is empty.
 fn sound(
     bridge: &Bridge,
     quarters: &mut Quarters,
@@ -386,6 +387,14 @@ fn sound(
 ) -> Option<Station> {
     let station = bridge.crew.station();
     let rules = soundings.rules;
+    if bridge.crew.sailors() == 0 {
+        tell(
+            bridge,
+            soundings,
+            Sounding::empty(station.name, rules.threshold),
+        );
+        return None;
+    }
     let mut lead = match (soundings.plumb)(&station) {
         Ok(lead) => lead,
         Err(e) => {
@@ -436,10 +445,15 @@ fn sound(
         reach: sounding::reach(&steps, rules.threshold),
         steps,
     };
+    tell(bridge, soundings, sounding);
+    None
+}
+
+/// Logs a sounding taken and hands it on.
+fn tell(bridge: &Bridge, soundings: &Soundings, sounding: Sounding) {
     println!("captain: {sounding}");
     bridge.logbook.sounding(&sounding);
     (soundings.sounded)(&sounding);
-    None
 }
 
 /// The quartermaster offers what was `loaded`, and `notice` tells what the
@@ -2231,5 +2245,63 @@ mod tests {
                 until_taken(taken, |t| t.len() == 2);
             },
         );
+    }
+
+    #[test]
+    fn without_sailors_the_reach_is_empty_and_nothing_is_read() {
+        let quarters = alone(played("sound-empty", 10));
+        sounding_while(
+            quickly(Duration::from_secs(60)),
+            quarters,
+            |crew, _, taken| {
+                until_taken(taken, |t| t.len() == 1);
+                let empty = taken.lock().unwrap()[0].clone();
+                assert_eq!(empty.reach, Some(sounding::Reach::Empty));
+                assert!(empty.steps.is_empty());
+                // The first sailor brings a sounding measured.
+                let _joined = crew.join(1, "deck", Papers::ours());
+                until_taken(taken, |t| t.len() == 2);
+                let measured = taken.lock().unwrap()[1].clone();
+                assert!(!measured.steps.is_empty());
+                assert_eq!(measured.reach, Some(sounding::Reach::All(4608)));
+            },
+        );
+    }
+
+    #[test]
+    fn without_sailors_the_display_is_not_read() {
+        let crew = Crew::new(Instant::now(), hall());
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop, taken) = (
+            Notice::new(),
+            AtomicBool::new(false),
+            Mutex::new(Vec::new()),
+        );
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let plumb = move |_: &Station| -> io::Result<Box<dyn sounding::Lead>> {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Err(io::Error::other("not to be read"))
+        };
+        let mut quarters = alone(played("sound-unread-empty", 10));
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            scope.spawn(move || {
+                let rules = quickly(Duration::from_millis(100));
+                bridge_sounding(
+                    crew,
+                    &calls,
+                    notice,
+                    halt,
+                    &mut quarters,
+                    rules,
+                    plumb,
+                    taken,
+                );
+            });
+            until_taken(taken, |t| t.len() >= 3);
+        });
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
     }
 }

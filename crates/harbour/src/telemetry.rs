@@ -39,6 +39,7 @@ pub struct Crew {
 pub fn crew(numbers: &Numbers, age: u64) -> Crew {
     let limit = numbers.reach.map(|r| match r {
         Reach::Less(n) | Reach::About(n) | Reach::All(n) => n,
+        Reach::Empty => 0,
     });
     Crew {
         scene: format!("{} px", count(numbers.scene)),
@@ -57,6 +58,7 @@ fn reach(reach: Option<Reach>) -> String {
         Some(Reach::Less(n)) => format!("under {} px", count(n)),
         Some(Reach::About(n)) => format!("about {} px", count(n)),
         Some(Reach::All(n)) => format!("all {} px", count(n)),
+        Some(Reach::Empty) => "0 px, no sailors".into(),
         None => "–".into(),
     }
 }
@@ -396,6 +398,18 @@ mod tests {
             ("–", "5 s ago")
         );
         assert!(!empty.over);
+        // Without sailors: 0, and any scene is over it.
+        let crewless = crew(
+            &Numbers {
+                scene: 1,
+                reach: Some(Reach::Empty),
+                sounded: Some(5),
+                ..Numbers::default()
+            },
+            0,
+        );
+        assert_eq!(crewless.reach, "0 px, no sailors");
+        assert!(crewless.over);
     }
 
     #[test]
@@ -409,6 +423,7 @@ mod tests {
         };
         assert_eq!(reach(Some(Reach::Less(256))), "under 256 px");
         assert_eq!(reach(Some(Reach::All(4608))), "all 4.6 k px");
+        assert_eq!(reach(Some(Reach::Empty)), "0 px, no sailors");
         assert_eq!(reach(None), "–");
         assert_eq!(ago(59), "59 s ago");
         assert_eq!(ago(60), "1 min ago");
