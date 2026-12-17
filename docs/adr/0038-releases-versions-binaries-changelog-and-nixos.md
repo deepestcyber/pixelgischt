@@ -52,8 +52,13 @@ Who runs what:
   release's text is its changelog section. The same workflow runs the
   checks of every commit (fmt, clippy, tests, the Nix checks). No other
   platforms for now.
-- **The Nix flake builds everything** the archives hold, and the
-  archives are built from it, so that CI and NixOS build alike.
+- **The archives are built with cargo-zigbuild**: Rust's musl targets,
+  with zig as the C and C++ compiler for Luau, AWS-LC and SQLite. One
+  runner builds both platforms, aarch64 by cross-compiling, and checks
+  the aarch64 binaries under qemu. zig and cargo-zigbuild come from the
+  flake's release shell, the Rust toolchain is pinned in the workflow.
+- **The Nix flake builds what NixOS runs**: a package of each binary,
+  dynamically linked, from nixpkgs' cache, and the modules below.
 - **NixOS modules for all three that run as services**:
   - `services.pixelgischt-harbour`, as now;
   - `services.pixelgischt-captain`: its key in its state directory, made
@@ -74,8 +79,12 @@ Who runs what:
 - CI is new: GitHub Actions and the actions it uses (Nix's installer, a
   cache) come into the build, not into the crates. A tag whose build
   fails makes no release.
-- Static linking has to work for Luau's C++ and AWS-LC; the plan finds
-  out how, through Nix.
+- Static binaries were first built through Nix's `pkgsStatic`; that
+  builds a musl C++ toolchain from source, which took hours on CI's
+  runners and ran the Nix cache into GitHub's limits. cargo-zigbuild
+  builds both archives in minutes. The archives and the NixOS packages
+  are built by two toolchains now; both are tested, the archives by
+  running them.
 - Volunteers on macOS or Windows build a sailor from source, as today,
   until a later decision adds those platforms.
 - The NixOS modules carry the hardening of systemd units, as harbour's

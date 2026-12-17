@@ -89,26 +89,32 @@ Goal: binaries that run on any Linux, x86_64 and aarch64.
 - Tests: each binary starts with `--version` and says X.Y.Z; drydock,
   captain and a sailor from the archive draw on a headless drydock.
 
-Built: `packages.static` builds the workspace with nixpkgs' `pkgsStatic`
-(musl), without its tests, which the dynamic build runs. Luau, AWS-LC
-and SQLite all link statically; the binaries are static executables, not
-static PIEs, as nixpkgs' static libstdc++, which Luau brings into the
-helm, is not built position-independent: the linker refuses it in a
-PIE. The cost is a fixed address for the program's code; stack, heap
-and libraries' data stay randomised. NixOS machines run the dynamic
-packages of part 2, which are PIEs. drydock from the archive runs only
-headless: a static binary cannot load libX11, and drydock says so and
-asks for `--headless`.
+Built first through Nix: `packages.static` with nixpkgs' `pkgsStatic`
+(musl). Luau, AWS-LC and SQLite linked, but only as static executables,
+not static PIEs, as nixpkgs' static libstdc++ is not position-independent;
+and it built a musl C++ toolchain from source, which on CI ran for hours
+and ran the Magic Nix Cache into GitHub's API limits. Replaced
+(2026-12-17) by cargo-zigbuild, as ADR 38 now says.
 
-`packages.archive` makes `pixelgischt-X.Y.Z-SYSTEM.tar.gz` with its
-`.sha256`, alike on every build (names sorted, owner and times fixed):
-the six binaries, `games/`, `CHANGELOG.md` and the README from
-`tools/release/archive/`, which says how to try it on one machine. About
-17 MiB for x86_64. `checks.archive` unpacks it, checks the sum, finds
-every binary static, asks each for its version, and runs drydock,
-captain and a sailor from it until the sailor has drawn; it also ran on
-a plain Ubuntu outside Nix. CI sums both archives into `SHA256SUMS`
-(part 4).
+Built: `tools/release/archive.py build TARGET` builds the workspace with
+`cargo zigbuild --release --locked` for `x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl` and packs `pixelgischt-X.Y.Z-SYSTEM.tar.gz`
+with its `.sha256`, alike on every run (names sorted, owner 0, fixed
+times and modes, gzip without a date): the six binaries, the games git
+keeps, `CHANGELOG.md` and the README from `tools/release/archive/`. About
+14 MiB each; both build on one x86_64 machine in under three minutes
+each. `archive.py check ARCHIVE [--emulator qemu-aarch64]` checks the
+sum, that no binary asks for a dynamic loader (no `PT_INTERP`), that
+each says the version, and runs drydock, captain (its helm through the
+emulator too) and a sailor from it until the sailor has drawn. Both
+archives passed it locally, the aarch64 one under qemu; on x86_64 a
+sailor also logged in over TLS with the captain's pin, and harbour made
+its database and answered. Not yet run on real aarch64 hardware. The
+binaries are static executables, not PIEs. drydock from the archive runs
+only headless: a static binary cannot load libX11, and drydock says so.
+`nix develop .#release` has zig, cargo-zigbuild, qemu and Python; the
+musl targets come from rustup. `tools/release/test_archive.py` tests the
+packing and the static check.
 
 ## 4. CI: checks on every push, releases on tags
 
@@ -141,6 +147,15 @@ to commits: `actions/checkout`, `actions/upload-artifact`,
 KVM) and `DeterminateSystems/magic-nix-cache-action`; `gh` instead of a
 release action. actionlint finds nothing. Not run on GitHub yet: the
 first push shows CI, the first tag the release.
+
+Changed with part 3's move to cargo-zigbuild (2026-12-17): the first CI
+run on GitHub was still building Nix's static toolchain after hours, the
+Magic Nix Cache throttled by GitHub's API. Push CI no longer builds
+archives: x86_64 runs `nix flake check`, aarch64 the packages' check.
+release.yml runs `nix flake check` and, on one x86_64 runner, builds both
+archives with `archive.py build` in the release shell (Rust pinned in the
+workflow, installed with rustup), checks them, aarch64 under qemu, and
+hands them to the release job; no aarch64 runner and no cache for it.
 
 ## 5. harbour's module: Caddy buffers bodies
 

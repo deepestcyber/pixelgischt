@@ -35,3 +35,6 @@ flamegraph.svg
 
 # Python bytecode of the tools
 __pycache__/
+
+# The release's archives, made by tools/release/archive.py
+/dist/

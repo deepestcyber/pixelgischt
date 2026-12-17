@@ -1,7 +1,8 @@
 # A release from a tag vX.Y.Z on main (ADR 38): the tag must be the
-# workspace's version with its section in the changelog; both archives
-# are built, tested and summed, and the GitHub Release gets them with the
-# changelog's section as its text. docs/release.md says how to tag.
+# workspace's version with its section in the changelog; the flake's checks
+# pass; both archives are built with cargo-zigbuild, checked and summed,
+# and the GitHub Release gets them with the changelog's section as its
+# text. docs/release.md says how to tag.
 name: Release
 
 on:
@@ -22,36 +23,53 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: python3 tools/release/check.py "$GITHUB_REF_NAME"
 
-  archive:
+  # The tag's commit passed CI on main; its checks once more, as the
+  # release rests on them.
+  checks:
     needs: check
-    strategy:
-      matrix:
-        include:
-          - system: x86_64-linux
-            runner: ubuntu-24.04
-          - system: aarch64-linux
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
-      # The workspace's tests run on the way to the packages' check.
-      - run: >-
-          nix build -L --no-link
-          .#checks.${{ matrix.system }}.packages
-          .#checks.${{ matrix.system }}.archive
-      - run: |
-          mkdir archive
-          cp "$(nix build --no-link --print-out-paths .#archive)"/* archive/
+      - run: nix flake check -L
+
+  # Both archives on one runner: cargo-zigbuild builds for aarch64 too, and
+  # qemu runs its binaries for the check. zig, cargo-zigbuild and qemu come
+  # from the flake's release shell, at the versions of flake.lock.
+  archives:
+    needs: check
+    runs-on: ubuntu-24.04
+    env:
+      RUST_VERSION: "1.100.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Rust with the musl targets
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal \
+            --target x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          rustup default "$RUST_VERSION"
+      - name: Build
+        run: |
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            nix develop .#release -c python3 tools/release/archive.py build "$target" --out dist
+          done
+      - name: Check
+        run: |
+          nix develop .#release -c python3 tools/release/archive.py check \
+            "dist/pixelgischt-${GITHUB_REF_NAME#v}-x86_64-linux.tar.gz"
+          nix develop .#release -c python3 tools/release/archive.py check \
+            "dist/pixelgischt-${GITHUB_REF_NAME#v}-aarch64-linux.tar.gz" \
+            --emulator qemu-aarch64 --within 180
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: archive-${{ matrix.system }}
-          path: archive/
+          name: archives
+          path: dist/
           if-no-files-found: error
 
   release:
-    needs: archive
+    needs: [checks, archives]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -59,9 +77,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: archive-*
+          name: archives
           path: dist
-          merge-multiple: true
       - name: Sum the archives
         working-directory: dist
         run: |
