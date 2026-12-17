@@ -73,6 +73,8 @@ pub struct Numbers {
     pub sounded: Option<u64>,
     /// The sailors logged in.
     pub sailors: u32,
+    /// The display's pixels, of which the reach is a share.
+    pub pixels: u64,
 }
 
 /// A sailor logged in.
@@ -181,6 +183,7 @@ mod tests {
                 reach: Some(Reach::About(3)),
                 sounded: Some(4),
                 sailors: 5,
+                pixels: 6,
             },
             refused: vec![refused("cy")],
         };
@@ -188,7 +191,7 @@ mod tests {
         let json = serde_json::to_string(&stats).unwrap();
         assert!(
             json.contains(
-                r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4,"sailors":5}"#
+                r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4,"sailors":5,"pixels":6}"#
             ),
             "{json}"
         );

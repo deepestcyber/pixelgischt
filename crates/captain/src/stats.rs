@@ -179,14 +179,21 @@ pub fn game(status: &Status) -> Option<String> {
 
 /// The crew's numbers (ADR 37): the scene's pixels a round, the sum of
 /// the `sailors`' pixels a second, and the reach of the last sounding with
-/// its age, from `sounded`, and how many `sailors` there are.
-pub fn numbers(scene: u64, sailors: &[Sailor], sounded: Option<(Option<Reach>, u64)>) -> Numbers {
+/// its age, from `sounded`, how many `sailors` there are and the display's
+/// `pixels`.
+pub fn numbers(
+    scene: u64,
+    sailors: &[Sailor],
+    sounded: Option<(Option<Reach>, u64)>,
+    pixels: u64,
+) -> Numbers {
     Numbers {
         scene,
         rate: sailors.iter().map(|s| s.pixels_per_second).sum(),
         reach: sounded.and_then(|(reach, _)| reach),
         sounded: sounded.map(|(_, age)| age),
         sailors: u32::try_from(sailors.len()).unwrap_or(u32::MAX),
+        pixels,
     }
 }
 
@@ -243,7 +250,9 @@ pub fn run(
             }
         }
         let game = game(&notice.read().status);
-        let numbers = numbers(crew.scene(), &sailors, logbook.sounded());
+        let (width, height) = crew.station().size;
+        let pixels = u64::from(width) * u64::from(height);
+        let numbers = numbers(crew.scene(), &sailors, logbook.sounded(), pixels);
         let stats = gather(
             crew.station().name,
             game,
@@ -407,28 +416,30 @@ mod tests {
         };
         let sailors = [sailor(300), sailor(500)];
         assert_eq!(
-            numbers(1234, &sailors, None),
+            numbers(1234, &sailors, None, 2000),
             Numbers {
                 scene: 1234,
                 rate: 800,
                 reach: None,
                 sounded: None,
                 sailors: 2,
+                pixels: 2000,
             }
         );
         let sounded = Some((Some(Reach::About(5000)), 90));
         assert_eq!(
-            numbers(0, &[], sounded),
+            numbers(0, &[], sounded, 0),
             Numbers {
                 scene: 0,
                 rate: 0,
                 reach: Some(Reach::About(5000)),
                 sounded: Some(90),
                 sailors: 0,
+                pixels: 0,
             }
         );
         // A sounding without steps: its age, no reach.
-        assert_eq!(numbers(0, &[], Some((None, 5))).sounded, Some(5));
+        assert_eq!(numbers(0, &[], Some((None, 5)), 0).sounded, Some(5));
     }
 
     #[test]

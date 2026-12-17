@@ -718,7 +718,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "first": 1_764_000_000u64,
             "last": 1_765_000_000u64
         }],
-        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null, "sailors": 2},
+        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null, "sailors": 2, "pixels": 2073600},
         "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}]
     });
     // Only gangway may post them.

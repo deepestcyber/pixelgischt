@@ -385,6 +385,7 @@ mod tests {
                 },
             ],
             reach: Some(crate::sounding::Reach::About(400)),
+            pixels: 1600,
         }
     }
 

@@ -1078,9 +1078,10 @@ mod tests {
                 reach: Some(pixelgischt::telemetry::Reach::Less(3)),
                 sounded: None,
                 sailors: 7,
+                pixels: 300,
             }))
             .unwrap(),
-            r#"{"crew":{"scene":1,"rate":2,"reach":{"less":3},"sounded":null,"sailors":7}}"#
+            r#"{"crew":{"scene":1,"rate":2,"reach":{"less":3},"sounded":null,"sailors":7,"pixels":300}}"#
         );
         assert_eq!(
             serde_json::to_string(&ToPhone::Crew(Numbers {
@@ -1088,7 +1089,7 @@ mod tests {
                 ..Numbers::default()
             }))
             .unwrap(),
-            r#"{"crew":{"scene":0,"rate":0,"reach":"empty","sounded":null,"sailors":0}}"#
+            r#"{"crew":{"scene":0,"rate":0,"reach":"empty","sounded":null,"sailors":0,"pixels":0}}"#
         );
         assert_eq!(
             serde_json::from_str::<FromPhone>(r#"{"motion":true}"#).unwrap(),

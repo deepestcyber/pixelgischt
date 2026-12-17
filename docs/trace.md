@@ -12,7 +12,7 @@ Every line has `time`, milliseconds since the Unix epoch, and `kind`:
 | `phone` | Every second, per phone | `player`; `received`, `lost`, `stale` states; `dropped`: input the captain's queue had no room for; `delay`: `median` and `max` ms above the phone's baseline (relative: growth and jitter, not the one-way delay), `null` without times from the phone; `report`: the phone's own, every 2 seconds, else `null`: `frames` and `sent` per second, `buffered` (largest `bufferedAmount`, bytes), `rtt` (ms), `hidden` |
 | `loop` | Every second, while a game runs | `ticks` done, `missed` (left out while behind); `tick` and `helm`: `median` and `max` ms; `calls`: the most calls waiting |
 | `sailor` | Every 2 seconds, per sailor | `name`; `batches` carried out; `late_median`, `late_max`: how late, in ms by the captain's clock; `round`: ms until a pixel comes again, `null` when it wrote nothing |
-| `sounding` | Each sounding of the display (ADR 36): at start, then every `--sound-every` minutes and 10 s after sailors last came or went, while nothing is played | `display`; `threshold` and each step's `share`, 0 to 1; `steps`: `pixels` and `share`, growing; `reach`: `{"less": n}`, `{"about": n}` or `{"all": n}` pixels, `"empty"` without sailors (no steps), `null` without steps otherwise; `age` is 0 |
+| `sounding` | Each sounding of the display (ADR 36): at start, then every `--sound-every` minutes and 10 s after sailors last came or went, while nothing is played | `display`; `threshold` and each step's `share`, 0 to 1; `steps`: `pixels` and `share`, growing; `pixels`: the display's; `reach`: `{"less": n}`, `{"about": n}` or `{"all": n}` pixels, `"empty"` without sailors (no steps), `null` without steps otherwise; `age` is 0 |
 
 ## With jq
 

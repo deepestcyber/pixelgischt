@@ -760,6 +760,11 @@ function short(n) {
   if (n < 1e6) return (n < 1e4 ? (n / 1e3).toFixed(1) : Math.round(n / 1e3)) + "k";
   return (n < 1e7 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)) + "M";
 }
+// `n` of `of` in whole percent: 78, <1 for some under half a percent.
+function share(n, of) {
+  const p = n / of * 100;
+  return n > 0 && p < 0.5 ? "<1" : String(Math.round(p));
+}
 // Seconds as a short age: 40 s, 12 min, 3 h.
 function age(s) {
   if (s < 60) return s + " s";
@@ -772,8 +777,10 @@ function age(s) {
 function crew(n) {
   const r = n.reach;
   const limit = r === "empty" ? 0 : r ? (r.less ?? r.about ?? r.all) : undefined;
-  const reach = !r ? "–" : r === "empty" ? "0" : r.less !== undefined ? "<" + short(r.less)
+  const shown = !r ? "–" : r === "empty" ? "0" : r.less !== undefined ? "<" + short(r.less)
     : r.about !== undefined ? "≈" + short(r.about) : "all " + short(r.all);
+  const reach = limit === undefined || !n.pixels || r === "empty" ? shown
+    : shown + " (" + share(limit, n.pixels) + "%)";
   const when = n.sounded === null || n.sounded === undefined ? "" : " · " + age(n.sounded);
   const scene = el("span", "scene " + short(n.scene), limit !== undefined && n.scene > limit ? "over" : "");
   const sailors = n.sailors === 1 ? "1 sailor" : (n.sailors ?? 0) + " sailors";

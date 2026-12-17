@@ -247,17 +247,20 @@ pub struct Sounding {
     pub threshold: f64,
     pub steps: Vec<Step>,
     pub reach: Option<Reach>,
+    /// The display's pixels.
+    pub pixels: u64,
 }
 
 impl Sounding {
-    /// Of `display` without sailors: nothing is drawn, nothing measured,
-    /// the reach is [`Reach::Empty`].
-    pub fn empty(display: String, threshold: f64) -> Sounding {
+    /// Of `display` of `pixels` without sailors: nothing is drawn, nothing
+    /// measured, the reach is [`Reach::Empty`].
+    pub fn empty(display: String, threshold: f64, pixels: u64) -> Sounding {
         Sounding {
             display,
             threshold,
             steps: Vec::new(),
             reach: Some(Reach::Empty),
+            pixels,
         }
     }
 
@@ -277,6 +280,7 @@ impl Sounding {
                 })
                 .collect(),
             reach: self.reach,
+            pixels: self.pixels,
         }
     }
 }
@@ -289,10 +293,12 @@ impl fmt::Display for Sounding {
             write!(f, " {} px {}%,", step.rect.area(), percent(step.share))?;
         }
         let threshold = percent(self.threshold);
+        let of =
+            |n| telemetry::percent(n, self.pixels).map_or_else(String::new, |p| format!(" ({p}%)"));
         match self.reach {
-            Some(Reach::Less(n)) => write!(f, " reach under {n} px at {threshold}%"),
-            Some(Reach::About(n)) => write!(f, " reach about {n} px at {threshold}%"),
-            Some(Reach::All(n)) => write!(f, " reach all {n} px at {threshold}%"),
+            Some(Reach::Less(n)) => write!(f, " reach under {n} px{} at {threshold}%", of(n)),
+            Some(Reach::About(n)) => write!(f, " reach about {n} px{} at {threshold}%", of(n)),
+            Some(Reach::All(n)) => write!(f, " reach all {n} px{} at {threshold}%", of(n)),
             Some(Reach::Empty) => write!(f, " no sailors, reach 0 px"),
             None => write!(f, " no reach"),
         }
@@ -507,6 +513,7 @@ mod tests {
             threshold: 0.35,
             steps: vec![step(256, 1.0), step(512, 0.25)],
             reach: Some(Reach::About(400)),
+            pixels: 1600,
         };
         let told = sounding.telemetry(7);
         assert_eq!(
@@ -526,6 +533,7 @@ mod tests {
                     },
                 ],
                 reach: Some(Reach::About(400)),
+                pixels: 1600,
             }
         );
         let sent = telemetry::Telemetry {
@@ -542,16 +550,23 @@ mod tests {
             threshold: 0.35,
             steps: vec![step(256, 0.98), step(512, 0.3)],
             reach: Some(Reach::About(470)),
+            pixels: 2000,
         };
         assert_eq!(
             sounding.to_string(),
-            "sounding of display hall: 256 px 98%, 512 px 30%, reach about 470 px at 35%"
+            "sounding of display hall: 256 px 98%, 512 px 30%, reach about 470 px (24%) at 35%"
         );
+        // Without the display's size, no share.
+        let sizeless = Sounding {
+            pixels: 0,
+            ..sounding
+        };
+        assert!(sizeless.to_string().ends_with("reach about 470 px at 35%"));
     }
 
     #[test]
     fn an_empty_sounding_says_so() {
-        let empty = Sounding::empty("hall".into(), 0.35);
+        let empty = Sounding::empty("hall".into(), 0.35, 2000);
         assert_eq!(
             empty.to_string(),
             "sounding of display hall: no sailors, reach 0 px"

@@ -39,10 +39,7 @@ pub struct Crew {
 
 /// The crew's `numbers`, from statistics or telemetry `age` seconds old.
 pub fn crew(numbers: &Numbers, age: u64) -> Crew {
-    let limit = numbers.reach.map(|r| match r {
-        Reach::Less(n) | Reach::About(n) | Reach::All(n) => n,
-        Reach::Empty => 0,
-    });
+    let limit = numbers.reach.map(Reach::pixels);
     Crew {
         scene: format!("{} px", count(numbers.scene)),
         rate: format!("{} px/s", count(numbers.rate)),
@@ -50,7 +47,7 @@ pub fn crew(numbers: &Numbers, age: u64) -> Crew {
             1 => "1 sailor".into(),
             n => format!("{n} sailors"),
         },
-        reach: reach(numbers.reach),
+        reach: reach(numbers.reach, numbers.pixels),
         sounded: numbers
             .sounded
             .map_or_else(|| "–".into(), |s| ago(s.saturating_add(age))),
@@ -58,12 +55,14 @@ pub fn crew(numbers: &Numbers, age: u64) -> Crew {
     }
 }
 
-/// A reach: `about 30.5 k px`; `–` for none.
-fn reach(reach: Option<Reach>) -> String {
+/// A reach on a display of `pixels`: `about 30.5 k px (50 %)`, without
+/// the share if the display's size is not known; `–` for none.
+fn reach(reach: Option<Reach>, pixels: u64) -> String {
+    let of = |n| telemetry::percent(n, pixels).map_or_else(String::new, |p| format!(" ({p} %)"));
     match reach {
-        Some(Reach::Less(n)) => format!("under {} px", count(n)),
-        Some(Reach::About(n)) => format!("about {} px", count(n)),
-        Some(Reach::All(n)) => format!("all {} px", count(n)),
+        Some(Reach::Less(n)) => format!("under {} px{}", count(n), of(n)),
+        Some(Reach::About(n)) => format!("about {} px{}", count(n), of(n)),
+        Some(Reach::All(n)) => format!("all {} px{}", count(n), of(n)),
         Some(Reach::Empty) => "0 px, no sailors".into(),
         None => "–".into(),
     }
@@ -196,7 +195,7 @@ fn sounding(s: &telemetry::Sounding, age: u64) -> Sounding {
         display: s.display.clone(),
         taken: ago(s.age.saturating_add(age)),
         threshold: percent(s.threshold),
-        reach: reach(s.reach),
+        reach: reach(s.reach, s.pixels),
         steps: s
             .steps
             .iter()
@@ -312,6 +311,7 @@ mod tests {
                     },
                 ],
                 reach: Some(Reach::About(470)),
+                pixels: 2000,
             }),
             numbers: pixelgischt::stats::Numbers::default(),
         };
@@ -349,7 +349,7 @@ mod tests {
             (s.display.as_str(), s.taken.as_str(), s.threshold.as_str()),
             ("hall", "11 min ago", "35 %")
         );
-        assert_eq!(s.reach, "about 470 px");
+        assert_eq!(s.reach, "about 470 px (24 %)");
         let steps: Vec<_> = s
             .steps
             .iter()
@@ -368,6 +368,7 @@ mod tests {
             reach: Some(Reach::About(30_500)),
             sounded: Some(100),
             sailors: 3,
+            pixels: 61_000,
         };
         let c = crew(&numbers, 30);
         assert_eq!(
@@ -377,7 +378,12 @@ mod tests {
                 c.reach.as_str(),
                 c.sounded.as_str()
             ),
-            ("42.0 k px", "812.3 k px/s", "about 30.5 k px", "2 min ago")
+            (
+                "42.0 k px",
+                "812.3 k px/s",
+                "about 30.5 k px (50 %)",
+                "2 min ago"
+            )
         );
         assert!(c.over);
         assert_eq!(c.sailors, "3 sailors");
@@ -434,12 +440,14 @@ mod tests {
         let reach = |reach| {
             let s = telemetry::Sounding {
                 reach,
+                pixels: 4608,
                 ..telemetry::Sounding::default()
             };
             sounding(&s, 0).reach
         };
-        assert_eq!(reach(Some(Reach::Less(256))), "under 256 px");
-        assert_eq!(reach(Some(Reach::All(4608))), "all 4.6 k px");
+        assert_eq!(reach(Some(Reach::Less(16))), "under 16 px (<1 %)");
+        assert_eq!(reach(Some(Reach::Less(256))), "under 256 px (6 %)");
+        assert_eq!(reach(Some(Reach::All(4608))), "all 4.6 k px (100 %)");
         assert_eq!(reach(Some(Reach::Empty)), "0 px, no sailors");
         assert_eq!(reach(None), "–");
         assert_eq!(ago(59), "59 s ago");

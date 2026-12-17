@@ -388,10 +388,11 @@ fn sound(
     let station = bridge.crew.station();
     let rules = soundings.rules;
     if bridge.crew.sailors() == 0 {
+        let pixels = pixels(&station);
         tell(
             bridge,
             soundings,
-            Sounding::empty(station.name, rules.threshold),
+            Sounding::empty(station.name, rules.threshold, pixels),
         );
         return None;
     }
@@ -440,6 +441,7 @@ fn sound(
     }
     let steps = search.steps();
     let sounding = Sounding {
+        pixels: pixels(&station),
         display: station.name,
         threshold: rules.threshold,
         reach: sounding::reach(&steps, rules.threshold),
@@ -447,6 +449,11 @@ fn sound(
     };
     tell(bridge, soundings, sounding);
     None
+}
+
+/// The pixels of `station`'s display.
+fn pixels(station: &Station) -> u64 {
+    u64::from(station.size.0) * u64::from(station.size.1)
 }
 
 /// Logs a sounding taken and hands it on.

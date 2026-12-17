@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | A change of crew calls for a sounding | done |
 | 3 | No sailors, reach 0 | done |
 | 4 | The phones show the sailors | done |
-| 5 | The reach as a share of the display | open |
+| 5 | The reach as a share of the display | done |
 
 ## 1. The rectangle as one sprite, by `Fill`
 
@@ -112,7 +112,7 @@ script is checked for syntax only; no test runs it.
 
 ## 5. The reach as a share of the display
 
-Status: open
+Status: done
 
 Goal: the reach says how much of the display the crew holds.
 
@@ -121,3 +121,11 @@ Goal: the reach says how much of the display the crew holds.
   public page and the office's live page, and in the captain's log.
 - Tests: the share for a reach, 0 and the whole display; the pages and
   the phone show it.
+
+Built: `telemetry::percent` (whole percent, `<1` for some under half a
+percent, half rounded up) and `Reach::pixels`; the display's pixels go
+with each sounding (`Sounding::pixels`, in the telemetry and the trace)
+and with the numbers (`Numbers::pixels`, the crew's display now). The
+captain logs `reach about 1607680 px (78%) at 35%`; harbour shows
+`about 1.6 M px (78 %)`, the phone `reach ≈1.6M (78%)`. An empty reach
+stays `0 px, no sailors`, without a share.

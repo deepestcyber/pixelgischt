@@ -46,6 +46,8 @@ pub struct Sounding {
     pub steps: Vec<Step>,
     /// None without steps.
     pub reach: Option<Reach>,
+    /// The display's pixels.
+    pub pixels: u64,
 }
 
 /// A step of a sounding: a rectangle of `pixels`, of which `share` was
@@ -68,6 +70,30 @@ pub enum Reach {
     All(u64),
     /// Nothing: no sailor was logged in, so none was taken (ADR 36).
     Empty,
+}
+
+impl Reach {
+    /// The pixels it stands for.
+    pub fn pixels(self) -> u64 {
+        match self {
+            Reach::Less(n) | Reach::About(n) | Reach::All(n) => n,
+            Reach::Empty => 0,
+        }
+    }
+}
+
+/// `n` of `of` pixels in whole percent, as `78`; `<1` for some under half
+/// a percent; none of none.
+pub fn percent(n: u64, of: u64) -> Option<String> {
+    if of == 0 {
+        return None;
+    }
+    let share = n as f64 / of as f64 * 100.0;
+    Some(if n > 0 && share < 0.5 {
+        "<1".into()
+    } else {
+        format!("{}", share.round())
+    })
 }
 
 /// One second of the game loop.
@@ -204,6 +230,7 @@ mod tests {
                 },
             ],
             reach: Some(Reach::About(400)),
+            pixels: 2000,
         }
     }
 
@@ -310,5 +337,17 @@ mod tests {
         let json = serde_json::to_string(&telemetry).unwrap();
         assert!(json.contains(r#""reach":{"about":400}"#), "{json}");
         assert_eq!(serde_json::from_str::<Telemetry>(&json).unwrap(), telemetry);
+    }
+
+    #[test]
+    fn a_reach_is_a_share_of_the_display() {
+        assert_eq!(Reach::About(500).pixels(), 500);
+        assert_eq!(Reach::Empty.pixels(), 0);
+        assert_eq!(percent(1_607_680, 2_073_600).as_deref(), Some("78"));
+        assert_eq!(percent(2_073_600, 2_073_600).as_deref(), Some("100"));
+        assert_eq!(percent(0, 2_073_600).as_deref(), Some("0"));
+        assert_eq!(percent(256, 2_073_600).as_deref(), Some("<1"));
+        assert_eq!(percent(10_368, 2_073_600).as_deref(), Some("1"));
+        assert_eq!(percent(5, 0), None);
     }
 }

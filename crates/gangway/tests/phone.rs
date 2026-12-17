@@ -603,6 +603,7 @@ fn the_phone_gets_the_crews_numbers_when_they_change() {
             reach: Some(Reach::About(30_000)),
             sounded: Some(120),
             sailors: 4,
+            pixels: 2_073_600,
         },
         ..Stats::default()
     };

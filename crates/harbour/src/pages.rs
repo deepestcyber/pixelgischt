@@ -241,6 +241,7 @@ mod tests {
                 reach: Some(pixelgischt::telemetry::Reach::Less(256)),
                 sounded: Some(55),
                 sailors: 3,
+                pixels: 2_073_600,
             },
             refused: vec![
                 Refused {
@@ -276,7 +277,7 @@ mod tests {
             "<dt>Bytes</dt><dd>91.20 M</dd>",
             r#"<dt>Scene</dt><dd><span class="warn">42.0 k px</span></dd>"#,
             "<dt>Crew</dt><dd>812.3 k px/s, 3 sailors</dd>",
-            "<dt>Reach</dt><dd>under 256 px</dd>",
+            "<dt>Reach</dt><dd>under 256 px (&#60;1 %)</dd>",
             "<dt>Sounded</dt><dd>1 min ago</dd>",
             "<dt>Version</dt><dd>0.1.0, protocol 1</dd>",
             "<h2>Refused</h2>",
