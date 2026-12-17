@@ -1,4 +1,4 @@
-//! The protocol between captain and sailors, version [`VERSION`]: the
+//! The protocol between captain and sailors, version [`PROTOCOL`]: the
 //! messages, and how they travel as frames.
 //!
 //! Specified in `docs/protocol.md`; format and reasoning in ADR 9. Every
@@ -15,8 +15,16 @@ use serde::{Deserialize, Serialize};
 use crate::Color;
 use crate::image::{Image, ImageError};
 
-/// The protocol version this library speaks.
-pub const VERSION: u32 = 1;
+/// The newest protocol version, the one a sailor of this release speaks.
+/// A captain speaks older ones too (ADR 39).
+pub const PROTOCOL: u32 = 1;
+
+/// The software version of this release, which a sailor names in its
+/// `Hello`.
+pub const SOFTWARE: &str = env!("CARGO_PKG_VERSION");
+
+/// The longest software version a sailor may name, in characters.
+pub const MAX_SOFTWARE: usize = 32;
 
 /// The largest frame, in bytes: room for an image the size of a large
 /// display.
@@ -37,6 +45,22 @@ pub const TALLY_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The longest name of a sailor, in characters.
 pub const MAX_SAILOR_NAME: usize = 24;
+
+/// Checks a sailor's software version: printable ASCII without spaces, 1
+/// to [`MAX_SOFTWARE`] characters. It is shown in public (ADR 39).
+pub fn check_software(software: &str) -> Result<(), String> {
+    let fits = !software.is_empty()
+        && software.len() <= MAX_SOFTWARE
+        && software.bytes().all(|b| b.is_ascii_graphic());
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "software version {software:?}: printable ASCII without spaces, \
+             1 to {MAX_SOFTWARE} characters"
+        ))
+    }
+}
 
 /// Checks a sailor's name: ASCII letters, digits, `-`, `_` and `.`, 1 to
 /// [`MAX_SAILOR_NAME`] of them. Names are shown in public (ADR 21).
@@ -91,11 +115,15 @@ pub const MAX_CELLS: usize = 1 << 20;
 /// From sailor to captain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Report {
-    /// The first message; `name` as [`check_sailor_name`] wants it.
+    /// The first message, in this form for every protocol version
+    /// (ADR 39): the one protocol version the sailor speaks, its seed,
+    /// `name` as [`check_sailor_name`] wants it and `software` as
+    /// [`check_software`] wants it.
     Hello {
-        version: u32,
+        protocol: u32,
         seed: u64,
         name: String,
+        software: String,
     },
     /// Asks for the time; `sent` is the sailor's own clock.
     Ping { sent: u64 },
@@ -509,9 +537,10 @@ mod tests {
             round_trip(end);
         }
         round_trip(Report::Hello {
-            version: VERSION,
+            protocol: PROTOCOL,
             seed: u64::MAX,
             name: "deck-7".into(),
+            software: SOFTWARE.into(),
         });
         round_trip(Report::Ping { sent: 0 });
         round_trip(Report::Tally {
@@ -541,6 +570,18 @@ mod tests {
             &"n".repeat(MAX_SAILOR_NAME + 1),
         ] {
             assert!(check_sailor_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn software_versions_are_short_and_plain() {
+        let longest = "1".repeat(MAX_SOFTWARE);
+        for software in ["0.1.0", "1.2.3-rc.1+g1a2b3c", SOFTWARE, &longest] {
+            assert_eq!(check_software(software), Ok(()), "{software}");
+        }
+        let longer = "1".repeat(MAX_SOFTWARE + 1);
+        for software in ["", "0.1 beta", "0.1.0\n", "0.1.0-é", &longer] {
+            assert!(check_software(software).is_err(), "{software:?}");
         }
     }
 
@@ -599,9 +640,10 @@ mod tests {
     #[test]
     fn a_frame_over_a_smaller_limit_is_refused_before_reading_it() {
         let hello = Report::Hello {
-            version: VERSION,
+            protocol: PROTOCOL,
             seed: 1,
             name: "deck".into(),
+            software: SOFTWARE.into(),
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &hello).unwrap();

@@ -534,9 +534,10 @@ mod tests {
         let sailor = Link::plain(sailor);
         // A first frame of 22 bytes starts with 0x16 too, then a zero.
         let hello = Report::Hello {
-            version: 1,
+            protocol: 1,
             seed: 1 << 60,
-            name: "a".repeat(10),
+            name: "a".repeat(4),
+            software: "0.1.0".into(),
         };
         assert_eq!(postcard::to_stdvec(&hello).unwrap().len(), 22);
         write_frame(&mut sailor.writer().unwrap(), &hello).unwrap();

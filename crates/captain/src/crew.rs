@@ -49,6 +49,24 @@ pub struct Crew {
     inner: Mutex<Inner>,
 }
 
+/// What a sailor says of itself in its `Hello` besides its name and seed:
+/// the protocol version it speaks and its software version (ADR 39).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Papers {
+    pub protocol: u32,
+    pub software: String,
+}
+
+impl Papers {
+    /// A sailor of this release.
+    pub fn ours() -> Papers {
+        Papers {
+            protocol: pixelgischt::protocol::PROTOCOL,
+            software: pixelgischt::protocol::SOFTWARE.into(),
+        }
+    }
+}
+
 /// A sailor that has joined.
 #[derive(Debug)]
 pub struct Joined {
@@ -69,6 +87,7 @@ pub struct Joined {
 pub struct Aboard {
     pub id: SailorId,
     pub name: String,
+    pub papers: Papers,
     /// When it logged in, in seconds since the Unix epoch.
     pub since: u64,
     /// `PX` lines and bytes it sent in this stay, as it says.
@@ -83,6 +102,7 @@ struct Member {
     send: Sender<Batch>,
     seed: u64,
     name: String,
+    papers: Papers,
     since: u64,
     pixels: u64,
     bytes: u64,
@@ -167,7 +187,7 @@ impl Crew {
 
     /// A sailor with `seed` joins under `name`. Sprites that want more
     /// sailors than they have are handed to it, or to others with less load.
-    pub fn join(&self, seed: u64, name: &str) -> Joined {
+    pub fn join(&self, seed: u64, name: &str, papers: Papers) -> Joined {
         let now = self.now();
         let since = unix_now();
         let mut inner = self.lock();
@@ -181,6 +201,7 @@ impl Crew {
                 send,
                 seed,
                 name: name.to_string(),
+                papers,
                 since,
                 pixels: 0,
                 bytes: 0,
@@ -322,6 +343,7 @@ impl Crew {
             .map(|(&id, m)| Aboard {
                 id,
                 name: m.name.clone(),
+                papers: m.papers.clone(),
                 since: m.since,
                 pixels: m.pixels,
                 bytes: m.bytes,
@@ -593,7 +615,9 @@ mod tests {
     #[test]
     fn every_sailor_holds_the_map_and_late_ones_get_it() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let early: Vec<Joined> = (0..3).map(|seed| crew.join(seed, "deck")).collect();
+        let early: Vec<Joined> = (0..3)
+            .map(|seed| crew.join(seed, "deck", Papers::ours()))
+            .collect();
         let map = Order::Map {
             image: 1,
             columns: 2,
@@ -620,7 +644,7 @@ mod tests {
                 ]
             );
         }
-        let late = crew.join(9, "deck");
+        let late = crew.join(9, "deck", Papers::ours());
         assert_eq!(
             late.state[1],
             Order::Map {
@@ -635,7 +659,9 @@ mod tests {
     #[test]
     fn dark_sprites_and_lanterns_go_to_every_sailor() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let early: Vec<Joined> = (0..4).map(|seed| crew.join(seed, "deck")).collect();
+        let early: Vec<Joined> = (0..4)
+            .map(|seed| crew.join(seed, "deck", Papers::ours()))
+            .collect();
         let mut dark = place(7, 1);
         if let Order::Place { dark, .. } = &mut dark {
             *dark = true;
@@ -678,7 +704,7 @@ mod tests {
             assert!(crew.drawn_by(sailor.id).contains(&8));
         }
         // A late sailor gets them all.
-        let late = crew.join(9, "deck");
+        let late = crew.join(9, "deck", Papers::ours());
         let state: Vec<&Order> = late.state.iter().collect();
         assert!(state.contains(&&dark));
         assert!(state.contains(&&lantern));
@@ -692,13 +718,13 @@ mod tests {
     #[test]
     fn a_full_weight_sprite_goes_to_every_sailor_and_late_ones_get_the_state() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let early = crew.join(1, "deck");
+        let early = crew.join(1, "deck", Papers::ours());
         assert!(matches!(early.state[..], [Order::Tick { n: 0, .. }]));
         crew.order(4, vec![image(1, 5), place(7, 1)], &[]);
         let batch = early.batches.recv().unwrap();
         assert_eq!(batch[..2], [image(1, 5), place(7, 1)]);
         assert!(matches!(batch[2], Order::Tick { n: 4, .. }));
-        let late = crew.join(2, "deck");
+        let late = crew.join(2, "deck", Papers::ours());
         assert_eq!(late.state[..2], [image(1, 5), place(7, 1)]);
         assert!(matches!(late.state[2], Order::Tick { n: 4, .. }));
         assert!(!late.twin);
@@ -715,7 +741,9 @@ mod tests {
     #[test]
     fn light_sprites_go_to_a_share_with_the_least_load() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let sailors: Vec<Joined> = (0..4).map(|seed| crew.join(seed, "deck")).collect();
+        let sailors: Vec<Joined> = (0..4)
+            .map(|seed| crew.join(seed, "deck", Papers::ours()))
+            .collect();
         crew.order(1, vec![image(1, 10), image(2, 1)], &[]);
         // A quarter of four: one sailor each, the least loaded first.
         crew.order(
@@ -754,8 +782,8 @@ mod tests {
     #[test]
     fn a_lost_sailors_sprites_go_to_others() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1, "deck");
-        let b = crew.join(2, "deck");
+        let a = crew.join(1, "deck", Papers::ours());
+        let b = crew.join(2, "deck", Papers::ours());
         crew.order(
             1,
             vec![image(1, 3), place(1, 1), place(2, 1)],
@@ -776,13 +804,13 @@ mod tests {
     #[test]
     fn a_new_sailor_takes_what_wants_more_sailors() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1, "deck");
+        let a = crew.join(1, "deck", Papers::ours());
         crew.order(1, vec![image(1, 3), place(1, 1), place(2, 1)], &[(2, 0.5)]);
-        let b = crew.join(2, "deck");
+        let b = crew.join(2, "deck", Papers::ours());
         // Full weight: both. Half of two: one, already drawn by a.
         assert_eq!(crew.drawn_by(b.id), [1]);
         assert_eq!(b.state[..2], [image(1, 3), place(1, 1)]);
-        let c = crew.join(3, "deck");
+        let c = crew.join(3, "deck", Papers::ours());
         // Full weight: c as well. Half of three: two, a and the one of b
         // and c with the lower id, both drawing sprite 1.
         assert_eq!(crew.drawn_by(c.id), [1]);
@@ -794,7 +822,7 @@ mod tests {
     fn sprites_wait_for_a_sailor() {
         let crew = Crew::new(Instant::now(), Station::default());
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
-        let a = crew.join(1, "deck");
+        let a = crew.join(1, "deck", Papers::ours());
         assert_eq!(a.state[..2], [image(1, 3), place(1, 1)]);
         assert_eq!(crew.drawn_by(a.id), [1]);
     }
@@ -807,9 +835,9 @@ mod tests {
             size: (64, 32),
         };
         let crew = Crew::new(Instant::now(), hall.clone());
-        let a = crew.join(1, "deck");
+        let a = crew.join(1, "deck", Papers::ours());
         assert_eq!(a.station, hall);
-        let gone = crew.join(2, "deck");
+        let gone = crew.join(2, "deck", Papers::ours());
         drop(gone.batches);
         let foyer = Station {
             name: "foyer".into(),
@@ -833,7 +861,7 @@ mod tests {
             a.batches.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
-        let again = crew.join(1, "deck");
+        let again = crew.join(1, "deck", Papers::ours());
         assert_eq!(again.station, foyer);
         assert!(!again.twin);
     }
@@ -841,8 +869,8 @@ mod tests {
     #[test]
     fn clear_reaches_everyone_and_frees_the_load() {
         let crew = Crew::new(Instant::now(), Station::default());
-        let a = crew.join(1, "deck");
-        let b = crew.join(1, "deck");
+        let a = crew.join(1, "deck", Papers::ours());
+        let b = crew.join(1, "deck", Papers::ours());
         assert!(b.twin);
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
         take(&a.batches);
@@ -864,8 +892,8 @@ mod tests {
             first: 5,
             last: 6,
         }]);
-        let anna = crew.join(1, "anna");
-        let bo = crew.join(2, "bo");
+        let anna = crew.join(1, "anna", Papers::ours());
+        let bo = crew.join(2, "bo", Papers::ours());
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
         crew.tally(anna.id, 10, 200);
         crew.tally(anna.id, 25, 500);
@@ -887,7 +915,7 @@ mod tests {
         // Another stay of the same name adds to it; a count that went back
         // starts anew from there.
         crew.leave(anna.id);
-        let again = crew.join(3, "anna");
+        let again = crew.join(3, "anna", Papers::ours());
         crew.tally(again.id, 4, 40);
         crew.tally(again.id, 1, 10);
         crew.tally(again.id, 3, 30);

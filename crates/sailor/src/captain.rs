@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pixelgischt::protocol::{
-    Order, PING_INTERVAL, ProtocolError, Report, TALLY_INTERVAL, VERSION, read_frame, write_frame,
+    Order, PING_INTERVAL, PROTOCOL, ProtocolError, Report, SOFTWARE, TALLY_INTERVAL, read_frame,
+    write_frame,
 };
 
 use crate::battery::Battery;
@@ -97,9 +98,10 @@ pub fn login(
     write_frame(
         out,
         &Report::Hello {
-            version: VERSION,
+            protocol: PROTOCOL,
             seed,
             name: name.to_string(),
+            software: SOFTWARE.to_string(),
         },
     )?;
     out.flush().map_err(ProtocolError::from)?;
@@ -403,9 +405,10 @@ mod tests {
         assert_eq!(
             read_frame::<Report>(&mut &sent[..]).unwrap(),
             Some(Report::Hello {
-                version: VERSION,
+                protocol: PROTOCOL,
                 seed: 42,
                 name: "deck".into(),
+                software: env!("CARGO_PKG_VERSION").into(),
             })
         );
         assert_eq!(

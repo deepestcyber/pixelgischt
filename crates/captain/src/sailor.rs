@@ -3,6 +3,7 @@
 //! (`docs/protocol.md`).
 
 use std::io::{self, BufReader, BufWriter, Write};
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, MutexGuard};
@@ -11,12 +12,36 @@ use std::time::Duration;
 
 use pixelgischt::link::Link;
 use pixelgischt::protocol::{
-    MAX_REPORT, Order, ProtocolError, Report, VERSION, check_sailor_name, read_frame_within,
-    write_frame,
+    MAX_REPORT, Order, PROTOCOL, ProtocolError, Report, check_sailor_name, check_software,
+    read_frame_within, write_frame,
 };
 
-use crate::crew::{Crew, Joined, SailorId};
+use crate::crew::{Crew, Joined, Papers, SailorId};
 use crate::logbook::Logbook;
+
+/// The oldest protocol version the captain speaks; it speaks every one up
+/// to [`PROTOCOL`] (ADR 39). Raised only on purpose, with a line in the
+/// changelog under `Removed`.
+pub const MIN_PROTOCOL: u32 = 1;
+
+/// Whether a sailor speaking `protocol` is taken by a captain speaking
+/// `speaks`; when not, the reason, for the sailor to show.
+fn admit(protocol: u32, speaks: RangeInclusive<u32>) -> Result<(), String> {
+    let (min, max) = (*speaks.start(), *speaks.end());
+    if protocol < min {
+        Err(format!(
+            "protocol version {protocol} is too old: this captain speaks {min} to {max}; \
+             update the sailor"
+        ))
+    } else if protocol > max {
+        Err(format!(
+            "protocol version {protocol} is too new: this captain speaks {min} to {max}; \
+             the sailor tries again until the captain is updated"
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 /// How often the batch writer looks whether to stop.
 const LOOK: Duration = Duration::from_millis(50);
@@ -31,6 +56,8 @@ pub enum SailorError {
     Version(u32),
     #[error("{0}")]
     Name(String),
+    #[error("{0}")]
+    Software(String),
     #[error("the sailor said Hello again")]
     HelloAgain,
     #[error("the crew is full")]
@@ -72,27 +99,34 @@ pub fn serve(
         out.flush()?;
         Ok(())
     };
-    let (seed, name) = match read_frame_within::<Report>(&mut input, MAX_REPORT).map_err(silence)? {
-        Some(Report::Hello { version, .. }) if version != VERSION => {
-            refuse(format!("protocol version {VERSION} only"))?;
-            return Err(SailorError::Version(version));
-        }
-        Some(Report::Hello { seed, name, .. }) => match check_sailor_name(&name) {
-            Ok(()) => (seed, name),
-            Err(reason) => {
-                refuse(reason.clone())?;
-                return Err(SailorError::Name(reason));
-            }
-        },
-        _ => return Err(SailorError::NoHello),
+    let Some(Report::Hello {
+        protocol,
+        seed,
+        name,
+        software,
+    }) = read_frame_within::<Report>(&mut input, MAX_REPORT).map_err(silence)?
+    else {
+        return Err(SailorError::NoHello);
     };
+    if let Err(reason) = admit(protocol, MIN_PROTOCOL..=PROTOCOL) {
+        refuse(reason)?;
+        return Err(SailorError::Version(protocol));
+    }
+    if let Err(reason) = check_sailor_name(&name) {
+        refuse(reason.clone())?;
+        return Err(SailorError::Name(reason));
+    }
+    if let Err(reason) = check_software(&software) {
+        refuse(reason.clone())?;
+        return Err(SailorError::Software(reason));
+    }
     if !board() {
         refuse("the crew is full; try again later".into())?;
         return Err(SailorError::Full);
     }
     // Joined first, so that a move of the crew after the welcome reaches
     // the sailor.
-    let joined = crew.join(seed, &name);
+    let joined = crew.join(seed, &name, Papers { protocol, software });
     let welcomed = {
         let mut out = lock(&out);
         let station = &joined.station;
@@ -304,18 +338,22 @@ mod tests {
         (sailor, handle)
     }
 
-    fn hello(sailor: &mut TcpStream, version: u32) {
-        hello_as(sailor, version, "deck");
+    fn hello(sailor: &mut TcpStream, protocol: u32) {
+        hello_as(sailor, protocol, "deck");
     }
 
-    fn hello_as(sailor: &mut TcpStream, version: u32, name: &str) {
-        let name = name.to_string();
+    fn hello_as(sailor: &mut TcpStream, protocol: u32, name: &str) {
+        hello_with(sailor, protocol, name, "0.1.0");
+    }
+
+    fn hello_with(sailor: &mut TcpStream, protocol: u32, name: &str, software: &str) {
         write_frame(
             sailor,
             &Report::Hello {
-                version,
+                protocol,
                 seed: 1,
-                name,
+                name: name.into(),
+                software: software.into(),
             },
         )
         .unwrap();
@@ -331,7 +369,7 @@ mod tests {
         crew.order(3, vec![Order::Remove { sprite: 1 }], &[]);
         let stop = Arc::new(AtomicBool::new(false));
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
         assert!(matches!(
             next(&mut sailor),
             Order::Welcome {
@@ -357,7 +395,7 @@ mod tests {
         let crew = crew();
         let stop = Arc::new(AtomicBool::new(false));
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
         assert!(matches!(
             next(&mut sailor),
             Order::Welcome { display, .. } if display == "wall:1337"
@@ -384,7 +422,7 @@ mod tests {
     fn answers_pings() {
         let crew = crew();
         let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
         write_frame(&mut sailor, &Report::Ping { sent: 77 }).unwrap();
         let pong = loop {
             if let Order::Pong { sent, .. } = next(&mut sailor) {
@@ -408,7 +446,7 @@ mod tests {
         sailor
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
         assert!(matches!(
             next(&mut sailor),
             Order::Refused { reason } if reason.contains("TLS")
@@ -429,22 +467,84 @@ mod tests {
     }
 
     #[test]
-    fn refuses_other_versions() {
+    fn takes_every_protocol_version_of_its_range() {
+        for protocol in 2..=4 {
+            assert_eq!(admit(protocol, 2..=4), Ok(()), "{protocol}");
+        }
+        let old = admit(1, 2..=4).unwrap_err();
+        assert!(
+            old.contains("version 1 is too old") && old.contains("2 to 4"),
+            "{old}"
+        );
+        let new = admit(5, 2..=4).unwrap_err();
+        assert!(
+            new.contains("version 5 is too new") && new.contains("2 to 4"),
+            "{new}"
+        );
+        assert_eq!(admit(PROTOCOL, MIN_PROTOCOL..=PROTOCOL), Ok(()));
+    }
+
+    #[test]
+    fn refuses_sailors_older_or_newer_than_it_speaks_with_a_reason() {
+        for (protocol, why) in [(MIN_PROTOCOL - 1, "too old"), (PROTOCOL + 1, "too new")] {
+            let crew = crew();
+            let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+            hello(&mut sailor, protocol);
+            assert!(matches!(
+                next(&mut sailor),
+                Order::Refused { reason } if reason.contains(why)
+            ));
+            assert!(matches!(
+                handle.join().unwrap(),
+                Err(SailorError::Version(v)) if v == protocol
+            ));
+            assert_eq!(crew.totals().1, []);
+        }
+    }
+
+    #[test]
+    fn refuses_an_improper_software_version() {
         let crew = crew();
-        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
-        hello(&mut sailor, VERSION + 1);
-        assert!(matches!(next(&mut sailor), Order::Refused { .. }));
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello_with(&mut sailor, PROTOCOL, "deck", "0.1 beta");
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Refused { reason } if reason.contains("software version")
+        ));
         assert!(matches!(
             handle.join().unwrap(),
-            Err(SailorError::Version(v)) if v == VERSION + 1
+            Err(SailorError::Software(_))
         ));
+        assert_eq!(crew.totals().1, []);
+    }
+
+    #[test]
+    fn keeps_the_sailors_versions() {
+        let crew = crew();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
+        hello_with(&mut sailor, PROTOCOL, "deck", "0.1.0-rc.1");
+        assert!(matches!(next(&mut sailor), Order::Welcome { .. }));
+        while crew.sailors() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let roster = crew.roster();
+        assert_eq!(
+            (
+                roster[0].papers.protocol,
+                roster[0].papers.software.as_str()
+            ),
+            (PROTOCOL, "0.1.0-rc.1")
+        );
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap().unwrap();
     }
 
     #[test]
     fn refuses_improper_names() {
         let crew = crew();
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
-        hello_as(&mut sailor, VERSION, "<b>bold</b>");
+        hello_as(&mut sailor, PROTOCOL, "<b>bold</b>");
         assert!(matches!(next(&mut sailor), Order::Refused { .. }));
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Name(_))));
         assert_eq!(crew.totals().1, []);
@@ -458,7 +558,7 @@ mod tests {
         let logbook = Arc::new(Logbook::tracing(&trace).unwrap());
         let (mut sailor, handle) =
             muster_logged(Arc::clone(&crew), logbook, Arc::new(AtomicBool::new(false)));
-        hello_as(&mut sailor, VERSION, "anna");
+        hello_as(&mut sailor, PROTOCOL, "anna");
         assert!(matches!(next(&mut sailor), Order::Welcome { .. }));
         write_frame(
             &mut sailor,
@@ -504,7 +604,7 @@ mod tests {
     fn notices_a_silent_sailor() {
         let crew = crew();
         let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
     }
 
@@ -512,8 +612,8 @@ mod tests {
     fn a_second_hello_or_garbage_ends_the_connection() {
         let crew = crew();
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
-        hello(&mut sailor, VERSION);
-        hello(&mut sailor, VERSION);
+        hello(&mut sailor, PROTOCOL);
+        hello(&mut sailor, PROTOCOL);
         assert!(matches!(
             handle.join().unwrap(),
             Err(SailorError::HelloAgain)

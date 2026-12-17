@@ -251,6 +251,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crew::Papers;
     use pixelgischt::quarters::Offering;
 
     fn total(name: &str, pixels: u64) -> Total {
@@ -267,6 +268,7 @@ mod tests {
         Aboard {
             id,
             name: format!("s{id}"),
+            papers: Papers::ours(),
             since: 7,
             pixels,
             bytes: pixels * 20,
@@ -297,7 +299,7 @@ mod tests {
     #[test]
     fn the_crews_totals_are_stored() {
         let crew = Crew::new(Instant::now(), crate::crew::Station::default());
-        let anna = crew.join(1, "anna");
+        let anna = crew.join(1, "anna", Papers::ours());
         crew.tally(anna.id, 30, 600);
         let dir = std::env::temp_dir().join(format!("captain-store-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

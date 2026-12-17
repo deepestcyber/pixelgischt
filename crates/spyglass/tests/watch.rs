@@ -4,7 +4,7 @@
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 
-use pixelgischt::protocol::{Order, Report, VERSION, read_frame, write_frame};
+use pixelgischt::protocol::{Order, PROTOCOL, Report, read_frame, write_frame};
 use spyglass::{Log, watch};
 
 #[test]
@@ -42,9 +42,10 @@ fn watches_a_login_both_ways() {
 
     let sailor = TcpStream::connect(spyglass_at).unwrap();
     let hello = Report::Hello {
-        version: VERSION,
+        protocol: PROTOCOL,
         seed: 9,
         name: "deck".into(),
+        software: "0.1.0".into(),
     };
     write_frame(&mut &sailor, &hello).unwrap();
     let welcome: Option<Order> = read_frame(&mut &sailor).unwrap();
@@ -60,7 +61,9 @@ fn watches_a_login_both_ways() {
     assert_eq!(lines.len(), 4, "{log}");
     assert_eq!(
         lines[0],
-        format!("1 sailor  Hello {{ version: {VERSION}, seed: 9, name: \"deck\" }}")
+        format!(
+            "1 sailor  Hello {{ protocol: {PROTOCOL}, seed: 9, name: \"deck\", software: \"0.1.0\" }}"
+        )
     );
     assert_eq!(
         lines[1],

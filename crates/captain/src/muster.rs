@@ -265,7 +265,9 @@ mod tests {
     use std::net::SocketAddr;
     use std::time::Instant;
 
-    use pixelgischt::protocol::{MAX_REPORT, Order, Report, VERSION, read_frame, write_frame};
+    use pixelgischt::protocol::{
+        MAX_REPORT, Order, PROTOCOL, Report, SOFTWARE, read_frame, write_frame,
+    };
 
     use super::*;
     use crate::crew::Station;
@@ -317,9 +319,10 @@ mod tests {
     fn sailor(addr: SocketAddr, name: &str) -> TcpStream {
         let mut stream = connect(addr);
         let hello = Report::Hello {
-            version: VERSION,
+            protocol: PROTOCOL,
             seed: 1,
             name: name.into(),
+            software: SOFTWARE.into(),
         };
         write_frame(&mut stream, &hello).unwrap();
         assert!(matches!(
@@ -400,9 +403,10 @@ mod tests {
         let _aboard: Vec<TcpStream> = (0..2).map(|i| sailor(addr, &format!("deck{i}"))).collect();
         let mut late = connect(addr);
         let hello = Report::Hello {
-            version: VERSION,
+            protocol: PROTOCOL,
             seed: 1,
             name: "late".into(),
+            software: SOFTWARE.into(),
         };
         write_frame(&mut late, &hello).unwrap();
         assert!(matches!(

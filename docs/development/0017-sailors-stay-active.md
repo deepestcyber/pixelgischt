@@ -1,6 +1,6 @@
 # Sailors stay
 
-Status: planned
+Status: active
 
 A sailor once started keeps drawing, across restarts of the captain and
 across releases
@@ -15,7 +15,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Version 1 for the long run | open |
+| 1 | Version 1 for the long run | done |
 | 2 | Each version's bytes fixed in tests | open |
 | 3 | The sailor never ends | open |
 | 4 | Restarted from outside | open |
@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. Version 1 for the long run
 
-Status: open
+Status: done
 
 Goal: the protocol can grow without leaving sailors behind.
 
@@ -43,6 +43,17 @@ Goal: the protocol can grow without leaving sailors behind.
 - Tests: a sailor of each version in range is welcomed, one below and
   one above is refused with its reason, the version kept with the
   sailor.
+
+Built: `PROTOCOL` replaces `VERSION` in `pixelgischt::protocol`, with
+`SOFTWARE` (the crate's version) and `check_software`; `Hello` is
+`{ protocol, seed, name, software }`. The captain's `MIN_PROTOCOL` lives
+in `captain::sailor`, as only the captain speaks a range; `admit` decides
+from the range and words the reason, and is tested with a range of
+three, as only version 1 exists. The captain checks version, name and
+software in that order and refuses with the first reason. What the
+sailor says of itself besides name and seed is `crew::Papers`, kept with
+each member and shown in `Crew::roster`, ready for part 5.
+`protocol.md` has a section on versions with the rules of ADR 39.
 
 ## 2. Each version's bytes fixed in tests
 

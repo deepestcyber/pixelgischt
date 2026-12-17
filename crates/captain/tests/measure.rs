@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use captain::bridge::{Call, Pace};
-use captain::crew::{Batch, Crew};
+use captain::crew::{Batch, Crew, Papers};
 use common::{Captain, Display, Sailor, game};
 use helm::game::{Budget, Game};
 use pixelgischt::Color;
@@ -157,7 +157,7 @@ fn traffic_in_a_battle() {
             let crew = Crew::new(Instant::now(), Default::default());
             let (ids, joined): (Vec<_>, Vec<Receiver<Batch>>) = (0..sailors)
                 .map(|seed| {
-                    let j = crew.join(seed, "deck");
+                    let j = crew.join(seed, "deck", Papers::ours());
                     (j.id, j.batches)
                 })
                 .unzip();

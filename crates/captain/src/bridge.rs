@@ -762,6 +762,7 @@ fn sail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crew::Papers;
     use crate::quarters::{Berth, Rules};
     use pixelgischt::quarters::{About, Offering, Phase};
     use std::sync::Arc;
@@ -921,7 +922,7 @@ mod tests {
         )
         .unwrap();
         let crew = Arc::new(Crew::new(Instant::now(), hall()));
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (_send, calls) = mpsc::channel();
         let (notice, stop) = (Arc::new(Notice::new()), Arc::new(AtomicBool::new(false)));
         let handle = {
@@ -1015,7 +1016,7 @@ mod tests {
     fn run_on(dir: PathBuf, displays: Arc<Displays>) -> Running {
         let first = displays.first().unwrap();
         let crew = Arc::new(Crew::new(Instant::now(), displays.station(&first).unwrap()));
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let handle = {
@@ -1149,7 +1150,7 @@ mod tests {
     #[test]
     fn a_game_that_does_not_answer_in_time_is_over() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (_send, calls) = mpsc::channel();
         let stop = AtomicBool::new(false);
         let pace = Pace {
@@ -1221,7 +1222,7 @@ mod tests {
     #[test]
     fn the_watch_sees_a_slow_game_fall_behind() {
         let crew = Arc::new(Crew::new(Instant::now(), hall()));
-        let _batches = crew.join(1, "deck").batches;
+        let _batches = crew.join(1, "deck", Papers::ours()).batches;
         let (_send, calls) = mpsc::channel::<Call>();
         let stop = Arc::new(AtomicBool::new(false));
         let logbook = Arc::new(Logbook::new());
@@ -1311,7 +1312,7 @@ mod tests {
         assert_eq!(crew.station(), displays().station("foyer").unwrap());
         // Let go, the sailor logs in again and finds the game anew, at the
         // foyer's size: in the state it gets, or in a batch soon after.
-        let again = crew.join(1, "deck");
+        let again = crew.join(1, "deck", Papers::ours());
         assert_eq!(again.station.name, "foyer");
         let started = if again.state.len() > 1 {
             again.state.to_vec()
@@ -1423,7 +1424,7 @@ mod tests {
     #[test]
     fn players_open_play_and_end_a_game() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
@@ -1502,7 +1503,7 @@ mod tests {
         use pixelgischt::games::{Games, Listed};
         use pixelgischt::loader::{Game, Reference};
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let (stowage, displays, logbook) = (Stowage::new(), displays(), Logbook::new());
@@ -1608,7 +1609,7 @@ mod tests {
     #[test]
     fn the_game_starts_with_the_settings_chosen_in_its_lobby() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         // A game that puts its dot where its setting says.
@@ -1667,7 +1668,7 @@ mod tests {
     #[test]
     fn opening_a_game_at_another_display_moves_the_crew_there() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop) = (Notice::new(), AtomicBool::new(false));
         let race = Berth {
@@ -1706,7 +1707,7 @@ mod tests {
                 &next(&batches)[..],
                 [Order::Moved { width: 30, .. }]
             ));
-            let again = crew.join(1, "deck");
+            let again = crew.join(1, "deck", Papers::ours());
             assert_eq!(again.station.name, "foyer");
             let status = notice.read().status;
             assert_eq!(status.display, "foyer");
@@ -1898,7 +1899,7 @@ mod tests {
     #[test]
     fn a_sounding_comes_first_in_place_of_the_figurehead() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (_send, calls) = mpsc::channel();
         let (notice, stop, taken) = (
             Notice::new(),
@@ -1959,7 +1960,7 @@ mod tests {
     #[test]
     fn soundings_come_again_after_their_time_while_the_figurehead_runs() {
         let crew = Crew::new(Instant::now(), hall());
-        let _batches = crew.join(1, "deck").batches;
+        let _batches = crew.join(1, "deck", Papers::ours()).batches;
         let (_send, calls) = mpsc::channel();
         let (notice, stop, taken) = (
             Notice::new(),
@@ -1997,7 +1998,7 @@ mod tests {
     fn a_display_that_cannot_be_read_gives_no_sounding() {
         for failing in [true, false] {
             let crew = Crew::new(Instant::now(), hall());
-            let batches = crew.join(1, "deck").batches;
+            let batches = crew.join(1, "deck", Papers::ours()).batches;
             let (_send, calls) = mpsc::channel();
             let (notice, stop, taken) = (
                 Notice::new(),
@@ -2036,7 +2037,7 @@ mod tests {
     #[test]
     fn a_lobby_opened_ends_the_sounding() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck").batches;
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
         let (send, calls) = mpsc::channel();
         let (notice, stop, taken) = (
             Notice::new(),

@@ -33,6 +33,29 @@ included. A sailor welcomed no longer counts against its address, so a
 machine may run as many as it likes; the crew takes at most 512 sailors,
 and answers the `Hello` of one more with `Refused`.
 
+## Versions
+
+A sailor speaks one protocol version, its own; a captain speaks every
+version from its minimum to its newest
+([ADR 39](adr/0039-sailors-stay-across-captains-and-releases.md)), so a
+captain updated during an event keeps its older sailors. This document
+describes version 1, the newest; the captain's minimum is 1 too.
+
+- `Hello` is the first message in every version, in the form below: a
+  captain reads the protocol version from it and speaks that version
+  with the sailor from then on, or answers `Refused` when the version
+  lies outside what it speaks, with a reason saying whether the sailor is
+  too old or too new. The sailor tries again later, as after any
+  failure, so a newer sailor logs in once its captain is updated.
+- A released version never changes: its messages, variants and fields
+  stay as they are. A new version adds variants at the end of `Order`
+  and `Report`; a change to a variant is a new one. The captain sends a
+  sailor only what its version has, and does without what an older
+  sailor cannot do.
+- The captain's minimum moves only on purpose, with a line in the
+  changelog under `Removed` naming the releases whose sailors it leaves
+  behind.
+
 ## Terms
 
 - **Image**: a picture with one or more frames of the same size, sent once
@@ -67,7 +90,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 
 | Variant | Fields | Meaning |
 | --- | --- | --- |
-| `Hello` | `version: u32`, `seed: u64`, `name: String` | First message. `version` is 1. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). `name` is the name its operator gave it, which the captain counts its pixels under and harbour shows in public ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)): ASCII letters, digits, `-`, `_` and `.`, 1 to 24 of them. The captain refuses other names. |
+| `Hello` | `protocol: u32`, `seed: u64`, `name: String`, `software: String` | First message, in this form in every version. `protocol` is the version the sailor speaks, 1 here. `seed` is the sailor's random seed, so the captain can notice two sailors with the same one ([ADR 11](adr/0011-several-sailors-draw-a-sprite.md)). `name` is the name its operator gave it, which the captain counts its pixels under and harbour shows in public ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)): ASCII letters, digits, `-`, `_` and `.`, 1 to 24 of them. The captain refuses other names. `software` is the sailor's release, such as `0.1.0`, which harbour shows: printable ASCII without spaces, 1 to 32 characters; the captain refuses others. |
 | `Ping` | `sent: u64` | Asks for the time. `sent` is the sailor's own monotonic clock, in microseconds since the sailor started. First right after `Welcome`, then at least once a second (see [Liveness](#liveness)); the sailor sends a few in quick succession at first, for a good estimate soon. |
 | `Tally` | `pixels: u64`, `bytes: u64` | The `PX` lines and bytes the sailor wrote to the display since it logged in, over all its connections; every 2 seconds. The captain adds what is new to the totals of the sailor's name. Nobody checks the numbers. |
 | `Watch` | `Watch { batches: u32, late_median: f32, late_max: f32, round: Option<f32> }` | Right after each `Tally`, whether the sailor keeps up ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)), over the time since the tally before: the batches it carried out, how late it carried them out by the captain's clock (from its pings), median and largest in milliseconds (0 without batches), and how long a round of its broadsides takes at the rate it wrote, in milliseconds (none when it wrote nothing). Last of the reports, so a sailor without it still logs in. |
@@ -79,7 +102,7 @@ of its own: `Remove`, `Loop`, `Hold`.
 | Variant | Fields | Meaning |
 | --- | --- | --- |
 | `Welcome` | `display: String`, `width: u32`, `height: u32` | Answer to `Hello`: where the display is (`HOST:PORT`) and its size. Then the captain sends the images and sprites the sailor draws, ended by a `Tick`. |
-| `Refused` | `reason: String` | The captain does not take this sailor, such as for its version, and closes. |
+| `Refused` | `reason: String` | The captain does not take this sailor, such as for its version, and closes. The sailor shows the reason and tries again later. |
 | `Moved` | `display: String`, `width: u32`, `height: u32` | The crew moves to another display, between games ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)): where it is (`HOST:PORT`) and its size. Comes alone, outside a batch, and is the last order on the connection. The sailor takes its sprites off the old display, closes the connection and logs in again at once; the `Welcome` names the new display. |
 
 ### Clock
