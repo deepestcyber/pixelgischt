@@ -28,6 +28,8 @@ pub struct Crew {
     pub scene: String,
     /// The crew's pixels a second.
     pub rate: String,
+    /// The sailors logged in: `3 sailors`.
+    pub sailors: String,
     pub reach: String,
     /// How long ago the last sounding was taken: `12 min ago`, `–`.
     pub sounded: String,
@@ -44,6 +46,10 @@ pub fn crew(numbers: &Numbers, age: u64) -> Crew {
     Crew {
         scene: format!("{} px", count(numbers.scene)),
         rate: format!("{} px/s", count(numbers.rate)),
+        sailors: match numbers.sailors {
+            1 => "1 sailor".into(),
+            n => format!("{n} sailors"),
+        },
         reach: reach(numbers.reach),
         sounded: numbers
             .sounded
@@ -361,6 +367,7 @@ mod tests {
             rate: 812_345,
             reach: Some(Reach::About(30_500)),
             sounded: Some(100),
+            sailors: 3,
         };
         let c = crew(&numbers, 30);
         assert_eq!(
@@ -373,6 +380,16 @@ mod tests {
             ("42.0 k px", "812.3 k px/s", "about 30.5 k px", "2 min ago")
         );
         assert!(c.over);
+        assert_eq!(c.sailors, "3 sailors");
+        let one = crew(
+            &Numbers {
+                sailors: 1,
+                ..numbers
+            },
+            0,
+        );
+        assert_eq!(one.sailors, "1 sailor");
+        assert_eq!(crew(&Numbers::default(), 0).sailors, "0 sailors");
         let under = crew(
             &Numbers {
                 scene: 30_500,

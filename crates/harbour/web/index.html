@@ -766,8 +766,8 @@ function age(s) {
   if (s < 3600) return Math.floor(s / 60) + " min";
   return Math.floor(s / 3600) + " h";
 }
-// The line, all in pixels: the scene's a round, the crew's a second, the
-// reach of the last sounding and its age; the scene marked once it is
+// The line, all in pixels: the scene's a round, the crew's a second and
+// its sailors, the reach of the last sounding and its age; the scene marked once it is
 // larger than the reach, as then it fades into the fog.
 function crew(n) {
   const r = n.reach;
@@ -776,7 +776,8 @@ function crew(n) {
     : r.about !== undefined ? "≈" + short(r.about) : "all " + short(r.all);
   const when = n.sounded === null || n.sounded === undefined ? "" : " · " + age(n.sounded);
   const scene = el("span", "scene " + short(n.scene), limit !== undefined && n.scene > limit ? "over" : "");
-  $("crew").replaceChildren(scene, " · crew " + short(n.rate) + "/s · reach " + reach + when);
+  const sailors = n.sailors === 1 ? "1 sailor" : (n.sailors ?? 0) + " sailors";
+  $("crew").replaceChildren(scene, " · crew " + short(n.rate) + "/s, " + sailors + " · reach " + reach + when);
   document.body.classList.add("crew");
 }
 

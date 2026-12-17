@@ -602,6 +602,7 @@ fn the_phone_gets_the_crews_numbers_when_they_change() {
             rate: 800_000,
             reach: Some(Reach::About(30_000)),
             sounded: Some(120),
+            sailors: 4,
         },
         ..Stats::default()
     };

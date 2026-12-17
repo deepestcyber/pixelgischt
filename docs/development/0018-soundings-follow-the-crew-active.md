@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The rectangle as one sprite, by `Fill` | done |
 | 2 | A change of crew calls for a sounding | done |
 | 3 | No sailors, reach 0 | done |
-| 4 | The phones show the sailors | open |
+| 4 | The phones show the sailors | done |
 | 5 | The reach as a share of the display | open |
 
 ## 1. The rectangle as one sprite, by `Fill`
@@ -95,7 +95,7 @@ sailor brings, as the one at start comes before the sailor.
 
 ## 4. The phones show the sailors
 
-Status: open
+Status: done
 
 Goal: players see how many sailors draw.
 
@@ -104,6 +104,11 @@ Goal: players see how many sailors draw.
 - The controller's line of numbers shows it, as `3 sailors`; harbour's
   public page and the office's live page too.
 - Tests: the numbers carry it, the phone message and the pages show it.
+
+Built: `Numbers::sailors`, from the sailors the captain's statistics
+list. The phone's line reads `crew 1.2k/s, 3 sailors`; harbour's `/stats`
+and the office's live page `1.2 k px/s, 3 sailors` under Crew. The page's
+script is checked for syntax only; no test runs it.
 
 ## 5. The reach as a share of the display
 

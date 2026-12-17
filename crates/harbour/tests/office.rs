@@ -798,13 +798,13 @@ fn admins_watch_what_each_captain_measured() {
         "sailors":[{"name":"deck","protocol":1,"software":"0.1.0","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}],
         "sounding":{"display":"hall-wall","age":130,"threshold":0.35,
           "steps":[{"pixels":256,"share":0.97},{"pixels":512,"share":0.2}],"reach":{"about":380}},
-        "numbers":{"scene":12000,"rate":800000,"reach":{"about":380},"sounded":130}}"#;
+        "numbers":{"scene":12000,"rate":800000,"reach":{"about":380},"sounded":130,"sailors":1}}"#;
     assert_eq!(post_telemetry(&base, "no-captains-session", telemetry), 403);
     let hall = hall.log_in(&base);
-    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","protocol":1,"software":"0.1.0","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}],"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
+    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","protocol":1,"software":"0.1.0","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}],"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     let bad = r#"{"game_loop":null,"phones":[],"sailors":[],
-        "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null},"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
+        "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null},"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     assert_eq!(post_telemetry(&base, &hall, telemetry), 200);
     // The admin sees it, escaped, on hall's page only.
@@ -824,7 +824,7 @@ fn admins_watch_what_each_captain_measured() {
         "800 ms",
         "Sounding of hall-wall",
         "<dt>Scene</dt><dd>12.0 k px</dd>",
-        "<dt>Crew</dt><dd>800.0 k px/s</dd>",
+        "<dt>Crew</dt><dd>800.0 k px/s, 1 sailor</dd>",
         "<span class=\"warn\">scene over reach</span>",
         "about 380 px",
         "2 min ago",
@@ -839,7 +839,7 @@ fn admins_watch_what_each_captain_measured() {
             .body
             .contains("No numbers from the captain yet")
     );
-    let without = r#"{"game_loop":null,"phones":[],"sailors":[],"sounding":null,"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
+    let without = r#"{"game_loop":null,"phones":[],"sailors":[],"sounding":null,"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0}}"#;
     let foyer = foyer.log_in(&base);
     assert_eq!(post_telemetry(&base, &foyer, without), 200);
     assert!(

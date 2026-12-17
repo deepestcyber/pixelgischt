@@ -179,13 +179,14 @@ pub fn game(status: &Status) -> Option<String> {
 
 /// The crew's numbers (ADR 37): the scene's pixels a round, the sum of
 /// the `sailors`' pixels a second, and the reach of the last sounding with
-/// its age, from `sounded`.
+/// its age, from `sounded`, and how many `sailors` there are.
 pub fn numbers(scene: u64, sailors: &[Sailor], sounded: Option<(Option<Reach>, u64)>) -> Numbers {
     Numbers {
         scene,
         rate: sailors.iter().map(|s| s.pixels_per_second).sum(),
         reach: sounded.and_then(|(reach, _)| reach),
         sounded: sounded.map(|(_, age)| age),
+        sailors: u32::try_from(sailors.len()).unwrap_or(u32::MAX),
     }
 }
 
@@ -412,6 +413,7 @@ mod tests {
                 rate: 800,
                 reach: None,
                 sounded: None,
+                sailors: 2,
             }
         );
         let sounded = Some((Some(Reach::About(5000)), 90));
@@ -422,6 +424,7 @@ mod tests {
                 rate: 0,
                 reach: Some(Reach::About(5000)),
                 sounded: Some(90),
+                sailors: 0,
             }
         );
         // A sounding without steps: its age, no reach.

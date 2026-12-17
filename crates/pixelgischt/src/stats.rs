@@ -71,6 +71,8 @@ pub struct Numbers {
     pub reach: Option<Reach>,
     /// Seconds since the last sounding, none before the first.
     pub sounded: Option<u64>,
+    /// The sailors logged in.
+    pub sailors: u32,
 }
 
 /// A sailor logged in.
@@ -178,13 +180,16 @@ mod tests {
                 rate: 2,
                 reach: Some(Reach::About(3)),
                 sounded: Some(4),
+                sailors: 5,
             },
             refused: vec![refused("cy")],
         };
         assert_eq!(stats.check(), Ok(()));
         let json = serde_json::to_string(&stats).unwrap();
         assert!(
-            json.contains(r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4}"#),
+            json.contains(
+                r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4,"sailors":5}"#
+            ),
             "{json}"
         );
         assert!(

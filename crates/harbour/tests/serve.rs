@@ -718,7 +718,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "first": 1_764_000_000u64,
             "last": 1_765_000_000u64
         }],
-        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null},
+        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null, "sailors": 2},
         "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}]
     });
     // Only gangway may post them.
@@ -736,7 +736,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert!(page.contains("Pixel Pirates") && page.contains("<header>anna</header>"));
     assert_eq!(shown["numbers"]["scene"], 12000);
     assert!(page.contains("<dt>Scene</dt><dd>12.0 k px</dd>"), "{page}");
-    assert!(page.contains("<dt>Crew</dt><dd>1.2 k px/s</dd>"));
+    assert!(page.contains("<dt>Crew</dt><dd>1.2 k px/s, 2 sailors</dd>"));
     // With the sailors' versions, and those refused for theirs (ADR 39).
     assert!(
         page.contains("<dt>Version</dt><dd>0.1.0, protocol 1</dd>"),
