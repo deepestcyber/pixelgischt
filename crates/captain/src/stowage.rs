@@ -303,6 +303,7 @@ mod tests {
             version: String::new(),
             games,
             figurehead,
+            ..Games::default()
         }
     }
 

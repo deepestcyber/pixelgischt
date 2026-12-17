@@ -1609,6 +1609,7 @@ mod tests {
                 version: "1".into(),
                 games: vec![listed(5, "anna/race@main")],
                 figurehead: Some(listed(6, "anna/bow")),
+                ..Games::default()
             });
             // The figurehead comes, the race is on offer by harbour's id.
             assert_eq!(placed(&batches), 10);

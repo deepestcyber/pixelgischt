@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | harbour: the setting and the blocked sources | in progress |
+| 1 | harbour: the setting and the blocked sources | done |
 | 2 | The captain loads a game brought and opens its lobby | open |
 | 3 | Every game shows its source | open |
 | 4 | The phone: bring a game, see it load or why not | open |
@@ -29,7 +29,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. harbour: the setting and the blocked sources
 
-Status: open
+Status: done
 
 Goal: admins decide whether players bring games, and which sources they
 may not.
@@ -44,6 +44,15 @@ may not.
 - Tests: the migration, the forms with their errors, the list with both,
   a blocked source matching an owner and a repository but not a
   neighbour (`anna` blocks `anna/x`, not `annabel/x`).
+
+Built: migration 7 (`installations.own_games`, table `blocked`);
+`games::{set_own, own, block, unblock, blocked}` in harbour, the list's
+version hashing both; `pixelgischt::games::{source, Games::blocks}`,
+names kept and compared in lower case. The office: "Players' own games"
+on the installation's page (`POST /admin/installations/{name}/own`),
+"Blocked sources" at the foot of the games page (`POST /admin/blocked`,
+`POST /admin/blocked/{id}/remove`), at most 500. The captain gets
+`own` and `blocked` in `Games`; it does nothing with them yet (part 2).
 
 ## 2. The captain loads a game brought and opens its lobby
 

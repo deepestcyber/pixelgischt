@@ -27,6 +27,9 @@ use crate::installations::Id;
 /// Entries, at most.
 pub const MAX_GAMES: usize = 200;
 
+/// Most sources blocked.
+pub const MAX_BLOCKED: usize = 500;
+
 #[derive(Debug, thiserror::Error)]
 pub enum GameError {
     #[error(transparent)]
@@ -47,6 +50,12 @@ pub enum GameError {
     NoInstallation(String),
     #[error("making a directory to load the game in: {0}")]
     Scratch(std::io::Error),
+    #[error("{0}")]
+    Source(String),
+    #[error("{0} is blocked already")]
+    Blocked(String),
+    #[error("there are {MAX_BLOCKED} blocked sources already")]
+    BlockedFull,
 }
 
 impl From<rusqlite::Error> for GameError {
@@ -364,8 +373,95 @@ pub fn figurehead(db: &Database, installation: Id) -> Result<Option<Entry>, Game
         .optional()?)
 }
 
+/// Lets installation `installation`'s players bring their own games, or
+/// not (ADR 40).
+pub fn set_own(db: &Database, installation: &str, own: bool) -> Result<(), GameError> {
+    let changed = db.lock().execute(
+        "UPDATE installations SET own_games = ?2 WHERE name = ?1",
+        params![installation, own],
+    )?;
+    if changed == 0 {
+        return Err(GameError::NoInstallation(installation.to_string()));
+    }
+    Ok(())
+}
+
+/// Whether installation `installation`'s players may bring their own
+/// games; not for an installation there is not.
+pub fn own(db: &Database, installation: Id) -> Result<bool, GameError> {
+    Ok(db
+        .lock()
+        .query_row(
+            "SELECT own_games FROM installations WHERE id = ?1",
+            [installation],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// A source blocked: no game may be brought from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub id: i64,
+    /// `owner` or `owner/repo`, in lower case.
+    pub source: String,
+    /// The admin who blocked it.
+    pub admin: String,
+    /// When, in seconds since the Unix epoch.
+    pub created: i64,
+}
+
+/// Blocks `source`, as `admin`; its id.
+pub fn block(db: &Database, source: &str, admin: &str) -> Result<i64, GameError> {
+    let source = pixelgischt::games::source(source).map_err(GameError::Source)?;
+    let connection = db.lock();
+    let count: i64 = connection.query_row("SELECT COUNT(*) FROM blocked", [], |r| r.get(0))?;
+    if count >= MAX_BLOCKED as i64 {
+        return Err(GameError::BlockedFull);
+    }
+    let inserted = connection.execute(
+        "INSERT INTO blocked (source, admin, created) VALUES (?1, ?2, ?3)
+         ON CONFLICT (source) DO NOTHING",
+        params![source, admin, now()],
+    )?;
+    if inserted == 0 {
+        return Err(GameError::Blocked(source));
+    }
+    Ok(connection.last_insert_rowid())
+}
+
+/// Blocks source `id` no more.
+pub fn unblock(db: &Database, id: i64) -> Result<(), GameError> {
+    if db
+        .lock()
+        .execute("DELETE FROM blocked WHERE id = ?1", [id])?
+        == 0
+    {
+        return Err(GameError::Unknown);
+    }
+    Ok(())
+}
+
+/// The sources blocked, in order.
+pub fn blocked(db: &Database) -> Result<Vec<Blocked>, GameError> {
+    let connection = db.lock();
+    let mut statement =
+        connection.prepare("SELECT id, source, admin, created FROM blocked ORDER BY source")?;
+    let rows = statement.query_map([], |r| {
+        Ok(Blocked {
+            id: r.get(0)?,
+            source: r.get(1)?,
+            admin: r.get(2)?,
+            created: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// The games installation `installation` offers, as its captain gets
-/// them, with their version.
+/// them, with whether its players bring their own, the sources blocked,
+/// and their version.
 pub fn listing(db: &Database, installation: Id) -> Result<Games, GameError> {
     let games: Vec<Listed> = all(db)?
         .iter()
@@ -373,11 +469,16 @@ pub fn listing(db: &Database, installation: Id) -> Result<Games, GameError> {
         .map(Entry::listed)
         .collect();
     let figurehead = figurehead(db, installation)?.map(|e| e.listed());
-    let json = serde_json::to_vec(&(&games, &figurehead)).expect("plain structs encode");
+    let own = own(db, installation)?;
+    let blocked: Vec<String> = blocked(db)?.into_iter().map(|b| b.source).collect();
+    let json =
+        serde_json::to_vec(&(&games, &figurehead, own, &blocked)).expect("plain structs encode");
     Ok(Games {
         version: hex(&Sha256::digest(&json)[..16]),
         games,
         figurehead,
+        own,
+        blocked,
     })
 }
 
@@ -458,6 +559,45 @@ mod tests {
             };
             assert_eq!(entry.icon_shown(), shown, "{side}");
         }
+    }
+
+    #[test]
+    fn installations_allow_own_games_and_sources_are_blocked() {
+        let db = Database::in_memory().unwrap();
+        let hall = installations::add(&db, "hall").unwrap();
+        let foyer = installations::add(&db, "foyer").unwrap();
+        assert!(!own(&db, hall).unwrap());
+        let before = listing(&db, hall).unwrap();
+        assert!(!before.own && before.blocked.is_empty());
+        set_own(&db, "hall", true).unwrap();
+        assert!(own(&db, hall).unwrap());
+        assert!(!own(&db, foyer).unwrap());
+        assert!(matches!(
+            set_own(&db, "cellar", true),
+            Err(GameError::NoInstallation(_))
+        ));
+        let anna = block(&db, "Anna", "admin").unwrap();
+        block(&db, "bo/race", "admin").unwrap();
+        assert!(matches!(block(&db, "anna", "other"), Err(GameError::Blocked(s)) if s == "anna"));
+        assert!(matches!(
+            block(&db, "an na", "admin"),
+            Err(GameError::Source(_))
+        ));
+        let shown = blocked(&db).unwrap();
+        assert_eq!(
+            shown.iter().map(|b| b.source.as_str()).collect::<Vec<_>>(),
+            ["anna", "bo/race"]
+        );
+        assert_eq!(shown[0].admin, "admin");
+        // The captain gets both, and the version changes with them.
+        let after = listing(&db, hall).unwrap();
+        assert!(after.own);
+        assert_eq!(after.blocked, ["anna", "bo/race"]);
+        assert_ne!(after.version, before.version);
+        assert!(!listing(&db, foyer).unwrap().own);
+        unblock(&db, anna).unwrap();
+        assert!(matches!(unblock(&db, anna), Err(GameError::Unknown)));
+        assert_eq!(listing(&db, hall).unwrap().blocked, ["bo/race"]);
     }
 
     #[test]

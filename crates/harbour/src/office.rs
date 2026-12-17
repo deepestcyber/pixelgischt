@@ -153,11 +153,14 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             "/admin/installations/{name}/figurehead",
             post(set_figurehead),
         )
+        .route("/admin/installations/{name}/own", post(set_own))
         .route("/admin/games", get(games_page).post(add_game))
         .route("/admin/games/{id}/load", post(load_game))
         .route("/admin/games/{id}/icon", get(game_icon))
         .route("/admin/games/{id}/hidden", post(hide_game))
         .route("/admin/games/{id}/remove", post(remove_game))
+        .route("/admin/blocked", post(block_source))
+        .route("/admin/blocked/{id}/remove", post(unblock_source))
         .route("/admin/admins", get(admins_page).post(add_admin))
         .route("/admin/admins/{name}/remove", post(remove_admin))
         .route("/admin/password", get(password_page).post(change_password))
@@ -538,6 +541,9 @@ struct GamesPage<'a> {
     /// A new entry, as entered.
     reference: &'a str,
     following: bool,
+    /// The sources blocked (ADR 40), and a new one as entered.
+    blocked: Vec<games::Blocked>,
+    source: &'a str,
 }
 
 /// The games page, with `message` and a new entry as entered.
@@ -548,8 +554,20 @@ fn games_list(
     reference: &str,
     following: bool,
 ) -> Reply {
-    match games::all(&harbour.db) {
-        Ok(games) => Reply::page(
+    games_page_with(harbour, status, message, reference, following, "")
+}
+
+/// The games page, with a new blocked source as entered too.
+fn games_page_with(
+    harbour: &Harbour,
+    status: u16,
+    message: &str,
+    reference: &str,
+    following: bool,
+    source: &str,
+) -> Reply {
+    match (games::all(&harbour.db), games::blocked(&harbour.db)) {
+        (Ok(games), Ok(blocked)) => Reply::page(
             status,
             &GamesPage {
                 title: "Games",
@@ -557,9 +575,11 @@ fn games_list(
                 games,
                 reference,
                 following,
+                blocked,
+                source,
             },
         ),
-        Err(e) => trouble(e),
+        (Err(e), _) | (_, Err(e)) => trouble(e),
     }
 }
 
@@ -688,6 +708,79 @@ async fn remove_game(
             }
             Err(GameError::Db(e)) => trouble(e),
             Err(_) => not_here("No such game."),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct BlockForm {
+    source: String,
+}
+
+/// Blocks a source: no game may be brought from it (ADR 40).
+async fn block_source(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<BlockForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| match games::block(
+        &harbour.db,
+        &form.source,
+        &admin.name,
+    ) {
+        Ok(_) => {
+            harbour.games_changed();
+            Reply::see_other("/admin/games#blocked")
+        }
+        Err(GameError::Db(e)) => trouble(e),
+        Err(e) => games_page_with(harbour, 400, &e.to_string(), "", false, &form.source),
+    })
+    .await
+}
+
+/// Blocks source `id` no more.
+async fn unblock_source(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::unblock(&harbour.db, id) {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games#blocked")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such blocked source."),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OwnForm {
+    /// `yes` to allow players' own games; anything else forbids them.
+    own: String,
+}
+
+/// Lets the installation's players bring their own games, or not.
+async fn set_own(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    Form(form): Form<OwnForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::set_own(&harbour.db, &name, form.own == "yes") {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other(&installation_url(&name))
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such installation."),
         }
     })
     .await
@@ -974,6 +1067,8 @@ struct InstallationPage<'a> {
     /// Every game entered, and the figurehead's id.
     games: Vec<games::Entry>,
     figurehead: Option<i64>,
+    /// Whether its players bring their own games (ADR 40).
+    own: bool,
 }
 
 /// Installation `name`'s page: its captain's key, where sailors find the
@@ -997,9 +1092,13 @@ fn installation_page(
     };
     let address = harbour.lock().crews.get(&id).cloned();
     let live = crate::telemetry_of(harbour, id).map(|(t, age)| live::live(&t, age));
-    let (games, figurehead) = match (games::all(db), games::figurehead(db, id)) {
-        (Ok(games), Ok(figurehead)) => (games, figurehead.map(|f| f.id)),
-        (Err(e), _) | (_, Err(e)) => return trouble(e),
+    let (games, figurehead, own) = match (
+        games::all(db),
+        games::figurehead(db, id),
+        games::own(db, id),
+    ) {
+        (Ok(games), Ok(figurehead), Ok(own)) => (games, figurehead.map(|f| f.id), own),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return trouble(e),
     };
     let page = InstallationPage {
         title: format!("Installation {name}"),
@@ -1015,6 +1114,7 @@ fn installation_page(
         live,
         games,
         figurehead,
+        own,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)

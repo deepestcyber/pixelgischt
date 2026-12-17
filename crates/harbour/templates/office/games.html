@@ -65,4 +65,18 @@
 <button>Enter</button>
 </form>
 </details>
+<h2 id="blocked">Blocked sources</h2>
+<p>Where an installation lets players bring their own games, none comes from these: an owner blocks all its repositories. Games already in a lobby or running go on.</p>
+{%- for b in blocked %}
+<form method="post" action="/admin/blocked/{{ b.id }}/remove" class="blocked">
+<code>{{ b.source }}</code> <small>by {{ b.admin }}</small>
+<button class="secondary">Unblock</button>
+</form>
+{%- else %}
+<p>None.</p>
+{%- endfor %}
+<form method="post" action="/admin/blocked">
+<label>Block <input name="source" value="{{ source }}" placeholder="owner or owner/repo" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<button>Block</button>
+</form>
 {% endblock %}

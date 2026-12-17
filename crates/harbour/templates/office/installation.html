@@ -55,6 +55,18 @@
 <p><small>No games entered yet: <a href="/admin/games">Games</a>.</small></p>
 {%- endif %}
 </article>
+<article class="card">
+<header>Players' own games</header>
+{%- if own %}
+<p>Players may bring their own games from GitHub, but from the <a href="/admin/games#blocked">blocked sources</a>.</p>
+{%- else %}
+<p>Players play only the games on offer.</p>
+{%- endif %}
+<form method="post" action="/admin/installations/{{ name|urlencode }}/own">
+<input type="hidden" name="own" value="{% if own %}no{% else %}yes{% endif %}">
+<button class="secondary">{% if own %}Forbid them{% else %}Allow them{% endif %}</button>
+</form>
+</article>
 <h2>Displays</h2>
 {%- for d in displays %}
 <article class="card">

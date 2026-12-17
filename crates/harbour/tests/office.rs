@@ -1228,3 +1228,78 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         404
     );
 }
+
+#[test]
+fn admins_allow_own_games_and_block_sources() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    let token = hall.log_in(&base);
+    let own_url = format!("{base}/admin/installations/hall/own");
+    let block_url = format!("{base}/admin/blocked");
+    // Nobody but admins.
+    assert_eq!(post(&own_url, None, "own=yes").status, 403);
+    assert_eq!(post(&block_url, None, "source=anna").status, 403);
+    // Off at first.
+    assert_eq!(listed(&base, &token)["own"], false);
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        page.contains("Players play only the games on offer."),
+        "{page}"
+    );
+    assert_eq!(post(&own_url, Some(&session), "own=yes").status, 303);
+    assert_eq!(listed(&base, &token)["own"], true);
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(page.contains("Players may bring their own games"), "{page}");
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/cellar/own"),
+            Some(&session),
+            "own=yes"
+        )
+        .status,
+        404
+    );
+    // Blocked, as the captain gets them.
+    assert_eq!(post(&block_url, Some(&session), "source=Bo").status, 303);
+    assert_eq!(
+        post(&block_url, Some(&session), "source=anna%2Frace").status,
+        303
+    );
+    assert_eq!(
+        listed(&base, &token)["blocked"],
+        serde_json::json!(["anna/race", "bo"])
+    );
+    let games = get(&format!("{base}/admin/games"), Some(&session)).body;
+    assert!(
+        games.contains("<code>bo</code> <small>by anna</small>"),
+        "{games}"
+    );
+    // What does not do, and says why.
+    for (form, says) in [
+        ("source=bo", "bo is blocked already"),
+        ("source=an+na", "is not a GitHub owner"),
+        ("source=anna%2F..", "not a repository name"),
+    ] {
+        let refused = post(&block_url, Some(&session), form);
+        assert_eq!(refused.status, 400, "{form}");
+        assert!(refused.body.contains(says), "{says} in {}", refused.body);
+    }
+    // Unblocked.
+    let id = games
+        .split("action=\"/admin/blocked/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .expect("a form to unblock");
+    let unblock = format!("{base}/admin/blocked/{id}/remove");
+    assert_eq!(post(&unblock, Some(&session), "").status, 303);
+    assert_eq!(post(&unblock, Some(&session), "").status, 404);
+    assert_eq!(
+        listed(&base, &token)["blocked"].as_array().unwrap().len(),
+        1
+    );
+    // Forbidden again.
+    assert_eq!(post(&own_url, Some(&session), "own=no").status, 303);
+    assert_eq!(listed(&base, &token)["own"], false);
+}

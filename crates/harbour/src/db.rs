@@ -86,6 +86,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE games ADD COLUMN authors TEXT NOT NULL DEFAULT '';
     ALTER TABLE games ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
     ALTER TABLE games ADD COLUMN icon BLOB;",
+    // 7: players' own games (ADR 40, plan 0019 part 1): whether each
+    // installation allows them, and the sources blocked for all.
+    "ALTER TABLE installations ADD COLUMN own_games INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE blocked (
+        id INTEGER PRIMARY KEY,
+        source TEXT NOT NULL UNIQUE,
+        admin TEXT NOT NULL,
+        created INTEGER NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -178,7 +187,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["admins", "displays", "games", "installations", "sessions"]
+            [
+                "admins",
+                "blocked",
+                "displays",
+                "games",
+                "installations",
+                "sessions"
+            ]
         );
     }
 
@@ -264,6 +280,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (String::new(), String::new(), String::new(), None));
+    }
+
+    #[test]
+    fn installations_from_before_allow_no_own_games() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate(&mut connection, &MIGRATIONS[..6]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO installations (name, created) VALUES ('hall', 1)",
+                [],
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let own: bool = connection
+            .query_row("SELECT own_games FROM installations", [], |r| r.get(0))
+            .unwrap();
+        assert!(!own);
+        let blocked: i64 = connection
+            .query_row("SELECT COUNT(*) FROM blocked", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(blocked, 0);
     }
 
     #[test]
