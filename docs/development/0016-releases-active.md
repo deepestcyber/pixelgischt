@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 4 | CI: checks on every push, releases on tags | done |
 | 5 | harbour's module: Caddy buffers bodies | done |
 | 6 | The captain's NixOS module | done |
-| 7 | The sailors' NixOS module | open |
+| 7 | The sailors' NixOS module | done |
 | 8 | All three in one VM | open |
 | 9 | How to release, and 0.1.0 | open |
 
@@ -198,13 +198,23 @@ in and asks for its displays.
 
 ## 7. The sailors' NixOS module
 
-Status: open
+Status: done
 
 Goal: one machine runs any number of sailors as services.
 
 - `services.pixelgischt-sailor.instances.<name>`: harbour's URL for the
   installation, the name, extra arguments; one unit each, no state.
 - VM test: two instances start and look for their captain.
+
+Built: `nixosModules.sailor` with
+`services.pixelgischt-sailor.instances.<key>`: `harbour` (the crew URL
+of the installation), `name` (the key by default, checked as the sailor
+checks it), `connections` and `extraArgs`; each a service
+`pixelgischt-sailor-<key>` with a dynamic user, no state and harbour's
+hardening, `AF_UNIX` allowed for name lookups through nscd (the captain's
+module allows it too). VM test with harbour: two sailors, one with its
+own name and two connections, start with their names, keep asking
+harbour while no captain is registered, and keep running.
 
 ## 8. All three in one VM
 

@@ -414,6 +414,118 @@
           };
         };
 
+      # Sailors as services, any number on one machine, each following the
+      # captain that harbour names for its installation (ADR 29). They keep
+      # no state.
+      nixosModules.sailor =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.services.pixelgischt-sailor;
+          instance =
+            { name, ... }:
+            {
+              options = {
+                harbour = lib.mkOption {
+                  type = lib.types.str;
+                  example = "https://harbour.example.org/api/crew/hall";
+                  description = ''
+                    The URL where harbour names the installation's captain:
+                    harbour's, then `/api/crew/` and the installation.
+                  '';
+                };
+                name = lib.mkOption {
+                  type = lib.types.strMatching "[A-Za-z0-9._-]{1,24}";
+                  default = name;
+                  description = ''
+                    The name the captain counts the sailor's pixels under and
+                    shows in public: letters, digits, -, _ and ., at most 24.
+                  '';
+                };
+                connections = lib.mkOption {
+                  type = lib.types.ints.between 1 64;
+                  default = 1;
+                  description = "Connections to open to the display; some allow only one per host.";
+                };
+                extraArgs = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "More of the sailor's options; `sailor --help` lists them.";
+                };
+              };
+            };
+        in
+        {
+          options.services.pixelgischt-sailor = {
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.sailor;
+              description = "The sailor package.";
+            };
+
+            instances = lib.mkOption {
+              type = lib.types.attrsOf (lib.types.submodule instance);
+              default = { };
+              example = {
+                deck-1.harbour = "https://harbour.example.org/api/crew/hall";
+                deck-2.harbour = "https://harbour.example.org/api/crew/hall";
+              };
+              description = "The sailors, each a service `pixelgischt-sailor-NAME`.";
+            };
+          };
+
+          config.systemd.services = lib.mapAttrs' (
+            key: sailor:
+            lib.nameValuePair "pixelgischt-sailor-${key}" {
+              description = "pixelgischt sailor ${sailor.name}";
+              wantedBy = [ "multi-user.target" ];
+              wants = [ "network-online.target" ];
+              after = [ "network-online.target" ];
+              serviceConfig = {
+                ExecStart = "${lib.getExe cfg.package} ${
+                  lib.escapeShellArgs (
+                    [
+                      "--harbour"
+                      sailor.harbour
+                      "--name"
+                      sailor.name
+                      "--connections"
+                      (toString sailor.connections)
+                    ]
+                    ++ sailor.extraArgs
+                  )
+                }";
+                DynamicUser = true;
+                Restart = "on-failure";
+                RestartSec = 5;
+                NoNewPrivileges = true;
+                ProtectSystem = "strict";
+                ProtectHome = true;
+                PrivateTmp = true;
+                PrivateDevices = true;
+                ProtectKernelTunables = true;
+                ProtectKernelModules = true;
+                ProtectControlGroups = true;
+                # AF_UNIX for name lookups through nscd.
+                RestrictAddressFamilies = [
+                  "AF_INET"
+                  "AF_INET6"
+                  "AF_UNIX"
+                ];
+                RestrictNamespaces = true;
+                LockPersonality = true;
+                MemoryDenyWriteExecute = true;
+                SystemCallArchitectures = "native";
+                CapabilityBoundingSet = "";
+              };
+            }
+          ) cfg.instances;
+        };
+
       checks = forAll (pkgs: {
         # The checks before every commit (AGENTS.md), with the toolchain of
         # flake.lock; the workspace's tests run in its build.
@@ -504,6 +616,44 @@
                 "journalctl -u pixelgischt-captain | grep -q 'harbour lists no display'", timeout=60
             )
             machine.succeed("systemctl is-active pixelgischt-captain.service")
+          '';
+        };
+        # Two sailors on one machine, each its own service with its name,
+        # asking harbour for the captain of their installation.
+        sailor = pkgs.testers.runNixOSTest {
+          name = "pixelgischt-sailor";
+          nodes.machine = {
+            imports = [
+              self.nixosModules.harbour
+              self.nixosModules.sailor
+            ];
+            services.pixelgischt-harbour = {
+              enable = true;
+              forwarded = false;
+            };
+            services.pixelgischt-sailor.instances = {
+              deck-1.harbour = "http://127.0.0.1:8787/api/crew/hall";
+              deck-2 = {
+                harbour = "http://127.0.0.1:8787/api/crew/hall";
+                name = "Bo.2";
+                connections = 2;
+              };
+            };
+          };
+          testScript = ''
+            machine.wait_for_unit("pixelgischt-harbour.service")
+            machine.succeed("pixelgischt-harbour installation add hall")
+            for unit, name in [("deck-1", "deck-1"), ("deck-2", "Bo.2")]:
+                service = f"pixelgischt-sailor-{unit}.service"
+                machine.wait_for_unit(service)
+                machine.succeed(f"systemctl show -p ExecStart {service} | grep -q -- '--name {name}'")
+                # No captain has told harbour where it is: the sailor asks
+                # again and again, and keeps running.
+                machine.wait_until_succeeds(
+                    f"journalctl -u {service} | grep -q 'logging in at http://127.0.0.1:8787/api/crew/hall'"
+                )
+            machine.sleep(5)
+            machine.succeed("systemctl is-active pixelgischt-sailor-deck-1.service pixelgischt-sailor-deck-2.service")
           '';
         };
         # The archive unpacked: every binary is static and says the
