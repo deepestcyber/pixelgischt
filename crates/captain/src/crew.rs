@@ -134,6 +134,10 @@ struct Inner {
     tallied: u64,
     /// Sailors refused for their protocol version, by name.
     refused: BTreeMap<String, Refused>,
+    /// How often a sailor joined or left.
+    changes: u64,
+    /// When last, on the crew's clock.
+    changed: u64,
 }
 
 /// How long a sailor refused for its version is remembered (ADR 39).
@@ -217,6 +221,8 @@ impl Crew {
             },
         );
         inner.count(name, 0, 0, since);
+        inner.changes += 1;
+        inner.changed = now;
         inner.prune(now);
         let mut out = inner.rebalance();
         let mut state = inner.chart.shared();
@@ -238,7 +244,18 @@ impl Crew {
     pub fn leave(&self, id: SailorId) {
         let now = self.now();
         let mut inner = self.lock();
+        if inner.sailors.contains_key(&id) {
+            inner.changes += 1;
+            inner.changed = now;
+        }
         inner.leave(id, now);
+    }
+
+    /// How often a sailor joined or left, and when last, on the crew's
+    /// clock: soundings follow the changes (ADR 36).
+    pub fn changes(&self) -> (u64, u64) {
+        let inner = self.lock();
+        (inner.changes, inner.changed)
     }
 
     /// Sends `orders` as tick `n` to the sailors they concern. `weights`
@@ -627,6 +644,8 @@ mod tests {
     use super::*;
     use pixelgischt::Image;
     use pixelgischt::color::Color;
+    use std::thread;
+    use std::time::Duration;
 
     /// An image of `opaque` opaque pixels in a row.
     fn image(id: u32, opaque: u32) -> Order {
@@ -647,6 +666,23 @@ mod tests {
             t: 0,
             dark: false,
         }
+    }
+
+    #[test]
+    fn joining_and_leaving_are_counted_as_changes() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        assert_eq!(crew.changes(), (0, 0));
+        let joined = crew.join(1, "deck", Papers::ours());
+        let (changes, first) = crew.changes();
+        assert_eq!(changes, 1);
+        thread::sleep(Duration::from_millis(2));
+        crew.leave(joined.id);
+        let (changes, last) = crew.changes();
+        assert_eq!(changes, 2);
+        assert!(last > first);
+        // One that is gone already changes nothing.
+        crew.leave(joined.id);
+        assert_eq!(crew.changes(), (2, last));
     }
 
     #[test]

@@ -315,19 +315,25 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
     bridge.notice.about(quarters.about());
     let mut n = 0;
     // The first sounding at once, if any.
-    let mut sound_at = bridge
-        .soundings
-        .as_ref()
-        .and_then(|s| s.rules.every)
-        .map(|_| Instant::now());
+    let mut due = Due {
+        at: bridge
+            .soundings
+            .as_ref()
+            .and_then(|s| s.rules.every)
+            .map(|_| Instant::now()),
+        changes: bridge.crew.changes().0,
+    };
     while !bridge.stop.load(Ordering::Relaxed) {
         let wanted = quarters.wanted();
-        if let (Some(soundings), Some(at)) = (&bridge.soundings, sound_at)
-            && Instant::now() >= at
-            && quiet(quarters)
+        if let Some(soundings) = &bridge.soundings
+            && sounding_due(bridge, quarters, due)
         {
+            let changes = bridge.crew.changes().0;
             let shift = sound(bridge, quarters, soundings, &mut n);
-            sound_at = soundings.rules.every.map(|every| Instant::now() + every);
+            due = Due {
+                at: soundings.rules.every.map(|every| Instant::now() + every),
+                changes,
+            };
             n += 1;
             bridge.crew.order(n, vec![Order::Clear], &[]);
             if let Some(station) = shift {
@@ -336,9 +342,9 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
             continue;
         }
         let (shift, failed) = match &wanted {
-            Wanted::Hold { .. } => (hold(bridge, quarters, &wanted, sound_at), false),
+            Wanted::Hold { .. } => (hold(bridge, quarters, &wanted, due), false),
             Wanted::Figurehead { dir, .. } | Wanted::Game { dir, .. } => {
-                match voyage(bridge, quarters, &wanted, dir, &mut n, sound_at) {
+                match voyage(bridge, quarters, &wanted, dir, &mut n, due) {
                     Ok(shift) => (shift, false),
                     Err(over) => {
                         eprintln!("captain: {over}");
@@ -467,23 +473,33 @@ fn quiet(quarters: &Quarters) -> bool {
     status.phase == Phase::Free && status.queue.is_empty()
 }
 
-/// Whether a sounding is due at `at` and may be taken now.
-fn sounding_due(quarters: &Quarters, at: Option<Instant>) -> bool {
-    at.is_some_and(|at| Instant::now() >= at) && quiet(quarters)
+/// When the next sounding is due (ADR 36): at `at`, none if `None`, or
+/// earlier, once the crew has changed since it counted `changes` and then
+/// stayed the same for the rules' calm.
+#[derive(Clone, Copy, Debug)]
+struct Due {
+    at: Option<Instant>,
+    changes: u64,
+}
+
+/// Whether a sounding is due and may be taken now.
+fn sounding_due(bridge: &Bridge, quarters: &Quarters, due: Due) -> bool {
+    let (Some(soundings), Some(at)) = (&bridge.soundings, due.at) else {
+        return false;
+    };
+    let (changes, changed) = bridge.crew.changes();
+    let calm = u64::try_from(soundings.rules.calm.as_micros()).unwrap_or(u64::MAX);
+    let settled = changes != due.changes && bridge.crew.now().saturating_sub(changed) >= calm;
+    (Instant::now() >= at || settled) && quiet(quarters)
 }
 
 /// Waits while nothing is to run, until the quartermaster wants something,
-/// `stop` is set, a sounding is due at `sound_at` or the crew is to move:
+/// `stop` is set, a sounding is `due` or the crew is to move:
 /// then to where.
-fn hold(
-    bridge: &Bridge,
-    quarters: &mut Quarters,
-    wanted: &Wanted,
-    sound_at: Option<Instant>,
-) -> Option<Station> {
+fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted, due: Due) -> Option<Station> {
     while !bridge.stop.load(Ordering::Relaxed)
         && quarters.wanted() == *wanted
-        && !sounding_due(quarters, sound_at)
+        && !sounding_due(bridge, quarters, due)
     {
         if let Some(station) = hear(bridge, quarters, None, &mut 0) {
             return Some(station);
@@ -588,7 +604,7 @@ fn hear(
 }
 
 /// One run of game `dir`, until it is over, `stop` is set, the
-/// quartermaster wants another, a sounding is due at `sound_at` while the
+/// quartermaster wants another, a sounding is `due` while the
 /// figurehead runs, or the crew is to move: then to where. `n` is the tick
 /// counter, which goes on across runs.
 fn voyage(
@@ -597,7 +613,7 @@ fn voyage(
     wanted: &Wanted,
     dir: &Path,
     n: &mut u64,
-    sound_at: Option<Instant>,
+    due: Due,
 ) -> Result<Option<Station>, Over> {
     // Calls from before the game are not for it; a move is.
     if let Some(station) = hear(bridge, quarters, None, &mut 0) {
@@ -615,7 +631,7 @@ fn voyage(
             }
         }
     });
-    let sailed = sail(bridge, quarters, wanted, &mut to, &answers, n, sound_at);
+    let sailed = sail(bridge, quarters, wanted, &mut to, &answers, n, due);
     drop(to);
     end();
     let _ = reader.join();
@@ -629,7 +645,7 @@ fn sail(
     to: &mut impl Write,
     answers: &Receiver<Result<Option<Answer>, ProtocolError>>,
     n: &mut u64,
-    sound_at: Option<Instant>,
+    due: Due,
 ) -> Result<Option<Station>, Over> {
     let Bridge {
         crew,
@@ -699,8 +715,8 @@ fn sail(
             thread::sleep(wait);
         }
         // Behind: no catching up.
-        let (due, missed) = watch::next_tick(next + tick, Instant::now(), tick);
-        next = due;
+        let (at, missed) = watch::next_tick(next + tick, Instant::now(), tick);
+        next = at;
         watch.missed(missed);
         let began = Instant::now();
         let mut input = Vec::new();
@@ -712,7 +728,7 @@ fn sail(
             return Ok(None);
         }
         // The figurehead makes way for a sounding.
-        if matches!(wanted, Wanted::Figurehead { .. }) && sounding_due(quarters, sound_at) {
+        if matches!(wanted, Wanted::Figurehead { .. }) && sounding_due(bridge, quarters, due) {
             return Ok(None);
         }
         let events = quarters.take_events();
@@ -1832,6 +1848,7 @@ mod tests {
     fn quickly(every: Duration) -> sounding::Rules {
         sounding::Rules {
             every: Some(every),
+            calm: Duration::from_millis(50),
             settle: Duration::from_millis(20),
             samples: 100,
             ..sounding::Rules::default()
@@ -2095,5 +2112,124 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(taken.lock().unwrap().is_empty());
         });
+    }
+
+    /// Runs the bridge at the hall with soundings by `rules`, every pixel
+    /// ours, and `quarters`, while `check` looks on: at the crew, where the
+    /// calls go and the soundings taken.
+    fn sounding_while(
+        rules: sounding::Rules,
+        mut quarters: Quarters,
+        check: impl FnOnce(&Crew, &mpsc::Sender<Call>, &Mutex<Vec<Sounding>>),
+    ) {
+        let crew = Crew::new(Instant::now(), hall());
+        let (send, calls) = mpsc::channel();
+        let (notice, stop, taken) = (
+            Notice::new(),
+            AtomicBool::new(false),
+            Mutex::new(Vec::new()),
+        );
+        let plumb = fake(1e9, None);
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            scope.spawn(move || {
+                bridge_sounding(
+                    crew,
+                    &calls,
+                    notice,
+                    halt,
+                    &mut quarters,
+                    rules,
+                    plumb,
+                    taken,
+                );
+            });
+            check(crew, &send, taken);
+        });
+    }
+
+    #[test]
+    fn a_sailor_joining_or_leaving_brings_a_sounding_before_its_time() {
+        let quarters = alone(played("sound-joined", 10));
+        sounding_while(
+            quickly(Duration::from_secs(60)),
+            quarters,
+            |crew, _, taken| {
+                // The first, at start.
+                until_taken(taken, |t| t.len() == 1);
+                let joined = crew.join(1, "deck", Papers::ours());
+                until_taken(taken, |t| t.len() == 2);
+                crew.leave(joined.id);
+                until_taken(taken, |t| t.len() == 3);
+                // And no more while the crew stays the same.
+                thread::sleep(Duration::from_millis(300));
+                assert_eq!(taken.lock().unwrap().len(), 3);
+            },
+        );
+    }
+
+    #[test]
+    fn sailors_joining_one_after_another_bring_one_sounding() {
+        let quarters = alone(played("sound-one-by-one", 10));
+        let rules = sounding::Rules {
+            calm: Duration::from_millis(300),
+            ..quickly(Duration::from_secs(60))
+        };
+        sounding_while(rules, quarters, |crew, _, taken| {
+            until_taken(taken, |t| t.len() == 1);
+            let started = Instant::now();
+            let _joined: Vec<_> = (0..5)
+                .map(|seed| {
+                    thread::sleep(Duration::from_millis(100));
+                    crew.join(seed, "deck", Papers::ours())
+                })
+                .collect();
+            until_taken(taken, |t| t.len() == 2);
+            // Not before the crew was calm.
+            assert!(started.elapsed() >= Duration::from_millis(800));
+            thread::sleep(Duration::from_millis(600));
+            assert_eq!(taken.lock().unwrap().len(), 2);
+        });
+    }
+
+    #[test]
+    fn a_change_during_a_lobby_brings_a_sounding_after_it() {
+        let race = Berth {
+            offering: Offering {
+                settings: Vec::new(),
+                id: "race".into(),
+                name: "Race".into(),
+                players: [1, 3],
+                late: true,
+            },
+            dir: played("sound-after-race", 20),
+            about: About::default(),
+        };
+        let quarters = Quarters::new(
+            Some(played("sound-after-lobby", 10)),
+            vec![race],
+            Rules::default(),
+        );
+        sounding_while(
+            quickly(Duration::from_secs(60)),
+            quarters,
+            |crew, send, taken| {
+                until_taken(taken, |t| t.len() == 1);
+                send.send(Call::Aboard {
+                    player: 1,
+                    display: "hall".into(),
+                    name: "Anna".into(),
+                })
+                .unwrap();
+                send.send(request(1, Request::Open("race".into()))).unwrap();
+                thread::sleep(Duration::from_millis(100));
+                let _joined = crew.join(1, "deck", Papers::ours());
+                thread::sleep(Duration::from_millis(400));
+                assert_eq!(taken.lock().unwrap().len(), 1, "none during the lobby");
+                send.send(request(1, Request::Leave)).unwrap();
+                until_taken(taken, |t| t.len() == 2);
+            },
+        );
     }
 }

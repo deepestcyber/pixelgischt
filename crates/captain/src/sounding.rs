@@ -44,6 +44,9 @@ pub struct Rules {
     pub threshold: f64,
     /// From one sounding to the next; none to take none.
     pub every: Option<Duration>,
+    /// How long the crew stays the same after a sailor joined or left
+    /// before a sounding is due.
+    pub calm: Duration,
     /// How long each step is drawn before it is read.
     pub settle: Duration,
     /// Pixels read in each step.
@@ -57,6 +60,7 @@ impl Default for Rules {
         Rules {
             threshold: 0.35,
             every: Some(Duration::from_secs(15 * 60)),
+            calm: Duration::from_secs(10),
             settle: Duration::from_secs(2),
             samples: 400,
             timeout: pixelgischt::sounding::SAMPLE_TIMEOUT,

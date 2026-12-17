@@ -83,8 +83,8 @@ pub struct Config {
     /// Minutes from one sounding of the display to the next (ADR 36): while
     /// nothing is played, the crew draws a rectangle growing step by step
     /// in place of the figurehead, and the captain reads it back to find
-    /// how many pixels the crew keeps recognisable. The first at start; 0
-    /// takes none.
+    /// how many pixels the crew keeps recognisable. The first at start,
+    /// another 10 seconds after sailors last came or went; 0 takes none.
     #[arg(long, value_name = "MINUTES", default_value_t = 15)]
     pub sound_every: u64,
 

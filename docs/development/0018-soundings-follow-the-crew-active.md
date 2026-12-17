@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The rectangle as one sprite, by `Fill` | done |
-| 2 | A change of crew calls for a sounding | open |
+| 2 | A change of crew calls for a sounding | done |
 | 3 | No sailors, reach 0 | open |
 | 4 | The phones show the sailors | open |
 | 5 | The reach as a share of the display | open |
@@ -50,7 +50,7 @@ Goal: the sailors draw a sounding's rectangle at once, whatever its size.
 
 ## 2. A change of crew calls for a sounding
 
-Status: open
+Status: done
 
 Goal: the reach is measured again soon after sailors come or go.
 
@@ -63,6 +63,13 @@ Goal: the reach is measured again soon after sailors come or go.
 - Tests, with a short settling time: a sailor joining brings a sounding
   before the interval; several joining one after another bring one;
   none during a game, one after it; a sailor leaving brings one too.
+
+Built: `Crew::changes` counts joins and leaves and says when the last
+was; `sounding::Rules::calm` (10 s); the bridge's `Due` holds when the
+next sounding is due and the count at the last, and `sounding_due` asks
+both. Tests in `bridge`: joining and leaving each bring one, five
+joining 100 ms apart one after the calm, a sailor joining during a
+lobby none until the lobby ends; in `crew`, the count.
 
 ## 3. No sailors, reach 0
 
