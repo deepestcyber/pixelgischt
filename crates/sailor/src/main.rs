@@ -21,6 +21,7 @@ use sailor::captain::{self, Leave, Orders, Pace, Station};
 use sailor::clock::Clock;
 use sailor::config::Config;
 use sailor::fleet::Fleet;
+use sailor::keep::{self, Backoff, CAPTAIN_WAIT, MIN_WAIT, PANIC_WAIT};
 use sailor::mover::{self, Mover};
 use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF, Tally};
 use sailor::watch::Lateness;
@@ -28,7 +29,7 @@ use sailor::watch::Lateness;
 fn main() -> anyhow::Result<()> {
     let config = Config::parse();
     if let Some(url) = &config.harbour {
-        return follow(&config, &Course::Harbour(Harbour::new(url)));
+        follow(&config, &Course::Harbour(Harbour::new(url)));
     }
     match config.captain.clone() {
         Some(address) => follow(
@@ -86,7 +87,7 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
     let battery = Battery::new(sprites, painter, Color::BLACK);
     let broadsides = battery.broadsides();
     let pixels: usize = broadsides.iter().map(|b| b.pixel_count()).sum();
-    println!(
+    sailor::note!(
         "sailor: display {display} is {}x{}; {} sprite(s), {pixels} lines per round, \
          {} connection(s), seed {seed}",
         size.0,
@@ -105,58 +106,94 @@ fn standalone(config: &Config) -> anyhow::Result<()> {
         let frame_rate = config.frame_rate;
         let handle = thread::Builder::new()
             .name("mover".into())
-            .spawn(move || mover::run(mover, &fleet, frame_rate, &stop))
+            .spawn(move || {
+                // It cannot start over: what it moves went with it.
+                if let Err(message) = keep::guard(|| mover::run(mover, &fleet, frame_rate, &stop)) {
+                    sailor::warn!("sailor: the mover panicked: {message}; the sprites stand still");
+                }
+            })
             .context("starting the mover thread")?;
         handles.push(handle);
     }
     // Connections end only when stopped, which nothing does here.
-    join(handles)
+    join(handles);
+    Ok(())
 }
 
 /// Logs in to the captain and draws what it orders. When the captain goes,
 /// takes its sprites off the display and logs in again. When the crew
-/// moves, does the same at once, on the new display.
-fn follow(config: &Config, course: &Course) -> anyhow::Result<()> {
+/// moves, does the same at once, on the new display. Never returns
+/// (ADR 39): an error is logged and tried again, a panic too, after the
+/// crew is mustered anew, as what it held may be half done.
+fn follow(config: &Config, course: &Course) -> ! {
     let seed = config.seed.unwrap_or_else(rand::random);
     // What the sailor wrote, over all displays and stays.
     let tally = Arc::new(Tally::new());
     let mut crew: Option<Crew> = None;
+    let mut backoff = Backoff::new(MIN_WAIT, PANIC_WAIT);
     loop {
-        let clock = Instant::now();
-        let (link, captain, station) = log_in(course, seed, &config.name);
-        // The connections to the display stay while it stays the same, so
-        // they can still clear what an earlier captain had drawn.
-        if crew.as_ref().is_none_or(|crew| crew.station != station) {
-            if let Some(old) = crew.take() {
-                old.disband()?;
-            }
-            crew = Some(Crew::muster(config, station, seed, &tally)?);
-        }
-        let crew = crew.as_mut().expect("mustered above");
-        let tls = if link.is_tls() { "TLS" } else { "plain" };
-        println!(
-            "sailor: following captain {captain} ({tls}) as {}; display {} is {}x{}; \
-             {} connection(s), seed {seed}",
-            config.name,
-            crew.station.display,
-            crew.station.size.0,
-            crew.station.size.1,
-            config.connections
-        );
-        let left = crew.serve(&link, clock);
-        crew.orders.abandon(&mut crew.battery);
-        crew.battery.publish(&crew.fleet);
-        match left {
-            Ok(Leave::Closed) => println!("sailor: the captain closed the connection"),
+        let started = Instant::now();
+        let stayed = keep::guard(|| stay(config, course, seed, &tally, &mut crew));
+        match stayed {
+            Ok(Ok(Leave::Closed)) => sailor::note!("sailor: the captain closed the connection"),
             // Logging in again brings the new display, at once.
-            Ok(Leave::Moved(station)) => {
-                println!("sailor: the crew moves to display {}", station.display);
+            Ok(Ok(Leave::Moved(station))) => {
+                sailor::note!("sailor: the crew moves to display {}", station.display);
                 continue;
             }
-            Err(e) => eprintln!("sailor: {e:#}"),
+            Ok(Err(e)) => sailor::warn!("sailor: {e:#}"),
+            Err(message) => {
+                sailor::warn!("sailor: panicked: {message}; mustering the crew anew");
+                if let Some(old) = crew.take() {
+                    old.disband();
+                }
+            }
         }
-        thread::sleep(MIN_BACKOFF);
+        if started.elapsed() >= HEALTHY {
+            backoff.reset();
+        }
+        thread::sleep(backoff.wait());
     }
+}
+
+/// A stay that lasted this long counts as working: after it, waiting
+/// starts over at the shortest.
+const HEALTHY: Duration = Duration::from_secs(10);
+
+/// One stay with the captain: logs in, musters the crew for its display
+/// unless it is there already, and serves until the captain leaves.
+fn stay(
+    config: &Config,
+    course: &Course,
+    seed: u64,
+    tally: &Arc<Tally>,
+    crew: &mut Option<Crew>,
+) -> anyhow::Result<Leave> {
+    let clock = Instant::now();
+    let (link, captain, station) = log_in(course, seed, &config.name);
+    // The connections to the display stay while it stays the same, so
+    // they can still clear what an earlier captain had drawn.
+    if crew.as_ref().is_none_or(|crew| crew.station != station) {
+        if let Some(old) = crew.take() {
+            old.disband();
+        }
+        *crew = Some(Crew::muster(config, station, seed, tally)?);
+    }
+    let crew = crew.as_mut().expect("mustered above");
+    let tls = if link.is_tls() { "TLS" } else { "plain" };
+    sailor::note!(
+        "sailor: following captain {captain} ({tls}) as {}; display {} is {}x{}; \
+         {} connection(s), seed {seed}",
+        config.name,
+        crew.station.display,
+        crew.station.size.0,
+        crew.station.size.1,
+        config.connections
+    );
+    let left = crew.serve(&link, clock);
+    crew.orders.abandon(&mut crew.battery);
+    crew.battery.publish(&crew.fleet);
+    left
 }
 
 /// The sailor's side of a display: battery, fleet and the connections that
@@ -221,8 +258,13 @@ impl Crew {
                     lateness: &lateness,
                     fleet: &fleet,
                 };
-                if let Err(e) = captain::ping(&mut out, clock, &logs, &pinging) {
-                    eprintln!("sailor: pinging the captain: {e}");
+                match keep::guard(|| captain::ping(&mut out, clock, &logs, &pinging)) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => sailor::warn!("sailor: pinging the captain: {e}"),
+                    // The reading of orders falls silent and ends the stay.
+                    Err(message) => {
+                        sailor::warn!("sailor: pinging the captain panicked: {message}")
+                    }
                 }
             })
             .context("starting the ping thread")?;
@@ -245,14 +287,14 @@ impl Crew {
             pace,
         );
         stop.store(true, Ordering::Relaxed);
-        join(vec![pinger])?;
+        join(vec![pinger]);
         obeyed.context("following the captain")
     }
 
     /// Stops the connections to the display.
-    fn disband(self) -> anyhow::Result<()> {
+    fn disband(self) {
         self.stop.store(true, Ordering::Relaxed);
-        join(self.handles)
+        join(self.handles);
     }
 }
 
@@ -285,11 +327,23 @@ fn connections(
             Arc::clone(tally),
             Arc::clone(stop),
         );
-        let open = first.take();
+        let mut open = first.take();
         let handle = thread::Builder::new()
             .name(format!("connection-{index}"))
             .spawn(move || {
-                output::run_connection(&display, index, &fleet, aim, open, &tally, &stop)
+                let backoff = Backoff::new(MIN_WAIT, PANIC_WAIT);
+                keep::keep_going(&format!("connection {index}"), &stop, backoff, || {
+                    let aim = aim.clone();
+                    output::run_connection(
+                        &display,
+                        index,
+                        &fleet,
+                        aim,
+                        open.take(),
+                        &tally,
+                        &stop,
+                    );
+                });
             })
             .context("starting a connection thread")?;
         handles.push(handle);
@@ -297,18 +351,23 @@ fn connections(
     Ok(handles)
 }
 
-fn join(handles: Vec<JoinHandle<()>>) -> anyhow::Result<()> {
+/// Waits for the threads to end. Each catches its own panics; one that
+/// slips through is logged, not passed on.
+fn join(handles: Vec<JoinHandle<()>>) {
     for handle in handles {
-        handle
-            .join()
-            .map_err(|_| anyhow::anyhow!("a thread panicked"))?;
+        let name = handle.thread().name().unwrap_or("a thread").to_string();
+        if let Err(payload) = handle.join() {
+            sailor::warn!(
+                "sailor: {name} panicked: {}",
+                keep::panic_message(&*payload)
+            );
+        }
     }
-    Ok(())
 }
 
 /// Connects and asks for the display size, retrying until it works.
 fn connect_and_query(addr: &str) -> (TcpStream, (u32, u32)) {
-    retry(addr, "asking for its size", |addr| {
+    retry(addr, "asking for its size", MAX_BACKOFF, |addr| {
         let mut stream = display::connect(addr)?;
         let size = display::query_size(&mut stream)?;
         Ok((stream, size))
@@ -323,7 +382,7 @@ fn log_in(course: &Course, seed: u64, name: &str) -> (Link, String, Station) {
         Course::Captain { address, .. } => address.clone(),
         Course::Harbour(harbour) => harbour.url().to_string(),
     };
-    retry(&label, "logging in", |_| {
+    retry(&label, "logging in", CAPTAIN_WAIT, |_| {
         let (addr, pin) = course.bearing()?;
         let at = || format!("captain {addr}");
         let stream = TcpStream::connect(&addr).with_context(at)?;
@@ -342,14 +401,20 @@ fn log_in(course: &Course, seed: u64, name: &str) -> (Link, String, Station) {
     })
 }
 
-fn retry<T>(addr: &str, what: &str, mut attempt: impl FnMut(&str) -> anyhow::Result<T>) -> T {
-    let mut backoff = MIN_BACKOFF;
+/// Tries `attempt` until it works, without limit in time, waiting up to
+/// `longest` between tries.
+fn retry<T>(
+    addr: &str,
+    what: &str,
+    longest: Duration,
+    mut attempt: impl FnMut(&str) -> anyhow::Result<T>,
+) -> T {
+    let mut backoff = Backoff::new(MIN_BACKOFF, longest);
     loop {
         match attempt(addr) {
             Ok(ok) => return ok,
-            Err(e) => eprintln!("sailor: {what} at {addr}: {e:#}"),
+            Err(e) => sailor::warn!("sailor: {what} at {addr}: {e:#}"),
         }
-        thread::sleep(backoff);
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        thread::sleep(backoff.wait());
     }
 }

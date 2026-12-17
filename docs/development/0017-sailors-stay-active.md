@@ -17,7 +17,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Version 1 for the long run | done |
 | 2 | Each version's bytes fixed in tests | done |
-| 3 | The sailor never ends | open |
+| 3 | The sailor never ends | done |
 | 4 | Restarted from outside | open |
 | 5 | harbour shows the sailors' versions | open |
 | 6 | Docs and release notes | open |
@@ -79,7 +79,7 @@ test red.
 
 ## 3. The sailor never ends
 
-Status: open
+Status: done
 
 Goal: nothing in the sailor's own code stops it after it started.
 
@@ -97,6 +97,38 @@ Goal: nothing in the sailor's own code stops it after it started.
   panicking leads to a new login; a captain gone for longer than the
   longest wait is found again; the waits grow and stay within their
   bounds.
+
+Built: `sailor::keep` with `Backoff` (doubling, up to a fifth more by
+chance, reset after something worked), `guard` (catches a panic, gives
+what it said) and `keep_going` (starts a part over after a panic until
+it returns or is stopped). Each connection to the display runs under
+`keep_going`; the ping thread under `guard`, whose end ends the stay as
+silence does. `follow` never returns: one stay (login, muster, serve) is
+`stay`, run under `guard`; after a panic the crew is disbanded and
+mustered anew, as what it held may be half done; errors, a failed
+muster among them, are logged and tried again, waiting longer after
+stays shorter than 10 s. `join` logs a thread that panicked instead of
+failing. Logging in waits up to `CAPTAIN_WAIT`, 60 s; the display's
+connections keep their 5 s. The mover of the sailor without a captain
+cannot start over, as what it moves goes with it; its panic is logged
+and the sprites stand still.
+
+Found on the way: a sailor whose output nobody reads any more, as when
+the terminal it was started in is gone, died at its next `println!`,
+which panics on a failed write. Its lines now go through `note!` and
+`warn!`, which carry on. The test that starts a sailor with its pipes
+closed failed before.
+
+Tests: `keep`'s waits, bounds and chance, caught panics with their
+messages, a part started again until it returns and not after a stop;
+`tests/staying.rs` runs the sailor binary against a fake captain: it is
+refused, logs in again, the captain is gone for 3 s and comes back at
+the same address, welcomes it, leaves, and the sailor logs in again; and
+a sailor nobody listens to logs in twice and runs on. Not tested: a
+panic inside the binary, as nothing in it is known to panic and there
+is no way in to cause one; and a captain gone for more than a minute,
+which would make the test that long. The waits are bounded by the unit
+tests, and `retry` has no end.
 
 ## 4. Restarted from outside
 

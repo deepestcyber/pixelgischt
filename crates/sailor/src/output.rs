@@ -288,7 +288,7 @@ pub fn run_connection(
         let mut stream = match next.take().map_or_else(|| display::connect(display), Ok) {
             Ok(stream) => stream,
             Err(e) => {
-                eprintln!("sailor: connection {index}: connecting to {display}: {e}");
+                crate::warn!("sailor: connection {index}: connecting to {display}: {e}");
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
@@ -304,7 +304,7 @@ pub fn run_connection(
         if connected.elapsed() >= HEALTHY {
             backoff = MIN_BACKOFF;
         }
-        eprintln!("sailor: connection {index}: {e}");
+        crate::warn!("sailor: connection {index}: {e}");
         // What the failed write carried is lost with the connection; the
         // next one goes on with the following lines.
         thread::sleep(backoff);

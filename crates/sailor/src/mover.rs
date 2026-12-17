@@ -106,7 +106,7 @@ pub fn run(mut mover: Mover, fleet: &Fleet, frame_rate: u32, stop: &AtomicBool) 
         if now >= report {
             let times = mover.battery.take_times();
             if times.count > 0 {
-                println!(
+                crate::note!(
                     "sailor: {} re-render(s) in {} s, {:.2} ms on average, {:.2} ms at most",
                     times.count,
                     REPORT.as_secs(),

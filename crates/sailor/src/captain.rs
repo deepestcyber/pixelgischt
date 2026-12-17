@@ -348,7 +348,7 @@ fn report(clock: &Clock) {
         return;
     }
     if let Some(estimate) = clock.estimate() {
-        println!(
+        crate::note!(
             "sailor: captain's clock is {} µs ahead, ± {} µs",
             estimate.offset,
             estimate.round_trip / 2
