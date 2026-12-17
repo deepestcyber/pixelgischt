@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use pixelgischt::protocol::{TALLY_INTERVAL, check_sailor_name};
 use pixelgischt::quarters::{Phase, Status};
-use pixelgischt::stats::{MAX_SAILORS, MAX_TOTALS, Numbers, Sailor, Stats, Total};
+use pixelgischt::stats::{MAX_SAILORS, MAX_TOTALS, Numbers, Refused, Sailor, Stats, Total};
 use pixelgischt::telemetry::{Reach, Telemetry};
 
 use crate::crew::{Aboard, Crew, SailorId};
@@ -143,6 +143,8 @@ impl Rates {
                 let (pixels_per_second, bytes_per_second) = rate(samples);
                 Sailor {
                     name: aboard.name.clone(),
+                    protocol: aboard.papers.protocol,
+                    software: aboard.papers.software.clone(),
                     since: aboard.since,
                     pixels_per_second,
                     bytes_per_second,
@@ -189,13 +191,14 @@ pub fn numbers(scene: u64, sailors: &[Sailor], sounded: Option<(Option<Reach>, u
 
 /// The statistics to send: the first [`MAX_SAILORS`] sailors, and the
 /// [`MAX_TOTALS`] totals with the most pixels, the most first, with the
-/// crew's `numbers`.
+/// crew's `numbers` and the sailors `refused` for their version.
 pub fn gather(
     display: String,
     game: Option<String>,
     mut sailors: Vec<Sailor>,
     mut totals: Vec<Total>,
     numbers: Numbers,
+    refused: Vec<Refused>,
 ) -> Stats {
     sailors.truncate(MAX_SAILORS);
     totals.sort_by(|a, b| b.pixels.cmp(&a.pixels).then_with(|| a.name.cmp(&b.name)));
@@ -206,6 +209,7 @@ pub fn gather(
         sailors,
         totals,
         numbers,
+        refused,
     }
 }
 
@@ -239,7 +243,15 @@ pub fn run(
         }
         let game = game(&notice.read().status);
         let numbers = numbers(crew.scene(), &sailors, logbook.sounded());
-        notice.stats(gather(crew.station().name, game, sailors, totals, numbers));
+        let stats = gather(
+            crew.station().name,
+            game,
+            sailors,
+            totals,
+            numbers,
+            crew.refused(),
+        );
+        notice.stats(stats);
         notice.telemetry(Telemetry {
             numbers,
             ..logbook.telemetry(crew.watches())
@@ -385,6 +397,8 @@ mod tests {
     fn the_crews_numbers_sum_the_rates_and_tell_the_last_sounding() {
         let sailor = |pixels_per_second| Sailor {
             name: "a".into(),
+            protocol: 1,
+            software: "0.1.0".into(),
             since: 1,
             pixels_per_second,
             bytes_per_second: 1,
@@ -422,6 +436,8 @@ mod tests {
         let sailors = vec![
             Sailor {
                 name: "a".into(),
+                protocol: 1,
+                software: "0.1.0".into(),
                 since: 1,
                 pixels_per_second: 1,
                 bytes_per_second: 1,
@@ -429,7 +445,14 @@ mod tests {
             };
             MAX_SAILORS + 1
         ];
-        let stats = gather("hall".into(), None, sailors, totals, Numbers::default());
+        let stats = gather(
+            "hall".into(),
+            None,
+            sailors,
+            totals,
+            Numbers::default(),
+            Vec::new(),
+        );
         assert_eq!(stats.sailors.len(), MAX_SAILORS);
         assert_eq!(stats.totals.len(), MAX_TOTALS);
         assert_eq!(stats.totals[0].pixels, MAX_TOTALS as u64 + 4);

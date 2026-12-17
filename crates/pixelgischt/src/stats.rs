@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::check_sailor_name;
+use crate::protocol::{check_sailor_name, check_software};
 use crate::telemetry::Reach;
 
 /// Sailors logged in that are sent along, at most.
@@ -16,6 +16,9 @@ pub const MAX_TOTALS: usize = 200;
 
 /// The longest name of a display or a game that is sent along, in bytes.
 pub const MAX_LABEL: usize = 64;
+
+/// Sailors refused for their version that are sent along, at most.
+pub const MAX_REFUSED: usize = 50;
 
 /// The sailors' statistics, with the display played on and the game.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,29 @@ pub struct Stats {
     pub totals: Vec<Total>,
     /// The crew's numbers, as they are now.
     pub numbers: Numbers,
+    /// Sailors the captain refused for their protocol version lately
+    /// (ADR 39), the latest first.
+    pub refused: Vec<Refused>,
+}
+
+/// Why a sailor's protocol version was refused: older than the captain's
+/// minimum, or newer than its newest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Too {
+    Old,
+    New,
+}
+
+/// A sailor the captain refused for its protocol version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub name: String,
+    pub protocol: u32,
+    pub software: String,
+    pub too: Too,
+    /// When it was last refused, in seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// The crew's numbers (ADR 37): what the scene asks for, what the crew
@@ -51,6 +77,9 @@ pub struct Numbers {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sailor {
     pub name: String,
+    /// The protocol version it speaks and its release (ADR 39).
+    pub protocol: u32,
+    pub software: String,
     /// When it logged in, in seconds since the Unix epoch.
     pub since: u64,
     pub pixels_per_second: u64,
@@ -81,13 +110,21 @@ impl Stats {
         if self.totals.len() > MAX_TOTALS {
             return Err(format!("more than {MAX_TOTALS} totals"));
         }
+        if self.refused.len() > MAX_REFUSED {
+            return Err(format!("more than {MAX_REFUSED} refused sailors"));
+        }
         let labels = std::iter::once(&self.display).chain(&self.game);
         if labels.into_iter().any(|label| label.len() > MAX_LABEL) {
             return Err(format!("a display or game name over {MAX_LABEL} bytes"));
         }
         let names = self.sailors.iter().map(|s| &s.name);
-        for name in names.chain(self.totals.iter().map(|t| &t.name)) {
+        let names = names.chain(self.totals.iter().map(|t| &t.name));
+        for name in names.chain(self.refused.iter().map(|r| &r.name)) {
             check_sailor_name(name)?;
+        }
+        let software = self.sailors.iter().map(|s| &s.software);
+        for software in software.chain(self.refused.iter().map(|r| &r.software)) {
+            check_software(software)?;
         }
         Ok(())
     }
@@ -100,10 +137,22 @@ mod tests {
     fn sailor(name: &str) -> Sailor {
         Sailor {
             name: name.into(),
+            protocol: 1,
+            software: "0.1.0".into(),
             since: 1,
             pixels_per_second: 2,
             bytes_per_second: 3,
             sprites: 4,
+        }
+    }
+
+    fn refused(name: &str) -> Refused {
+        Refused {
+            name: name.into(),
+            protocol: 2,
+            software: "0.2.0".into(),
+            too: Too::New,
+            at: 5,
         }
     }
 
@@ -130,11 +179,19 @@ mod tests {
                 reach: Some(Reach::About(3)),
                 sounded: Some(4),
             },
+            refused: vec![refused("cy")],
         };
         assert_eq!(stats.check(), Ok(()));
         let json = serde_json::to_string(&stats).unwrap();
         assert!(
             json.contains(r#""numbers":{"scene":1,"rate":2,"reach":{"about":3},"sounded":4}"#),
+            "{json}"
+        );
+        assert!(
+            json.contains(r#""protocol":1,"software":"0.1.0""#)
+                && json.contains(
+                    r#""refused":[{"name":"cy","protocol":2,"software":"0.2.0","too":"new","at":5}]"#
+                ),
             "{json}"
         );
         assert_eq!(serde_json::from_str::<Stats>(&json).unwrap(), stats);
@@ -162,6 +219,28 @@ mod tests {
             },
             Stats {
                 display: "d".repeat(MAX_LABEL + 1),
+                ..stats.clone()
+            },
+            Stats {
+                sailors: vec![Sailor {
+                    software: "0.1 beta".into(),
+                    ..sailor("anna")
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                refused: vec![refused("<b>")],
+                ..stats.clone()
+            },
+            Stats {
+                refused: vec![Refused {
+                    software: String::new(),
+                    ..refused("cy")
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                refused: vec![refused("cy"); MAX_REFUSED + 1],
                 ..stats.clone()
             },
         ];

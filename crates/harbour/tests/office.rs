@@ -795,13 +795,13 @@ fn admins_watch_what_each_captain_measured() {
     let telemetry = r#"{"game_loop":{"ticks":30,"missed":3,"tick":{"median":1.5,"max":48.0},"helm":null,"calls":9},
         "phones":[{"player":2,"name":"<b>Bo</b>","received":60,"lost":1,"stale":0,"dropped":5,
           "delay":{"median":4.0,"max":250.0},"report":{"frames":60.0,"sent":60.0,"buffered":512,"rtt":31.0,"hidden":true}}],
-        "sailors":[{"name":"deck","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}],
+        "sailors":[{"name":"deck","protocol":1,"software":"0.1.0","watch":{"batches":15,"late_median":0.5,"late_max":12.0,"round":800.0}}],
         "sounding":{"display":"hall-wall","age":130,"threshold":0.35,
           "steps":[{"pixels":256,"share":0.97},{"pixels":512,"share":0.2}],"reach":{"about":380}},
         "numbers":{"scene":12000,"rate":800000,"reach":{"about":380},"sounded":130}}"#;
     assert_eq!(post_telemetry(&base, "no-captains-session", telemetry), 403);
     let hall = hall.log_in(&base);
-    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}],"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
+    let bad = r#"{"game_loop":null,"phones":[],"sailors":[{"name":"<b>","protocol":1,"software":"0.1.0","watch":{"batches":0,"late_median":0.0,"late_max":0.0,"round":null}}],"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
     assert_eq!(post_telemetry(&base, &hall, bad), 400);
     let bad = r#"{"game_loop":null,"phones":[],"sailors":[],
         "sounding":{"display":"<b>","age":0,"threshold":0.35,"steps":[],"reach":null},"numbers":{"scene":0,"rate":0,"reach":null,"sounded":null}}"#;
@@ -819,6 +819,7 @@ fn admins_watch_what_each_captain_measured() {
         "512 B",
         "was hidden",
         "<header>deck</header>",
+        "<dt>Version</dt><dd>0.1.0, protocol 1</dd>",
         "0.5 / 12 ms",
         "800 ms",
         "Sounding of hall-wall",

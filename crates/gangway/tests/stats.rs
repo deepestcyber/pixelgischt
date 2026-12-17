@@ -30,6 +30,7 @@ fn stats(pixels: u64) -> Stats {
             last: 2,
         }],
         numbers: pixelgischt::stats::Numbers::default(),
+        refused: vec![],
     }
 }
 

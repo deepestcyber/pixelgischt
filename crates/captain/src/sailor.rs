@@ -16,6 +16,8 @@ use pixelgischt::protocol::{
     read_frame_within, write_frame,
 };
 
+use pixelgischt::stats::Too;
+
 use crate::crew::{Crew, Joined, Papers, SailorId};
 use crate::logbook::Logbook;
 
@@ -25,18 +27,25 @@ use crate::logbook::Logbook;
 pub const MIN_PROTOCOL: u32 = 1;
 
 /// Whether a sailor speaking `protocol` is taken by a captain speaking
-/// `speaks`; when not, the reason, for the sailor to show.
-fn admit(protocol: u32, speaks: RangeInclusive<u32>) -> Result<(), String> {
+/// `speaks`; when not, whether it is too old or too new, and the reason,
+/// for the sailor to show.
+fn admit(protocol: u32, speaks: RangeInclusive<u32>) -> Result<(), (Too, String)> {
     let (min, max) = (*speaks.start(), *speaks.end());
     if protocol < min {
-        Err(format!(
-            "protocol version {protocol} is too old: this captain speaks {min} to {max}; \
-             update the sailor"
+        Err((
+            Too::Old,
+            format!(
+                "protocol version {protocol} is too old: this captain speaks {min} to {max}; \
+                 update the sailor"
+            ),
         ))
     } else if protocol > max {
-        Err(format!(
-            "protocol version {protocol} is too new: this captain speaks {min} to {max}; \
-             the sailor tries again until the captain is updated"
+        Err((
+            Too::New,
+            format!(
+                "protocol version {protocol} is too new: this captain speaks {min} to {max}; \
+                 the sailor tries again until the captain is updated"
+            ),
         ))
     } else {
         Ok(())
@@ -108,7 +117,12 @@ pub fn serve(
     else {
         return Err(SailorError::NoHello);
     };
-    if let Err(reason) = admit(protocol, MIN_PROTOCOL..=PROTOCOL) {
+    if let Err((too, reason)) = admit(protocol, MIN_PROTOCOL..=PROTOCOL) {
+        // Shown in harbour, so that its operator learns why it does not
+        // draw; only under a proper name and version.
+        if check_sailor_name(&name).is_ok() && check_software(&software).is_ok() {
+            crew.refuse(&name, Papers { protocol, software }, too);
+        }
         refuse(reason)?;
         return Err(SailorError::Version(protocol));
     }
@@ -471,12 +485,14 @@ mod tests {
         for protocol in 2..=4 {
             assert_eq!(admit(protocol, 2..=4), Ok(()), "{protocol}");
         }
-        let old = admit(1, 2..=4).unwrap_err();
+        let (too, old) = admit(1, 2..=4).unwrap_err();
+        assert_eq!(too, Too::Old);
         assert!(
             old.contains("version 1 is too old") && old.contains("2 to 4"),
             "{old}"
         );
-        let new = admit(5, 2..=4).unwrap_err();
+        let (too, new) = admit(5, 2..=4).unwrap_err();
+        assert_eq!(too, Too::New);
         assert!(
             new.contains("version 5 is too new") && new.contains("2 to 4"),
             "{new}"
@@ -499,7 +515,25 @@ mod tests {
                 Err(SailorError::Version(v)) if v == protocol
             ));
             assert_eq!(crew.totals().1, []);
+            // Remembered, for harbour to show.
+            let refused = crew.refused();
+            assert_eq!(
+                (refused.len(), refused[0].name.as_str(), refused[0].protocol),
+                (1, "deck", protocol)
+            );
+            let too = if why == "too old" { Too::Old } else { Too::New };
+            assert_eq!(refused[0].too, too);
         }
+    }
+
+    #[test]
+    fn a_sailor_refused_for_its_version_under_an_improper_name_is_not_remembered() {
+        let crew = crew();
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello_as(&mut sailor, PROTOCOL + 1, "<b>bold</b>");
+        assert!(matches!(next(&mut sailor), Order::Refused { .. }));
+        assert!(handle.join().unwrap().is_err());
+        assert_eq!(crew.refused(), []);
     }
 
     #[test]
@@ -578,7 +612,15 @@ mod tests {
         // The ping after it shows the tally was read.
         write_frame(&mut sailor, &Report::Ping { sent: 1 }).unwrap();
         while !matches!(next(&mut sailor), Order::Pong { .. }) {}
-        assert_eq!(crew.watches(), [("anna".to_string(), watch)]);
+        assert_eq!(
+            crew.watches(),
+            [pixelgischt::telemetry::Sailor {
+                name: "anna".into(),
+                protocol: PROTOCOL,
+                software: "0.1.0".into(),
+                watch
+            }]
+        );
         // And into the trace, under its name.
         let line = std::fs::read_to_string(&trace).unwrap();
         assert!(

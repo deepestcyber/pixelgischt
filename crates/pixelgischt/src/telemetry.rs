@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::display::check_name;
-use crate::protocol::{Watch, check_sailor_name};
+use crate::protocol::{Watch, check_sailor_name, check_software};
 use crate::quarters::MAX_PLAYER_NAME;
 use crate::stats::{MAX_SAILORS, Numbers};
 
@@ -123,10 +123,12 @@ pub struct PhoneReport {
     pub hidden: bool,
 }
 
-/// A sailor's last watch.
+/// A sailor's last watch, with its versions (ADR 39).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sailor {
     pub name: String,
+    pub protocol: u32,
+    pub software: String,
     pub watch: Watch,
 }
 
@@ -147,6 +149,7 @@ impl Telemetry {
         }
         for sailor in &self.sailors {
             check_sailor_name(&sailor.name)?;
+            check_software(&sailor.software)?;
         }
         if let Some(sounding) = &self.sounding {
             check_name(&sounding.display)?;
@@ -177,6 +180,8 @@ mod tests {
     fn sailor(name: &str) -> Sailor {
         Sailor {
             name: name.into(),
+            protocol: 1,
+            software: "0.1.0".into(),
             watch: Watch::default(),
         }
     }
@@ -230,6 +235,13 @@ mod tests {
             },
             Telemetry {
                 sailors: vec![sailor("<script>")],
+                ..telemetry.clone()
+            },
+            Telemetry {
+                sailors: vec![Sailor {
+                    software: "<script>0.1</script> x".into(),
+                    ..sailor("deck")
+                }],
                 ..telemetry.clone()
             },
             Telemetry {

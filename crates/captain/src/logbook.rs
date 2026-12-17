@@ -194,11 +194,11 @@ impl Logbook {
 
     /// The latest of everything, for harbour's office, with the `sailors`'
     /// last watches.
-    pub fn telemetry(&self, sailors: Vec<(String, Watch)>) -> Telemetry {
+    pub fn telemetry(&self, sailors: Vec<Sailor>) -> Telemetry {
         self.telemetry_at(sailors, Instant::now())
     }
 
-    fn telemetry_at(&self, sailors: Vec<(String, Watch)>, now: Instant) -> Telemetry {
+    fn telemetry_at(&self, sailors: Vec<Sailor>, now: Instant) -> Telemetry {
         let mut phones = lock(&self.phones);
         phones.retain(|_, (_, at)| now.saturating_duration_since(*at) < GONE);
         Telemetry {
@@ -207,7 +207,6 @@ impl Logbook {
             sailors: sailors
                 .into_iter()
                 .take(pixelgischt::stats::MAX_SAILORS)
-                .map(|(name, watch)| Sailor { name, watch })
                 .collect(),
             sounding: lock(&self.sounding).as_ref().map(|(sounding, at)| {
                 sounding.telemetry(now.saturating_duration_since(*at).as_secs())
@@ -506,8 +505,13 @@ mod tests {
             batches: 3,
             ..Watch::default()
         };
-        let telemetry =
-            logbook.telemetry_at(vec![("deck".into(), watch)], start + Duration::from_secs(2));
+        let deck = Sailor {
+            name: "deck".into(),
+            protocol: 1,
+            software: "0.1.0".into(),
+            watch,
+        };
+        let telemetry = logbook.telemetry_at(vec![deck.clone()], start + Duration::from_secs(2));
         assert_eq!(telemetry.game_loop.unwrap().ticks, 30);
         assert_eq!(
             telemetry.phones[0],
@@ -535,13 +539,7 @@ mod tests {
             (telemetry.phones[1].player, &telemetry.phones[1].name),
             (2, &None)
         );
-        assert_eq!(
-            telemetry.sailors,
-            [Sailor {
-                name: "deck".into(),
-                watch
-            }]
-        );
+        assert_eq!(telemetry.sailors, [deck]);
         // Phone 1 falls silent; phone 2 a little later.
         let later = logbook.telemetry_at(Vec::new(), start + Duration::from_secs(1) + GONE);
         let players: Vec<_> = later.phones.iter().map(|p| p.player).collect();

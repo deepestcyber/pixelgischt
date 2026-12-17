@@ -9,7 +9,7 @@ use axum::Router;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use pixelgischt::stats::Stats;
+use pixelgischt::stats::{Stats, Too};
 
 use crate::Harbour;
 use crate::displays::Display;
@@ -103,14 +103,25 @@ struct News {
     aboard: Vec<Aboard>,
     totals: Vec<Total>,
     crew: crate::telemetry::Crew,
+    refused: Vec<Refused>,
 }
 
 struct Aboard {
     name: String,
+    version: String,
     since: String,
     pixels: String,
     bytes: String,
     sprites: u32,
+}
+
+/// A sailor the captain refused for its version (ADR 39).
+struct Refused {
+    name: String,
+    version: String,
+    /// What its operator can do about it.
+    why: &'static str,
+    ago: String,
 }
 
 struct Total {
@@ -134,6 +145,7 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
             .iter()
             .map(|s| Aboard {
                 name: s.name.clone(),
+                version: crate::telemetry::version(&s.software, s.protocol),
                 since: span(now.saturating_sub(s.since)),
                 pixels: count(s.pixels_per_second),
                 bytes: count(s.bytes_per_second),
@@ -149,6 +161,19 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
                 bytes: count(t.bytes),
                 first: span(now.saturating_sub(t.first)),
                 last: span(now.saturating_sub(t.last)),
+            })
+            .collect(),
+        refused: stats
+            .refused
+            .iter()
+            .map(|r| Refused {
+                name: r.name.clone(),
+                version: crate::telemetry::version(&r.software, r.protocol),
+                why: match r.too {
+                    Too::Old => "too old for this captain: update the sailor",
+                    Too::New => "too new for this captain: it logs in once the captain is updated",
+                },
+                ago: span(now.saturating_sub(r.at)),
             })
             .collect(),
     });
@@ -181,7 +206,7 @@ fn span(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pixelgischt::stats::{Sailor, Total as Totals};
+    use pixelgischt::stats::{Refused, Sailor, Total as Totals};
 
     fn render(latest: Option<(Arc<Stats>, u64)>, now: u64) -> String {
         stats_page(latest, now).render().unwrap()
@@ -196,6 +221,8 @@ mod tests {
             game: Some("<Pirates & co>".into()),
             sailors: vec![Sailor {
                 name: "anna".into(),
+                protocol: 1,
+                software: "0.1.0".into(),
                 since: 1000,
                 pixels_per_second: 12_345,
                 bytes_per_second: 250_000,
@@ -214,6 +241,22 @@ mod tests {
                 reach: Some(pixelgischt::telemetry::Reach::Less(256)),
                 sounded: Some(55),
             },
+            refused: vec![
+                Refused {
+                    name: "cy".into(),
+                    protocol: 2,
+                    software: "0.2.0".into(),
+                    too: Too::New,
+                    at: 1000 + 3600,
+                },
+                Refused {
+                    name: "dee".into(),
+                    protocol: 0,
+                    software: "0.0.9".into(),
+                    too: Too::Old,
+                    at: 1000 + 3125,
+                },
+            ],
         };
         let page = render(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
         assert!(
@@ -234,6 +277,15 @@ mod tests {
             "<dt>Crew</dt><dd>812.3 k px/s</dd>",
             "<dt>Reach</dt><dd>under 256 px</dd>",
             "<dt>Sounded</dt><dd>1 min ago</dd>",
+            "<dt>Version</dt><dd>0.1.0, protocol 1</dd>",
+            "<h2>Refused</h2>",
+            "<header>cy</header>",
+            "<dt>Version</dt><dd>0.2.0, protocol 2</dd>",
+            "it logs in once the captain is updated",
+            "<dt>Last tried</dt><dd>2 min ago</dd>",
+            "<header>dee</header>",
+            "too old for this captain: update the sailor",
+            "<dt>Last tried</dt><dd>10 min ago</dd>",
         ] {
             assert!(page.contains(fact), "{fact}: {page}");
         }
@@ -245,6 +297,7 @@ mod tests {
         assert!(idle.contains("<dt>Scene</dt><dd>0 px</dd>"), "{idle}");
         assert!(idle.contains("<dt>Reach</dt><dd>–</dd>"));
         assert!(idle.contains("No sailor is logged in."));
+        assert!(!idle.contains("Refused"));
         assert!(idle.contains("Nothing sent yet."));
     }
 

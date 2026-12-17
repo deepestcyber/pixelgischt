@@ -49,13 +49,21 @@ fn a_sailor_tells_the_captain_how_it_keeps_up() {
     // late, and its round at the rate it wrote.
     let deadline = Instant::now() + Duration::from_secs(10);
     let watch = loop {
-        if let Some((_, watch)) = captain
+        if let Some(sailor) = captain
             .crew
             .watches()
             .into_iter()
-            .find(|(_, w)| w.batches > 0 && w.round.is_some())
+            .find(|s| s.watch.batches > 0 && s.watch.round.is_some())
         {
-            break watch;
+            // The real sailor, with its versions (ADR 39).
+            assert_eq!(
+                (sailor.protocol, sailor.software.as_str()),
+                (
+                    pixelgischt::protocol::PROTOCOL,
+                    pixelgischt::protocol::SOFTWARE
+                )
+            );
+            break sailor.watch;
         }
         assert!(Instant::now() < deadline, "no watch from the sailor");
         thread::sleep(Duration::from_millis(50));

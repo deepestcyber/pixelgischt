@@ -704,6 +704,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
         "game": "Pixel Pirates",
         "sailors": [{
             "name": "anna",
+            "protocol": 1,
+            "software": "0.1.0",
             "since": 1_765_000_000u64,
             "pixels_per_second": 1200,
             "bytes_per_second": 24000,
@@ -716,7 +718,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "first": 1_764_000_000u64,
             "last": 1_765_000_000u64
         }],
-        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null}
+        "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null},
+        "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}]
     });
     // Only gangway may post them.
     assert_eq!(post(&url, None, &stats.to_string()).0, 403);
@@ -734,10 +737,20 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(shown["numbers"]["scene"], 12000);
     assert!(page.contains("<dt>Scene</dt><dd>12.0 k px</dd>"), "{page}");
     assert!(page.contains("<dt>Crew</dt><dd>1.2 k px/s</dd>"));
+    // With the sailors' versions, and those refused for theirs (ADR 39).
+    assert!(
+        page.contains("<dt>Version</dt><dd>0.1.0, protocol 1</dd>"),
+        "{page}"
+    );
+    assert!(page.contains("<header>bo</header>") && page.contains("0.2.0, protocol 2"));
+    assert_eq!(shown["refused"][0]["too"], "new");
     assert!(get(&format!("{base}/"), None).1.contains("/stats"));
     // What does not fit is turned away, and the last good ones stay.
     let mut bad = stats.clone();
     bad["sailors"][0]["name"] = json!("<script>");
+    assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
+    let mut bad = stats.clone();
+    bad["sailors"][0]["software"] = json!("<b>0.1</b> x");
     assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
     assert_eq!(post(&url, Some(&session), "{}").0, 400);
     assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");

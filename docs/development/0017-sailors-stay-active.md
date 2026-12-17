@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Each version's bytes fixed in tests | done |
 | 3 | The sailor never ends | done |
 | 4 | Restarted from outside | done |
-| 5 | harbour shows the sailors' versions | open |
+| 5 | harbour shows the sailors' versions | done |
 | 6 | Docs and release notes | open |
 | 7 | The last release's sailor against the current captain | open |
 
@@ -154,7 +154,7 @@ running: a systemd user service with lingering, or a loop under
 
 ## 5. harbour shows the sailors' versions
 
-Status: open
+Status: done
 
 Goal: operators see what their sailor runs, and why a refused one does
 not draw.
@@ -168,6 +168,20 @@ not draw.
   new.
 - Tests in captain and harbour; the crew VM test checks the versions on
   the public page.
+
+Built: `stats::Sailor` and `telemetry::Sailor` carry `protocol` and
+`software`, checked with `check_software`; `Stats` has `refused`, at
+most `MAX_REFUSED` (50), each with name, versions, `Too::Old` or
+`Too::New` and when. `admit` says which; the captain remembers a sailor
+refused for its version in the crew, by name, the latest try only, for
+`REMEMBER_REFUSED` (ten minutes), and only under a proper name and
+software version. `Crew::watches` gives `telemetry::Sailor` with the
+versions. harbour shows `0.1.0, protocol 1` per sailor on `/stats` and
+in the office's live page, and on `/stats` a section "Refused", only
+when there are any, with what the operator can do: update the sailor,
+or wait for the captain's update. Leaving out the record in the captain
+turns its test red. The crew VM test finds both sailors with their
+versions on `/stats`.
 
 ## 6. Docs and release notes
 

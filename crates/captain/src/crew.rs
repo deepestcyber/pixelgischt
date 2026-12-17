@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
 use pixelgischt::protocol::{Order, Watch};
-use pixelgischt::stats::Total;
+use pixelgischt::stats::{MAX_REFUSED, Refused, Too, Total};
+use pixelgischt::telemetry;
 
 use crate::chart::Chart;
 
@@ -131,7 +132,12 @@ struct Inner {
     totals: BTreeMap<String, Total>,
     /// Counts the changes to `totals`.
     tallied: u64,
+    /// Sailors refused for their protocol version, by name.
+    refused: BTreeMap<String, Refused>,
 }
+
+/// How long a sailor refused for its version is remembered (ADR 39).
+pub const REMEMBER_REFUSED: u64 = 10 * 60;
 
 impl Crew {
     /// A crew without sailors yet, to draw on `station`.
@@ -325,14 +331,58 @@ impl Crew {
         }
     }
 
-    /// What the sailors logged in measured last, by name, the first to
-    /// log in first; those that said nothing yet are left out.
-    pub fn watches(&self) -> Vec<(String, Watch)> {
+    /// What the sailors logged in measured last, with their names and
+    /// versions, the first to log in first; those that said nothing yet
+    /// are left out.
+    pub fn watches(&self) -> Vec<telemetry::Sailor> {
         self.lock()
             .sailors
             .values()
-            .filter_map(|m| m.watch.map(|w| (m.name.clone(), w)))
+            .filter_map(|m| {
+                m.watch.map(|watch| telemetry::Sailor {
+                    name: m.name.clone(),
+                    protocol: m.papers.protocol,
+                    software: m.papers.software.clone(),
+                    watch,
+                })
+            })
             .collect()
+    }
+
+    /// The captain refused a sailor under `name` with `papers` for its
+    /// protocol version, `too` old or new; it is remembered for
+    /// [`REMEMBER_REFUSED`].
+    pub fn refuse(&self, name: &str, papers: Papers, too: Too) {
+        self.refuse_at(name, papers, too, unix_now());
+    }
+
+    fn refuse_at(&self, name: &str, papers: Papers, too: Too, now: u64) {
+        let mut inner = self.lock();
+        inner.refused.insert(
+            name.to_string(),
+            Refused {
+                name: name.to_string(),
+                protocol: papers.protocol,
+                software: papers.software,
+                too,
+                at: now,
+            },
+        );
+        inner.forget_refused(now);
+    }
+
+    /// The sailors refused for their version in the last
+    /// [`REMEMBER_REFUSED`], the latest first, at most [`MAX_REFUSED`].
+    pub fn refused(&self) -> Vec<Refused> {
+        self.refused_at(unix_now())
+    }
+
+    fn refused_at(&self, now: u64) -> Vec<Refused> {
+        let mut inner = self.lock();
+        inner.forget_refused(now);
+        let mut refused: Vec<Refused> = inner.refused.values().cloned().collect();
+        refused.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
+        refused
     }
 
     /// The sailors logged in, the first to log in first.
@@ -398,6 +448,22 @@ impl Crew {
 }
 
 impl Inner {
+    /// Forgets sailors refused longer ago than [`REMEMBER_REFUSED`], and
+    /// the oldest beyond [`MAX_REFUSED`].
+    fn forget_refused(&mut self, now: u64) {
+        self.refused
+            .retain(|_, r| now.saturating_sub(r.at) < REMEMBER_REFUSED);
+        while self.refused.len() > MAX_REFUSED {
+            let oldest = self
+                .refused
+                .values()
+                .min_by_key(|r| r.at)
+                .map(|r| r.name.clone())
+                .expect("more than none");
+            self.refused.remove(&oldest);
+        }
+    }
+
     /// Adds `pixels` and `bytes` to the totals of `name`, seen at `now`.
     fn count(&mut self, name: &str, pixels: u64, bytes: u64, now: u64) {
         let total = self
@@ -926,5 +992,50 @@ mod tests {
         crew.tally(anna.id, 1000, 1000);
         assert_eq!(crew.totals().1[0].pixels, 131);
         assert_eq!(crew.roster().len(), 2);
+    }
+
+    #[test]
+    fn sailors_refused_for_their_version_are_remembered_for_a_while() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        let papers = |protocol| Papers {
+            protocol,
+            software: format!("0.{protocol}.0"),
+        };
+        crew.refuse_at("cy", papers(2), Too::New, 1000);
+        crew.refuse_at("dee", papers(0), Too::Old, 1100);
+        // The latest first.
+        let names = |refused: Vec<Refused>| -> Vec<String> {
+            refused.into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(crew.refused_at(1200)), ["dee", "cy"]);
+        // Refused again: once, with its latest papers and time.
+        crew.refuse_at("cy", papers(3), Too::New, 1300);
+        let refused = crew.refused_at(1300);
+        assert_eq!(names(refused.clone()), ["cy", "dee"]);
+        assert_eq!((refused[0].protocol, refused[0].at), (3, 1300));
+        assert_eq!(refused[0].software, "0.3.0");
+        // Forgotten after ten minutes.
+        assert_eq!(
+            names(crew.refused_at(1100 + REMEMBER_REFUSED - 1)),
+            ["cy", "dee"]
+        );
+        assert_eq!(names(crew.refused_at(1100 + REMEMBER_REFUSED)), ["cy"]);
+        assert_eq!(crew.refused_at(1300 + REMEMBER_REFUSED), []);
+    }
+
+    #[test]
+    fn of_many_refused_sailors_the_latest_are_kept() {
+        let crew = Crew::new(Instant::now(), Station::default());
+        for i in 0..MAX_REFUSED as u64 + 5 {
+            let papers = Papers {
+                protocol: 9,
+                software: "9.0.0".into(),
+            };
+            crew.refuse_at(&format!("s{i}"), papers, Too::New, 1000 + i);
+        }
+        let refused = crew.refused_at(1100);
+        assert_eq!(refused.len(), MAX_REFUSED);
+        assert_eq!(refused[0].name, format!("s{}", MAX_REFUSED + 4));
+        assert!(refused.iter().all(|r| r.at >= 1005));
     }
 }

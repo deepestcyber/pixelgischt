@@ -106,6 +106,8 @@ pub struct Phone {
 
 pub struct Sailor {
     pub name: String,
+    /// Its release and protocol version: `0.1.0, protocol 1`.
+    pub version: String,
     pub batches: u32,
     pub late: String,
     pub round: String,
@@ -114,6 +116,11 @@ pub struct Sailor {
 /// Delay above a phone's baseline, in milliseconds, from which it is
 /// shown as trouble; a frame at 60 Hz is about 17.
 const LATE_PHONE: f32 = 100.0;
+
+/// A sailor's versions, as shown: `0.1.0, protocol 1` (ADR 39).
+pub fn version(software: &str, protocol: u32) -> String {
+    format!("{software}, protocol {protocol}")
+}
 
 /// `telemetry`, `age` seconds old, ready to show.
 pub fn live(telemetry: &Telemetry, age: u64) -> Live {
@@ -160,6 +167,7 @@ pub fn live(telemetry: &Telemetry, age: u64) -> Live {
             .iter()
             .map(|s| Sailor {
                 name: s.name.clone(),
+                version: version(&s.software, s.protocol),
                 batches: s.watch.batches,
                 late: if s.watch.batches == 0 {
                     "–".into()
@@ -272,6 +280,8 @@ mod tests {
             ],
             sailors: vec![telemetry::Sailor {
                 name: "deck".into(),
+                protocol: 1,
+                software: "0.1.0-rc.1".into(),
                 watch: Watch {
                     batches: 15,
                     late_median: 0.4,
@@ -325,6 +335,7 @@ mod tests {
             (deck.late.as_str(), deck.round.as_str()),
             ("0.4 / 12 ms", "850 ms")
         );
+        assert_eq!(deck.version, "0.1.0-rc.1, protocol 1");
         let s = live.sounding.unwrap();
         assert_eq!(
             (s.display.as_str(), s.taken.as_str(), s.threshold.as_str()),

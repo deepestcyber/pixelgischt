@@ -680,6 +680,16 @@
               machine.wait_until_succeeds(
                   "journalctl -u pixelgischt-captain | grep -q 'sounding of display hall'", timeout=120
               )
+              # Both sailors on harbour's public page, with their versions.
+              for deck in ["deck-1", "deck-2"]:
+                  machine.wait_until_succeeds(
+                      f"curl -sf http://127.0.0.1:8787/stats | grep -q '<header>{deck}</header>'",
+                      timeout=30,
+                  )
+              machine.succeed(
+                  "test $(curl -sf http://127.0.0.1:8787/stats"
+                  " | grep -c '<dt>Version</dt><dd>${version}, protocol 1</dd>') = 2"
+              )
             '';
           };
         # Two sailors on one machine, each its own service with its name,

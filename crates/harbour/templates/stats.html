@@ -28,6 +28,7 @@
 <article class="card">
 <header>{{ s.name }}</header>
 <dl class="facts">
+<dt>Version</dt><dd>{{ s.version }}</dd>
 <dt>For</dt><dd>{{ s.since }}</dd>
 <dt>Pixels/s</dt><dd>{{ s.pixels }}</dd>
 <dt>Bytes/s</dt><dd>{{ s.bytes }}</dd>
@@ -37,6 +38,19 @@
 {%- else %}
 <p>No sailor is logged in.</p>
 {%- endfor %}
+{%- if !news.refused.is_empty() %}
+<h2>Refused</h2>
+{%- for r in news.refused %}
+<article class="card">
+<header>{{ r.name }}</header>
+<dl class="facts">
+<dt>Version</dt><dd>{{ r.version }}</dd>
+<dt>Why</dt><dd><span class="warn">{{ r.why }}</span></dd>
+<dt>Last tried</dt><dd>{{ r.ago }} ago</dd>
+</dl>
+</article>
+{%- endfor %}
+{%- endif %}
 <h2>All time</h2>
 {%- for t in news.totals %}
 <article class="card">
