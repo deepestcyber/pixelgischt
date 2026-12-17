@@ -1,6 +1,6 @@
 # Soundings follow the crew
 
-Status: active
+Status: completed
 
 The large sizes of a sounding read 0 %: the rectangle was thousands of
 sprites, and the sailors took longer to draw it than the captain waited
