@@ -170,7 +170,12 @@ fn stay(
     crew: &mut Option<Crew>,
 ) -> anyhow::Result<Leave> {
     let clock = Instant::now();
-    let (link, captain, station) = log_in(course, seed, &config.name);
+    let (link, captain, station) = log_in(
+        course,
+        seed,
+        &config.name,
+        config.gang.as_deref().unwrap_or(""),
+    );
     // The connections to the display stay while it stays the same, so
     // they can still clear what an earlier captain had drawn.
     if crew.as_ref().is_none_or(|crew| crew.station != station) {
@@ -182,9 +187,14 @@ fn stay(
     let crew = crew.as_mut().expect("mustered above");
     let tls = if link.is_tls() { "TLS" } else { "plain" };
     sailor::note!(
-        "sailor: following captain {captain} ({tls}) as {}; display {} is {}x{}; \
+        "sailor: following captain {captain} ({tls}) as {}{}; display {} is {}x{}; \
          {} connection(s), seed {seed}",
         config.name,
+        config
+            .gang
+            .as_ref()
+            .map(|gang| format!(" of gang {gang}"))
+            .unwrap_or_default(),
         crew.station.display,
         crew.station.size.0,
         crew.station.size.1,
@@ -377,7 +387,7 @@ fn connect_and_query(addr: &str) -> (TcpStream, (u32, u32)) {
 /// Finds the captain on `course`, connects and logs in as `name`, retrying
 /// until it works: over TLS, taking the captain only with the key its pin
 /// names, or plain without a pin. With the captain's address.
-fn log_in(course: &Course, seed: u64, name: &str) -> (Link, String, Station) {
+fn log_in(course: &Course, seed: u64, name: &str, gang: &str) -> (Link, String, Station) {
     let label = match course {
         Course::Captain { address, .. } => address.clone(),
         Course::Harbour(harbour) => harbour.url().to_string(),
@@ -395,7 +405,7 @@ fn log_in(course: &Course, seed: u64, name: &str) -> (Link, String, Station) {
             Some(pin) => Link::to_captain(stream, pin).with_context(at)?,
             None => Link::plain(stream),
         };
-        let station = captain::login(&mut link.reader()?, &mut link.writer()?, seed, name)
+        let station = captain::login(&mut link.reader()?, &mut link.writer()?, seed, name, gang)
             .with_context(at)?;
         Ok((link, addr, station))
     })

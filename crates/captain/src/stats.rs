@@ -1,27 +1,13 @@
-//! The sailors' statistics (ADR 21): the totals per name kept in a file,
-//! so that a restarted captain carries on, and the live values sent to
-//! gangway for harbour's public page.
-//!
-//! The file is plain text, a line per name:
-//!
-//! ```text
-//! # pixelgischt sailor totals: name pixels bytes first last
-//! anna 1250000 25000000 1765000000 1765003600
-//! ```
-//!
-//! First and last seen are seconds since the Unix epoch. It is written
-//! through a temporary file and a rename, so a crash leaves the old one or
-//! the new one, never half of one.
+//! The sailors' statistics (ADR 21, ADR 43): the live values and the
+//! totals per display, name and gang since the captain started, sent to
+//! gangway for harbour, which keeps them over time.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pixelgischt::protocol::{TALLY_INTERVAL, check_sailor_name};
+use pixelgischt::protocol::TALLY_INTERVAL;
 use pixelgischt::quarters::{Phase, Status};
 use pixelgischt::stats::{MAX_SAILORS, MAX_TOTALS, Numbers, Refused, Sailor, Stats, Total};
 use pixelgischt::telemetry::{Reach, Telemetry};
@@ -30,86 +16,9 @@ use crate::crew::{Aboard, Crew, SailorId};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 
-/// The first line of the file.
-const HEADER: &str = "# pixelgischt sailor totals: name pixels bytes first last";
-
 /// The rates are taken over this long, so that tallies coming every few
 /// seconds give an even rate.
 pub const RATE_WINDOW: Duration = Duration::from_secs(10);
-
-#[derive(Debug, thiserror::Error)]
-pub enum StatsError {
-    #[error("reading {0}: {1}")]
-    Read(PathBuf, io::Error),
-    #[error("{0}, line {1}: {2}")]
-    Parse(PathBuf, usize, String),
-}
-
-/// The totals stored at `path`; none if there is no file yet.
-pub fn load(path: &Path) -> Result<Vec<Total>, StatsError> {
-    match fs::read_to_string(path) {
-        Ok(text) => parse(&text).map_err(|(line, e)| StatsError::Parse(path.into(), line, e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(StatsError::Read(path.into(), e)),
-    }
-}
-
-/// Stores `totals` at `path`, through a temporary file next to it.
-pub fn store(path: &Path, totals: &[Total]) -> io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(render(totals).as_bytes())?;
-        file.sync_all()?;
-    }
-    fs::rename(&temporary, path)
-}
-
-/// The file's text for `totals`.
-fn render(totals: &[Total]) -> String {
-    let mut text = format!("{HEADER}\n");
-    for t in totals {
-        text.push_str(&format!(
-            "{} {} {} {} {}\n",
-            t.name, t.pixels, t.bytes, t.first, t.last
-        ));
-    }
-    text
-}
-
-/// The totals in a file's text; on error the line, counted from 1.
-fn parse(text: &str) -> Result<Vec<Total>, (usize, String)> {
-    let mut totals: BTreeMap<String, Total> = BTreeMap::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let fail = |e: String| (n + 1, e);
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [name, pixels, bytes, first, last] = fields[..] else {
-            return Err(fail("expected name pixels bytes first last".into()));
-        };
-        check_sailor_name(name).map_err(fail)?;
-        let number = |s: &str| {
-            s.parse::<u64>()
-                .map_err(|_| fail(format!("{s:?} is no count")))
-        };
-        let total = Total {
-            name: name.to_string(),
-            pixels: number(pixels)?,
-            bytes: number(bytes)?,
-            first: number(first)?,
-            last: number(last)?,
-        };
-        if totals.insert(name.to_string(), total).is_some() {
-            return Err(fail(format!("{name} is there twice")));
-        }
-    }
-    Ok(totals.into_values().collect())
-}
 
 /// Pixels and bytes a second, per sailor, from the counts it said it sent
 /// in the last [`RATE_WINDOW`].
@@ -143,6 +52,7 @@ impl Rates {
                 let (pixels_per_second, bytes_per_second) = rate(samples);
                 Sailor {
                     name: aboard.name.clone(),
+                    gang: aboard.papers.gang.clone(),
                     protocol: aboard.papers.protocol,
                     software: aboard.papers.software.clone(),
                     since: aboard.since,
@@ -217,7 +127,11 @@ pub fn gather(
     refused: Vec<Refused>,
 ) -> Stats {
     sailors.truncate(MAX_SAILORS);
-    totals.sort_by(|a, b| b.pixels.cmp(&a.pixels).then_with(|| a.name.cmp(&b.name)));
+    totals.sort_by(|a, b| {
+        b.pixels
+            .cmp(&a.pixels)
+            .then_with(|| (&a.name, &a.gang, &a.display).cmp(&(&b.name, &b.gang, &b.display)))
+    });
     totals.truncate(MAX_TOTALS);
     let (game, source) = game.map_or((None, None), |(name, source)| (Some(name), source));
     Stats {
@@ -231,34 +145,13 @@ pub fn gather(
     }
 }
 
-/// Stores the crew's totals at `path`, as when the captain stops.
-pub fn store_totals(crew: &Crew, path: &Path) -> io::Result<()> {
-    store(path, &crew.totals().1)
-}
-
 /// Every [`TALLY_INTERVAL`] until `stop` is set: posts the statistics and
-/// the telemetry from `logbook` on `notice`, and stores the totals at
-/// `path`, if given, when they changed.
-pub fn run(
-    crew: &Crew,
-    notice: &Notice,
-    logbook: &Logbook,
-    path: Option<&Path>,
-    stop: &AtomicBool,
-) {
+/// the telemetry from `logbook` on `notice`.
+pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, stop: &AtomicBool) {
     let mut rates = Rates::new();
-    let mut stored = crew.totals().0;
     while !stop.load(Ordering::Relaxed) {
         let sailors = rates.sample(&crew.roster(), Instant::now());
-        let (tallied, totals) = crew.totals();
-        if let Some(path) = path
-            && tallied != stored
-        {
-            match store(path, &totals) {
-                Ok(()) => stored = tallied,
-                Err(e) => eprintln!("captain: storing the totals in {}: {e}", path.display()),
-            }
-        }
+        let (_, totals) = crew.totals();
         let game = game(&notice.read().status);
         let (width, height) = crew.station().size;
         let pixels = u64::from(width) * u64::from(height);
@@ -288,9 +181,12 @@ mod tests {
 
     fn total(name: &str, pixels: u64) -> Total {
         Total {
+            display: "hall".into(),
             name: name.into(),
+            gang: String::new(),
             pixels,
             bytes: pixels * 20,
+            sessions: 0,
             first: 1_765_000_000,
             last: 1_765_003_600,
         }
@@ -309,53 +205,17 @@ mod tests {
     }
 
     #[test]
-    fn totals_survive_the_file() {
-        let totals = vec![total("anna", 1_250_000), total("bo", 0)];
-        let text = render(&totals);
-        assert!(text.starts_with(HEADER));
-        assert_eq!(parse(&text), Ok(totals.clone()));
-        let dir = std::env::temp_dir().join(format!("captain-stats-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("totals");
-        assert_eq!(load(&path).unwrap(), []);
-        store(&path, &totals).unwrap();
-        assert_eq!(load(&path).unwrap(), totals);
-        store(&path, &totals[..1]).unwrap();
-        assert_eq!(load(&path).unwrap(), totals[..1]);
-        assert!(!dir.join("totals.tmp").exists());
-        fs::write(&path, "anna 1 2 3\n").unwrap();
-        assert!(matches!(load(&path), Err(StatsError::Parse(_, 1, _))));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_crews_totals_are_stored() {
-        let crew = Crew::new(Instant::now(), crate::crew::Station::default());
-        let anna = crew.join(1, "anna", Papers::ours());
-        crew.tally(anna.id, 30, 600);
-        let dir = std::env::temp_dir().join(format!("captain-store-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("totals");
-        store_totals(&crew, &path).unwrap();
-        let stored = load(&path).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(stored, crew.totals().1);
-        assert_eq!((stored[0].pixels, stored[0].bytes), (30, 600));
-    }
-
-    #[test]
-    fn broken_files_are_refused() {
-        for (text, line) in [
-            ("anna 1 2 3\n", 1),
-            ("# header\n\nanna 1 2 3 4 5\n", 3),
-            ("an<na 1 2 3 4\n", 1),
-            ("anna 1 -2 3 4\n", 1),
-            ("anna 1 2 3 x\n", 1),
-            ("anna 1 2 3 4\nanna 5 6 7 8\n", 2),
-        ] {
-            assert_eq!(parse(text).map_err(|(n, _)| n), Err(line), "{text:?}");
-        }
-        assert_eq!(parse("\n# nothing\n"), Ok(vec![]));
+    fn the_live_values_show_the_gang() {
+        let mut rates = Rates::new();
+        let in_gang = Aboard {
+            papers: Papers::in_gang("galley"),
+            ..aboard(1, 0)
+        };
+        let live = rates.sample(&[in_gang, aboard(2, 0)], Instant::now());
+        assert_eq!(
+            (live[0].gang.as_str(), live[1].gang.as_str()),
+            ("galley", "")
+        );
     }
 
     #[test]
@@ -425,6 +285,7 @@ mod tests {
     fn the_crews_numbers_sum_the_rates_and_tell_the_last_sounding() {
         let sailor = |pixels_per_second| Sailor {
             name: "a".into(),
+            gang: String::new(),
             protocol: 1,
             software: "0.1.0".into(),
             since: 1,
@@ -468,6 +329,7 @@ mod tests {
         let sailors = vec![
             Sailor {
                 name: "a".into(),
+                gang: String::new(),
                 protocol: 1,
                 software: "0.1.0".into(),
                 since: 1,

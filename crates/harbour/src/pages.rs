@@ -110,6 +110,8 @@ struct News {
 
 struct Aboard {
     name: String,
+    /// None for a sailor in no gang.
+    gang: Option<String>,
     version: String,
     since: String,
     pixels: String,
@@ -128,10 +130,18 @@ struct Refused {
 
 struct Total {
     name: String,
+    gang: Option<String>,
+    display: String,
+    sessions: u32,
     pixels: String,
     bytes: String,
     first: String,
     last: String,
+}
+
+/// A sailor's gang to show: none for an empty one.
+fn gang(gang: &str) -> Option<String> {
+    (!gang.is_empty()).then(|| gang.to_string())
 }
 
 /// The statistics page for `latest`, the statistics and their age in
@@ -148,6 +158,7 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
             .iter()
             .map(|s| Aboard {
                 name: s.name.clone(),
+                gang: gang(&s.gang),
                 version: crate::telemetry::version(&s.software, s.protocol),
                 since: span(now.saturating_sub(s.since)),
                 pixels: count(s.pixels_per_second),
@@ -160,6 +171,9 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
             .iter()
             .map(|t| Total {
                 name: t.name.clone(),
+                gang: gang(&t.gang),
+                display: t.display.clone(),
+                sessions: t.sessions,
                 pixels: count(t.pixels),
                 bytes: count(t.bytes),
                 first: span(now.saturating_sub(t.first)),
@@ -225,6 +239,7 @@ mod tests {
             source: Some("anna/games/pirates@0123456".into()),
             sailors: vec![Sailor {
                 name: "anna".into(),
+                gang: "galley".into(),
                 protocol: 1,
                 software: "0.1.0".into(),
                 since: 1000,
@@ -233,9 +248,12 @@ mod tests {
                 sprites: 3,
             }],
             totals: vec![Totals {
+                display: "hall".into(),
                 name: "anna".into(),
+                gang: "galley".into(),
                 pixels: 4_560_000,
                 bytes: 91_200_000,
+                sessions: 1,
                 first: 0,
                 last: 1000,
             }],
@@ -282,6 +300,9 @@ mod tests {
             "<dt>Bytes/s</dt><dd>250.0 k</dd>",
             "<dt>Sprites</dt><dd>3</dd>",
             "<dt>Pixels</dt><dd>4.56 M</dd>",
+            "<dt>Gang</dt><dd>galley</dd>",
+            "<dt>On</dt><dd>hall, 1 logged in</dd>",
+            "<h2>Since the captain started</h2>",
             "<dt>Bytes</dt><dd>91.20 M</dd>",
             r#"<dt>Scene</dt><dd><span class="warn">42.0 k px</span></dd>"#,
             "<dt>Crew</dt><dd>812.3 k px/s, 3 sailors</dd>",

@@ -79,6 +79,17 @@ pub fn check_sailor_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// Checks a sailor's gang (ADR 43): empty for none, else as a sailor's
+/// name.
+pub fn check_gang(gang: &str) -> Result<(), String> {
+    if gang.is_empty() {
+        return Ok(());
+    }
+    check_sailor_name(gang).map_err(|_| {
+        format!("gang {gang:?}: letters, digits, -, _ and ., 1 to {MAX_SAILOR_NAME} of them")
+    })
+}
+
 /// A map cell without a tile.
 pub const NO_TILE: u16 = u16::MAX;
 
@@ -117,13 +128,15 @@ pub const MAX_CELLS: usize = 1 << 20;
 pub enum Report {
     /// The first message, in this form for every protocol version
     /// (ADR 39): the one protocol version the sailor speaks, its seed,
-    /// `name` as [`check_sailor_name`] wants it and `software` as
-    /// [`check_software`] wants it.
+    /// `name` as [`check_sailor_name`] wants it, `software` as
+    /// [`check_software`] wants it, and `gang` as [`check_gang`] wants it,
+    /// empty for none (ADR 43).
     Hello {
         protocol: u32,
         seed: u64,
         name: String,
         software: String,
+        gang: String,
     },
     /// Asks for the time; `sent` is the sailor's own clock.
     Ping { sent: u64 },
@@ -584,6 +597,7 @@ mod tests {
             seed: u64::MAX,
             name: "deck-7".into(),
             software: SOFTWARE.into(),
+            gang: "galley".into(),
         });
         round_trip(Report::Ping { sent: 0 });
         round_trip(Report::Tally {
@@ -613,6 +627,17 @@ mod tests {
             &"n".repeat(MAX_SAILOR_NAME + 1),
         ] {
             assert!(check_sailor_name(name).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_gang_is_named_as_a_sailor_or_empty_for_none() {
+        for gang in ["", "galley", "Deck-7", &"n".repeat(MAX_SAILOR_NAME)] {
+            assert_eq!(check_gang(gang), Ok(()), "{gang}");
+        }
+        for gang in ["two words", "<b>", &"n".repeat(MAX_SAILOR_NAME + 1)] {
+            let error = check_gang(gang).unwrap_err();
+            assert!(error.starts_with("gang "), "{error}");
         }
     }
 
@@ -687,6 +712,7 @@ mod tests {
             seed: 1,
             name: "deck".into(),
             software: SOFTWARE.into(),
+            gang: String::new(),
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &hello).unwrap();

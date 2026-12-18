@@ -78,14 +78,6 @@ fn main() -> anyhow::Result<()> {
     let displays = Arc::new(Displays::new(list, |display| {
         display::survey(display).map_err(|e| e.to_string())
     }));
-    let stats_file = config.stats.clone();
-    let totals = match &stats_file {
-        Some(path) => stats::load(path)?,
-        None => {
-            println!("captain: no file for the sailors' totals; they last as long as the captain");
-            Vec::new()
-        }
-    };
     // With harbour, the games come from there, loaded from GitHub (ADR 30);
     // until they are, there are none and no figurehead.
     let stowage = Arc::new(Stowage::new());
@@ -259,7 +251,6 @@ fn main() -> anyhow::Result<()> {
         station.name, station.display, station.size.0, station.size.1, listen, config.input
     );
     let crew = Arc::new(Crew::new(Instant::now(), station));
-    crew.restore(totals);
     {
         let (crew, logbook, stop) = (Arc::clone(&crew), Arc::clone(&logbook), Arc::clone(&stop));
         // With harbour, every sailor gets the pin from there.
@@ -280,19 +271,11 @@ fn main() -> anyhow::Result<()> {
             .context("starting the muster thread")?;
     }
     {
-        let (crew, stats_file) = (Arc::clone(&crew), stats_file.clone());
         ctrlc::set_handler(move || {
             if let Some(dock) = &route
                 && let Err(e) = dock.close_route()
             {
                 eprintln!("captain: closing the dev route: {e}");
-            }
-            // The last tallies go to the file before the captain ends.
-            if let Some(path) = &stats_file {
-                match stats::store_totals(&crew, path) {
-                    Ok(()) => println!("captain: totals stored in {}", path.display()),
-                    Err(e) => eprintln!("captain: storing the totals in {}: {e}", path.display()),
-                }
             }
             std::process::exit(0);
         })
@@ -307,7 +290,7 @@ fn main() -> anyhow::Result<()> {
         );
         thread::Builder::new()
             .name("stats".into())
-            .spawn(move || stats::run(&crew, &notice, &logbook, stats_file.as_deref(), &stop))
+            .spawn(move || stats::run(&crew, &notice, &logbook, &stop))
             .context("starting the stats thread")?;
     }
     let launch = bridge::spawn(helm);

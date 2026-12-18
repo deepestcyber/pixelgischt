@@ -716,6 +716,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
         "game": "Pixel Pirates",
         "sailors": [{
             "name": "anna",
+            "gang": "galley",
             "protocol": 1,
             "software": "0.1.0",
             "since": 1_765_000_000u64,
@@ -724,9 +725,12 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "sprites": 3
         }],
         "totals": [{
+            "display": "hall",
             "name": "anna",
+            "gang": "galley",
             "pixels": 5_000_000u64,
             "bytes": 100_000_000u64,
+            "sessions": 1,
             "first": 1_764_000_000u64,
             "last": 1_765_000_000u64
         }],
@@ -744,6 +748,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(shown["age"], 0);
     assert_eq!(shown["game"], "Pixel Pirates");
     assert_eq!(shown["totals"][0]["pixels"], 5_000_000);
+    assert_eq!(shown["totals"][0]["gang"], "galley");
     let (_, page) = get(&format!("{base}/stats"), None);
     assert!(page.contains("Pixel Pirates") && page.contains("<header>anna</header>"));
     assert_eq!(shown["numbers"]["scene"], 12000);
@@ -763,6 +768,9 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
     let mut bad = stats.clone();
     bad["sailors"][0]["software"] = json!("<b>0.1</b> x");
+    assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
+    let mut bad = stats.clone();
+    bad["totals"][0]["gang"] = json!("<b>");
     assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
     assert_eq!(post(&url, Some(&session), "{}").0, 400);
     assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");

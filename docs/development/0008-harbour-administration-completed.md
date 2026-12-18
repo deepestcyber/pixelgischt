@@ -347,7 +347,7 @@ Status: done
 Goal: harbour keeps the sailors' totals.
 
 Taken out on 2026-12-18 into a plan of its own,
-[0024](0024-statistics-planned.md), as the statistics grew beyond a
+[0024](0024-statistics-active.md), as the statistics grew beyond a
 part: pixels over time, groups of sailors, a highscore, the games
 played. What follows is the part as it stood then.
 

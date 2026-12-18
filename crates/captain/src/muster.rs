@@ -323,6 +323,7 @@ mod tests {
             seed: 1,
             name: name.into(),
             software: SOFTWARE.into(),
+            gang: String::new(),
         };
         write_frame(&mut stream, &hello).unwrap();
         assert!(matches!(
@@ -407,6 +408,7 @@ mod tests {
             seed: 1,
             name: "late".into(),
             software: SOFTWARE.into(),
+            gang: String::new(),
         };
         write_frame(&mut late, &hello).unwrap();
         assert!(matches!(

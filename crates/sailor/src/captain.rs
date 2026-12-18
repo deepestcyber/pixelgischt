@@ -87,13 +87,14 @@ pub enum Leave {
     Moved(Station),
 }
 
-/// Logs in: says hello with `seed` and `name` and reads the captain's
-/// answer.
+/// Logs in: says hello with `seed`, `name` and `gang`, empty for none, and
+/// reads the captain's answer.
 pub fn login(
     input: &mut impl Read,
     out: &mut impl Write,
     seed: u64,
     name: &str,
+    gang: &str,
 ) -> Result<Station, CaptainError> {
     write_frame(
         out,
@@ -102,6 +103,7 @@ pub fn login(
             seed,
             name: name.to_string(),
             software: SOFTWARE.to_string(),
+            gang: gang.to_string(),
         },
     )?;
     out.flush().map_err(ProtocolError::from)?;
@@ -401,7 +403,14 @@ mod tests {
     #[test]
     fn login_says_hello_and_reads_the_welcome() {
         let mut sent = Vec::new();
-        let station = login(&mut &frames(&[welcome()])[..], &mut sent, 42, "deck").unwrap();
+        let station = login(
+            &mut &frames(&[welcome()])[..],
+            &mut sent,
+            42,
+            "deck",
+            "galley",
+        )
+        .unwrap();
         assert_eq!(
             read_frame::<Report>(&mut &sent[..]).unwrap(),
             Some(Report::Hello {
@@ -409,6 +418,7 @@ mod tests {
                 seed: 42,
                 name: "deck".into(),
                 software: env!("CARGO_PKG_VERSION").into(),
+                gang: "galley".into(),
             })
         );
         assert_eq!(
@@ -423,7 +433,7 @@ mod tests {
     #[test]
     fn login_fails_without_welcome() {
         let mut sink = Vec::new();
-        let mut attempt = |orders: &[Order]| login(&mut &frames(orders)[..], &mut sink, 1, "a");
+        let mut attempt = |orders: &[Order]| login(&mut &frames(orders)[..], &mut sink, 1, "a", "");
         assert!(matches!(attempt(&[]), Err(CaptainError::Closed)));
         assert!(matches!(
             attempt(&[Order::Tick { n: 0, t: 0 }]),
@@ -434,7 +444,7 @@ mod tests {
             Err(CaptainError::Refused(reason)) if reason == "old"
         ));
         assert!(matches!(
-            login(&mut &[1, 0, 0][..], &mut sink, 1, "a"),
+            login(&mut &[1, 0, 0][..], &mut sink, 1, "a", ""),
             Err(CaptainError::Protocol(ProtocolError::Truncated))
         ));
     }

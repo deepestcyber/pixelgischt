@@ -32,6 +32,8 @@ impl Sailor {
             "--plain",
             "--name",
             "deck",
+            "--gang",
+            "galley",
         ]);
         command
     }
@@ -92,6 +94,7 @@ fn hello(stream: &mut TcpStream) {
             },
             name: "deck".into(),
             software: SOFTWARE.into(),
+            gang: "galley".into(),
         })
     );
 }

@@ -46,6 +46,7 @@ fn watches_a_login_both_ways() {
         seed: 9,
         name: "deck".into(),
         software: "0.1.0".into(),
+        gang: "galley".into(),
     };
     write_frame(&mut &sailor, &hello).unwrap();
     let welcome: Option<Order> = read_frame(&mut &sailor).unwrap();
@@ -62,7 +63,7 @@ fn watches_a_login_both_ways() {
     assert_eq!(
         lines[0],
         format!(
-            "1 sailor  Hello {{ protocol: {PROTOCOL}, seed: 9, name: \"deck\", software: \"0.1.0\" }}"
+            "1 sailor  Hello {{ protocol: {PROTOCOL}, seed: 9, name: \"deck\", software: \"0.1.0\", gang: \"galley\" }}"
         )
     );
     assert_eq!(

@@ -65,7 +65,7 @@ fn the_sailor_knows_the_captains_clock() {
     let sailor_clock = Instant::now();
     let stream = TcpStream::connect(captain_addr).unwrap();
     stream.set_nodelay(true).unwrap();
-    let station = login(&mut &stream, &mut &stream, 1, "deck").unwrap();
+    let station = login(&mut &stream, &mut &stream, 1, "deck", "").unwrap();
     let painter = Painter {
         display: station.size,
         rng: Xoshiro256PlusPlus::seed_from_u64(1),

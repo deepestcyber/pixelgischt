@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use clap::{ArgGroup, Parser};
 use pixelgischt::login::{PIN, read_pin};
-use pixelgischt::protocol::check_sailor_name;
+use pixelgischt::protocol::{check_gang, check_sailor_name};
 
 /// Writes sprites to a Pixelflut display.
 #[derive(Debug, PartialEq, Parser)]
@@ -80,6 +80,12 @@ pub struct Config {
     )]
     pub name: String,
 
+    /// The gang the sailor sails in, whose pixels its own count for too
+    /// (ADR 43): as a name. Anyone naming a gang sails in it. Only for
+    /// following a captain.
+    #[arg(long, value_name = "NAME", value_parser = parse_gang)]
+    pub gang: Option<String>,
+
     /// Connections to open to the display. A display may allow only one per
     /// host; the sailor goes on with those that work.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=64))]
@@ -139,6 +145,15 @@ impl FromStr for Placement {
             y: number(y)?,
         })
     }
+}
+
+fn parse_gang(value: &str) -> Result<String, String> {
+    // Empty is no gang in `Hello`; here it is a mistake.
+    if value.is_empty() {
+        return Err("a gang needs a name".into());
+    }
+    check_gang(value)?;
+    Ok(value.to_string())
 }
 
 fn parse_name(value: &str) -> Result<String, String> {
@@ -285,8 +300,22 @@ mod tests {
         assert_eq!(config.name, "deck-7");
         assert!(parse(&["--captain", "c:1", "--plain", "--name", "two words"]).is_err());
         assert!(parse(&["--captain", "c:1", "--plain", "--name", ""]).is_err());
+        assert_eq!(config.gang, None);
         let long = "n".repeat(25);
         assert!(parse(&["--captain", "c:1", "--plain", "--name", &long]).is_err());
+    }
+
+    #[test]
+    fn a_gang_is_named_as_a_sailor() {
+        let at = ["--captain", "c:1", "--plain"];
+        let config = parse(&[&at[..], &["--gang", "galley"]].concat()).unwrap();
+        assert_eq!(config.gang.as_deref(), Some("galley"));
+        for bad in ["", "two words", &"n".repeat(25)] {
+            assert!(
+                parse(&[&at[..], &["--gang", bad]].concat()).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

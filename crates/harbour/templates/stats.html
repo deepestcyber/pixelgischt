@@ -28,6 +28,9 @@
 <article class="card">
 <header>{{ s.name }}</header>
 <dl class="facts">
+{%- if let Some(gang) = s.gang %}
+<dt>Gang</dt><dd>{{ gang }}</dd>
+{%- endif %}
 <dt>Version</dt><dd>{{ s.version }}</dd>
 <dt>For</dt><dd>{{ s.since }}</dd>
 <dt>Pixels/s</dt><dd>{{ s.pixels }}</dd>
@@ -51,11 +54,15 @@
 </article>
 {%- endfor %}
 {%- endif %}
-<h2>All time</h2>
+<h2>Since the captain started</h2>
 {%- for t in news.totals %}
 <article class="card">
 <header>{{ t.name }}</header>
 <dl class="facts">
+{%- if let Some(gang) = t.gang %}
+<dt>Gang</dt><dd>{{ gang }}</dd>
+{%- endif %}
+<dt>On</dt><dd>{{ t.display }}, {{ t.sessions }} logged in</dd>
 <dt>Pixels</dt><dd>{{ t.pixels }}</dd>
 <dt>Bytes</dt><dd>{{ t.bytes }}</dd>
 <dt>First seen</dt><dd>{{ t.first }} ago</dd>

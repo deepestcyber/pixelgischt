@@ -1,11 +1,11 @@
 # Statistics
 
-Status: planned
+Status: active
 
 harbour keeps the installation's statistics over time: each sailor's
 pixels by the minute, sailors in gangs, a highscore, the installation's
-throughput and the sailors active over time, and the games played as
-voyages
+throughput and the sailors active over time, every sounding of the
+display, and the games played as voyages
 ([ADR 43](../adr/0043-statistics-over-time-in-harbour-gangs-and-voyages.md)). Taken out of plan
 [0008](0008-harbour-administration-completed.md), part 8, on
 2026-12-18.
@@ -27,29 +27,44 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | Gangs: the sailor's option, `Hello`, counted by the captain | open |
+| 1 | Gangs: the sailor's option, `Hello`, counted by the captain | done |
 | 2 | yeoman in harbour: sailings, minutes, the captain's counts | open |
 | 3 | Voyages: the games played, reported and kept | open |
-| 4 | The public page: throughput, sailors active, highscore, voyages | open |
-| 5 | Expeditions and strikes in the office | open |
-| 6 | Docs, changelog, a check with many sailors on drydock | open |
+| 4 | Soundings: each one reported and kept | open |
+| 5 | The public page: throughput, sailors active, reach, highscore, voyages | open |
+| 6 | Expeditions and strikes in the office | open |
+| 7 | Docs, changelog, a check with many sailors on drydock | open |
 
 ## 1. Gangs: the sailor's option, `Hello`, counted by the captain
 
-Status: open
+Status: done
 
 Goal: a sailor sails in a gang, and the captain counts per sailor name
 and gang.
 
-- sailor: `--gang NAME` and `gang` in the TOML file, checked by the
-  rules of a sailor's name; `Hello` gains `gang`, empty for none;
+- sailor: `--gang NAME`, checked by the rules of a sailor's name; `Hello` gains `gang`, empty for none;
   protocol version 1 in place, its fixed bytes in the test move.
 - The captain: counts per display, sailor name and gang since its start,
-  with the sessions logged in; the live values show the gang. `--stats`,
-  `stats` in the TOML file and the totals file go.
+  with the sessions logged in; the live values show the gang. `--stats`
+  and the totals file go.
 - Tests: the option and its checks; `Hello`'s bytes; counting for two
   sailors of one name, of one gang, without one; the option `--stats`
   refused.
+
+Done. `Hello` ends with `gang`, empty for none, checked by
+`check_gang`: a sailor's name or empty; the captain refuses another
+with `Refused`. The sailor has no TOML file, so only `--gang NAME`,
+which refuses an empty name; the NixOS module for sailors gained
+`gang`, and the captain's lost `--stats`. The gang travels in the
+captain's `Papers` with protocol and software. `Crew` counts per
+display (the station's name), sailor name and gang since the captain
+started, no longer restored from a file; `Total` gained `display`,
+`gang` and `sessions`, the sailors of that name and gang logged in on
+the display drawn on now, and `Sailor` gained `gang`. harbour's page
+shows both, its totals under "Since the captain started", until part 4
+makes it anew. For part 2: the captain still sends at most 200 totals,
+those with the most pixels; harbour counting what grows needs all of
+them, or a sailor dropping out of the 200 stops counting.
 
 ## 2. yeoman in harbour: sailings, minutes, the captain's counts
 
@@ -64,11 +79,15 @@ lost but the minute it came in.
   installation, the captain's version, started, last report) with their
   last counts, and the minutes (installation, display, minute in UTC, sailor, gang;
   pixels, bytes, sessions); `/api/stats` adds what grew since the
-  sailing's last report to the minute it came in. The office's page of
+  sailing's last report to the minute it came in.
+- The scene: the captain reports the scene of what is shown with its
+  counts; harbour keeps per installation, display and minute its mean
+  and its highest over the reports of that minute. The office's page of
   an installation lists its last sailings with the captain's version.
 - Tests: a report repeated, a lost one, a new sailing, harbour started
   again between two reports, counts that shrink (taken as a new start of
-  that sailor), two displays; a sailing's version and times, a new
+  that sailor), two displays; the scene's mean and highest in a minute;
+  a sailing's version and times, a new
   version with a new sailing; sizes: four days of 20 sailors.
 
 ## 3. Voyages: the games played, reported and kept
@@ -88,22 +107,44 @@ how many, and how it ended.
 - Tests: a game played to its end, closed, restarted, failed; a voyage
   reported twice; a sailing gone silent.
 
-## 4. The public page: throughput, sailors active, highscore, voyages
+## 4. Soundings: each one reported and kept
+
+Status: open
+
+Goal: harbour keeps every sounding of the display (ADR 36), so that the
+reach can be drawn over time beside what the crew sent; added on
+2026-12-19.
+
+- The captain: reports each sounding once, by sailing id and its number
+  in the sailing: the display, when it was taken, the threshold, the
+  steps, the reach and the display's pixels, and the crew's rate and the
+  sailors logged in while it was taken; not the scene, as the display
+  shows only the rectangle measured then. Today the telemetry carries
+  only the last sounding, and only to the office.
+- harbour: migration for soundings; one row each, a sounding reported
+  twice kept once.
+- Tests: a sounding kept with its steps, rate and sailors; reported
+  twice; one without steps (no sailors); two displays.
+
+## 5. The public page: throughput, sailors active, reach, highscore, voyages
 
 Status: open
 
 Goal: anyone sees on the installation's page what was drawn and played.
 
 - The throughput and the sailors active over the last hour, day and
-  expedition, as SVG drawn by harbour; the highscore of sailors and gangs
+  expedition, as SVG drawn by harbour; the reach of the soundings over
+  the same stretch, with the scene per minute beside it, so that one
+  sees how much of the display the crew held against the fog and how
+  much the games asked for; the highscore of sailors and gangs
   for the last hour, today, each expedition, all time; today's voyages
   and per game how often and how long.
 - JSON for all of it; the minutes as CSV for a stretch of time.
 - Mobile first and in harbour's pixel style.
-- Tests: the queries on a known set of minutes and voyages; the page and
-  its JSON; a check in a browser.
+- Tests: the queries on a known set of minutes, soundings and voyages;
+  the page and its JSON; a check in a browser.
 
-## 5. Expeditions and strikes in the office
+## 6. Expeditions and strikes in the office
 
 Status: open
 
@@ -116,7 +157,7 @@ out of the ranking.
   the numbers; lifted again.
 - Tests: the forms, the rights, the highscore with a strike.
 
-## 6. Docs, changelog, a check with many sailors on drydock
+## 7. Docs, changelog, a check with many sailors on drydock
 
 Status: open
 

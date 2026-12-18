@@ -41,8 +41,9 @@ for the phones, through a dev route on pg.deepcyber.de. The game's files
 are read anew when a lobby opens for it; Ctrl+C stops everything.
 
 An installation with phones runs its captain with `--harbour` and its
-sailors with `--harbour` and `--name`; harbour's admins enter the
-installation, its displays and its games.
+sailors with `--harbour` and `--name`, and `--gang` for sailors that
+collect their pixels together; harbour's admins enter the installation,
+its displays and its games.
 
 ## Keeping a sailor running
 

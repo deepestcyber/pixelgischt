@@ -24,9 +24,12 @@ fn stats(pixels: u64) -> Stats {
         source: None,
         sailors: vec![],
         totals: vec![Total {
+            display: "hall".into(),
             name: "anna".into(),
+            gang: String::new(),
             pixels,
             bytes: pixels * 20,
+            sessions: 1,
             first: 1,
             last: 2,
         }],

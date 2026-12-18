@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{check_sailor_name, check_software};
+use crate::protocol::{check_gang, check_sailor_name, check_software};
 use crate::telemetry::Reach;
 
 /// Sailors logged in that are sent along, at most.
@@ -90,6 +90,8 @@ pub struct Numbers {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sailor {
     pub name: String,
+    /// Its gang, empty for none (ADR 43).
+    pub gang: String,
     /// The protocol version it speaks and its release (ADR 39).
     pub protocol: u32,
     pub software: String,
@@ -101,12 +103,19 @@ pub struct Sailor {
     pub sprites: u32,
 }
 
-/// What the sailors of one name sent over all their sessions.
+/// What the sailors of one name and gang sent on one display since the
+/// captain started (ADR 43).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Total {
+    /// The display, by its name.
+    pub display: String,
     pub name: String,
+    /// Empty for none.
+    pub gang: String,
     pub pixels: u64,
     pub bytes: u64,
+    /// Its sailors logged in now.
+    pub sessions: u32,
     /// First and last seen, in seconds since the Unix epoch.
     pub first: u64,
     pub last: u64,
@@ -126,7 +135,10 @@ impl Stats {
         if self.refused.len() > MAX_REFUSED {
             return Err(format!("more than {MAX_REFUSED} refused sailors"));
         }
-        let labels = std::iter::once(&self.display).chain(&self.game);
+        let displays = self.totals.iter().map(|t| &t.display);
+        let labels = std::iter::once(&self.display)
+            .chain(&self.game)
+            .chain(displays);
         if labels.into_iter().any(|label| label.len() > MAX_LABEL) {
             return Err(format!("a display or game name over {MAX_LABEL} bytes"));
         }
@@ -141,6 +153,10 @@ impl Stats {
         let names = names.chain(self.totals.iter().map(|t| &t.name));
         for name in names.chain(self.refused.iter().map(|r| &r.name)) {
             check_sailor_name(name)?;
+        }
+        let gangs = self.sailors.iter().map(|s| &s.gang);
+        for gang in gangs.chain(self.totals.iter().map(|t| &t.gang)) {
+            check_gang(gang)?;
         }
         let software = self.sailors.iter().map(|s| &s.software);
         for software in software.chain(self.refused.iter().map(|r| &r.software)) {
@@ -157,6 +173,7 @@ mod tests {
     fn sailor(name: &str) -> Sailor {
         Sailor {
             name: name.into(),
+            gang: "galley".into(),
             protocol: 1,
             software: "0.1.0".into(),
             since: 1,
@@ -178,9 +195,12 @@ mod tests {
 
     fn total(name: &str) -> Total {
         Total {
+            display: "hall".into(),
             name: name.into(),
+            gang: String::new(),
             pixels: 1,
             bytes: 2,
+            sessions: 1,
             first: 3,
             last: 4,
         }
@@ -263,6 +283,27 @@ mod tests {
             },
             Stats {
                 refused: vec![refused("<b>")],
+                ..stats.clone()
+            },
+            Stats {
+                sailors: vec![Sailor {
+                    gang: "two words".into(),
+                    ..sailor("anna")
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                totals: vec![Total {
+                    gang: "<b>".into(),
+                    ..total("anna")
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                totals: vec![Total {
+                    display: "d".repeat(MAX_LABEL + 1),
+                    ..total("anna")
+                }],
                 ..stats.clone()
             },
             Stats {

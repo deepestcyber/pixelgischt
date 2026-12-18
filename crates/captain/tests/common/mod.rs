@@ -352,7 +352,7 @@ impl Sailor {
     pub fn new(captain: SocketAddr, seed: u64) -> Sailor {
         let stream = TcpStream::connect(captain).unwrap();
         stream.set_nodelay(true).unwrap();
-        let station = login(&mut &stream, &mut &stream, seed, "deck").unwrap();
+        let station = login(&mut &stream, &mut &stream, seed, "deck", "").unwrap();
         let painter = Painter {
             display: station.size,
             rng: Xoshiro256PlusPlus::seed_from_u64(seed),

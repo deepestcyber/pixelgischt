@@ -111,11 +111,6 @@ pub struct Config {
         value_parser = clap::value_parser!(u32).range(1..=100))]
     pub sound_threshold: u32,
 
-    /// A file to keep the sailors' totals in, so that they outlast the
-    /// captain. By default they are kept only while it runs.
-    #[arg(long, value_name = "FILE")]
-    pub stats: Option<PathBuf>,
-
     /// A file to write what the captain measures to, as lines of JSON, to
     /// read a game night afterwards (ADR 34): every phone, the game loop and
     /// every sailor, once a second or so. Appended to. By default none.
@@ -346,7 +341,6 @@ mod tests {
         assert_eq!(config.announce_phones, None);
         assert_eq!(config.key, None);
         assert_eq!(config.command, None);
-        assert_eq!(config.stats, None);
         let rules = config.soundings();
         assert_eq!(rules.threshold, 0.35);
         assert_eq!(rules.every, Some(std::time::Duration::from_secs(900)));
@@ -369,8 +363,6 @@ mod tests {
             "/opt/helm",
             "--input",
             "0.0.0.0:3",
-            "--stats",
-            "/var/totals",
             "--trace",
             "/var/trace.jsonl",
             "--key",
@@ -398,7 +390,6 @@ mod tests {
                 announce: None,
                 announce_phones: None,
                 dev: None,
-                stats: Some("/var/totals".into()),
                 trace: Some("/var/trace.jsonl".into()),
                 key: Some("/etc/captain.key".into()),
                 sound_every: 0,
@@ -411,6 +402,8 @@ mod tests {
         for wrong in ["0", "101"] {
             assert!(parse(&["--sound-threshold", wrong]).is_err(), "{wrong}");
         }
+        // The totals are harbour's to keep (ADR 43).
+        assert!(parse(&["--stats", "/var/totals"]).is_err());
         assert_eq!(
             parse(&["--key", "k", "key"]).unwrap().command,
             Some(Command::Key)

@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use pixelgischt::link::Link;
 use pixelgischt::protocol::{
-    MAX_REPORT, Order, PROTOCOL, ProtocolError, Report, check_sailor_name, check_software,
-    read_frame_within, write_frame,
+    MAX_REPORT, Order, PROTOCOL, ProtocolError, Report, check_gang, check_sailor_name,
+    check_software, read_frame_within, write_frame,
 };
 
 use pixelgischt::stats::Too;
@@ -67,6 +67,8 @@ pub enum SailorError {
     Name(String),
     #[error("{0}")]
     Software(String),
+    #[error("{0}")]
+    Gang(String),
     #[error("the sailor said Hello again")]
     HelloAgain,
     #[error("the crew is full")]
@@ -113,6 +115,7 @@ pub fn serve(
         seed,
         name,
         software,
+        gang,
     }) = read_frame_within::<Report>(&mut input, MAX_REPORT).map_err(silence)?
     else {
         return Err(SailorError::NoHello);
@@ -120,8 +123,19 @@ pub fn serve(
     if let Err((too, reason)) = admit(protocol, MIN_PROTOCOL..=PROTOCOL) {
         // Shown in harbour, so that its operator learns why it does not
         // draw; only under a proper name and version.
-        if check_sailor_name(&name).is_ok() && check_software(&software).is_ok() {
-            crew.refuse(&name, Papers { protocol, software }, too);
+        if check_sailor_name(&name).is_ok()
+            && check_software(&software).is_ok()
+            && check_gang(&gang).is_ok()
+        {
+            crew.refuse(
+                &name,
+                Papers {
+                    protocol,
+                    software,
+                    gang,
+                },
+                too,
+            );
         }
         refuse(reason)?;
         return Err(SailorError::Version(protocol));
@@ -134,13 +148,25 @@ pub fn serve(
         refuse(reason.clone())?;
         return Err(SailorError::Software(reason));
     }
+    if let Err(reason) = check_gang(&gang) {
+        refuse(reason.clone())?;
+        return Err(SailorError::Gang(reason));
+    }
     if !board() {
         refuse("the crew is full; try again later".into())?;
         return Err(SailorError::Full);
     }
     // Joined first, so that a move of the crew after the welcome reaches
     // the sailor.
-    let joined = crew.join(seed, &name, Papers { protocol, software });
+    let joined = crew.join(
+        seed,
+        &name,
+        Papers {
+            protocol,
+            software,
+            gang,
+        },
+    );
     let welcomed = {
         let mut out = lock(&out);
         let station = &joined.station;
@@ -361,6 +387,10 @@ mod tests {
     }
 
     fn hello_with(sailor: &mut TcpStream, protocol: u32, name: &str, software: &str) {
+        hello_in(sailor, protocol, name, software, "");
+    }
+
+    fn hello_in(sailor: &mut TcpStream, protocol: u32, name: &str, software: &str, gang: &str) {
         write_frame(
             sailor,
             &Report::Hello {
@@ -368,6 +398,7 @@ mod tests {
                 seed: 1,
                 name: name.into(),
                 software: software.into(),
+                gang: gang.into(),
             },
         )
         .unwrap();
@@ -557,7 +588,7 @@ mod tests {
         let crew = crew();
         let stop = Arc::new(AtomicBool::new(false));
         let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::clone(&stop));
-        hello_with(&mut sailor, PROTOCOL, "deck", "0.1.0-rc.1");
+        hello_in(&mut sailor, PROTOCOL, "deck", "0.1.0-rc.1", "galley");
         assert!(matches!(next(&mut sailor), Order::Welcome { .. }));
         while crew.sailors() == 0 {
             thread::sleep(Duration::from_millis(1));
@@ -566,9 +597,10 @@ mod tests {
         assert_eq!(
             (
                 roster[0].papers.protocol,
-                roster[0].papers.software.as_str()
+                roster[0].papers.software.as_str(),
+                roster[0].papers.gang.as_str()
             ),
-            (PROTOCOL, "0.1.0-rc.1")
+            (PROTOCOL, "0.1.0-rc.1", "galley")
         );
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap().unwrap();
@@ -581,6 +613,19 @@ mod tests {
         hello_as(&mut sailor, PROTOCOL, "<b>bold</b>");
         assert!(matches!(next(&mut sailor), Order::Refused { .. }));
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Name(_))));
+        assert_eq!(crew.totals().1, []);
+    }
+
+    #[test]
+    fn refuses_an_improper_gang() {
+        let crew = crew();
+        let (mut sailor, handle) = muster(Arc::clone(&crew), Arc::new(AtomicBool::new(false)));
+        hello_in(&mut sailor, PROTOCOL, "deck", "0.1.0", "two words");
+        assert!(matches!(
+            next(&mut sailor),
+            Order::Refused { reason } if reason.starts_with("gang ")
+        ));
+        assert!(matches!(handle.join().unwrap(), Err(SailorError::Gang(_))));
         assert_eq!(crew.totals().1, []);
     }
 

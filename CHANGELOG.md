@@ -62,6 +62,11 @@ in.
 - shipyard: one command for writing games with phones, `shipyard
   GAME_DIR...`: starts drydock with fog, the captain in dev mode and
   sailors, prints a QR code for the phones and stops them all on Ctrl+C.
+- Sailors sail in gangs: `sailor --gang NAME`, or `gang` in the NixOS
+  module, adds a sailor's pixels to its gang as well as to its name;
+  anyone naming a gang sails in it. harbour's public page shows each
+  sailor's gang and the totals per display, name and gang since the
+  captain started.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

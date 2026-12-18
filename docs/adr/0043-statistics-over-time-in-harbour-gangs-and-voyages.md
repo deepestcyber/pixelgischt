@@ -106,12 +106,25 @@ worth lying: a changed sailor can claim any count.
   ended: over, closed by its players, restarted, or failed. harbour keeps
   one row per voyage; a voyage without an end whose sailing reports no more
   ends with the sailing's last report.
+- **Soundings** (ADR 36, added 2026-12-19): the captain reports each
+  sounding once, by its sailing id and the sounding's number in the
+  sailing: the display, when it was taken, the threshold, the steps, the
+  reach, the display's pixels, and the crew's rate and the sailors logged
+  in while it was taken. harbour keeps one row per sounding. The game's
+  scene is not part of it: during a sounding the display shows only the
+  rectangle measured.
+- **The scene** (added 2026-12-19): with its counts the captain reports
+  the scene of what is shown; harbour keeps per display and minute its
+  mean and its highest, so that what the games asked for can be laid
+  over the reach.
 
 ### What harbour shows
 
 - The **public statistics page** of an installation keeps today's live
   values and gains: the throughput and the sailors active over the last
-  hour, day and expedition, drawn by harbour as SVG, no script needed; the
+  hour, day and expedition, drawn by harbour as SVG, no script needed;
+  the reach of the soundings over the same stretch, with the scene
+  beside it; the
   highscore of sailors and of gangs, for the last hour, today, each
   expedition and all time; the voyages of today, and per game how often and
   how long it was played.

@@ -536,8 +536,9 @@ mod tests {
         let hello = Report::Hello {
             protocol: 1,
             seed: 1 << 60,
-            name: "a".repeat(4),
+            name: "a".repeat(3),
             software: "0.1.0".into(),
+            gang: String::new(),
         };
         assert_eq!(postcard::to_stdvec(&hello).unwrap().len(), 22);
         write_frame(&mut sailor.writer().unwrap(), &hello).unwrap();

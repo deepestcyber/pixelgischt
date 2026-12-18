@@ -3,7 +3,8 @@
 //! These bytes never change (ADR 39): a captain keeps speaking version 1
 //! to the sailors of releases that speak it, so a change to a message of
 //! version 1 that alters its bytes breaks them. A new version adds its own
-//! file beside this one; this one stays as it is.
+//! file beside this one; this one stays as it is. Before the first
+//! release, `Hello` took its gang in place (ADR 43).
 
 use pixelgischt::protocol::{End, Order, Report, Watch, read_frame, write_frame};
 
@@ -17,8 +18,9 @@ fn reports() -> Vec<(Report, &'static str)> {
                 seed: 0x0123_4567_89ab_cdef,
                 name: "deck-7".into(),
                 software: "0.1.0".into(),
+                gang: "galley".into(),
             },
-            "180000000001ef9bafcdf8acd19101066465636b2d3705302e312e30",
+            "1f0000000001ef9bafcdf8acd19101066465636b2d3705302e312e300667616c6c6579",
         ),
         (Report::Ping { sent: 1_000_000 }, "0400000001c0843d"),
         (

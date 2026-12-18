@@ -56,6 +56,8 @@ pub struct Crew {
 pub struct Papers {
     pub protocol: u32,
     pub software: String,
+    /// Its gang, empty for none (ADR 43).
+    pub gang: String,
 }
 
 impl Papers {
@@ -64,6 +66,15 @@ impl Papers {
         Papers {
             protocol: pixelgischt::protocol::PROTOCOL,
             software: pixelgischt::protocol::SOFTWARE.into(),
+            gang: String::new(),
+        }
+    }
+
+    /// A sailor of this release in gang `gang`.
+    pub fn in_gang(gang: &str) -> Papers {
+        Papers {
+            gang: gang.into(),
+            ..Papers::ours()
         }
     }
 }
@@ -128,8 +139,9 @@ struct Inner {
     weights: HashMap<u32, f32>,
     /// Opaque pixels in a frame of each image, on average.
     pixels: HashMap<u32, u64>,
-    /// What the sailors of each name sent over all their stays.
-    totals: BTreeMap<String, Total>,
+    /// What the sailors of each name and gang sent on each display since
+    /// the captain started, by display, name and gang (ADR 43).
+    totals: BTreeMap<(String, String, String), Total>,
     /// Counts the changes to `totals`.
     tallied: u64,
     /// Sailors refused for their protocol version, by name.
@@ -230,7 +242,8 @@ impl Crew {
                 watch: None,
             },
         );
-        inner.count(name, 0, 0, since);
+        let gang = inner.sailors[&id].papers.gang.clone();
+        inner.count(name, &gang, 0, 0, since);
         inner.changes += 1;
         inner.changed = now;
         inner.prune(now);
@@ -334,8 +347,9 @@ impl Crew {
     }
 
     /// Sailor `id` says it sent `pixels` and `bytes` since it logged in;
-    /// what is new goes to the totals of its name. Less than before, as
-    /// from a sailor that lost count, starts counting anew from there.
+    /// what is new goes to the totals of its name and gang on the display
+    /// drawn on. Less than before, as from a sailor that lost count, starts
+    /// counting anew from there.
     pub fn tally(&self, id: SailorId, pixels: u64, bytes: u64) {
         let now = unix_now();
         let mut inner = self.lock();
@@ -348,8 +362,8 @@ impl Crew {
         );
         member.pixels = pixels;
         member.bytes = bytes;
-        let name = member.name.clone();
-        inner.count(&name, new.0, new.1, now);
+        let (name, gang) = (member.name.clone(), member.papers.gang.clone());
+        inner.count(&name, &gang, new.0, new.1, now);
     }
 
     /// Sailor `id` says how it keeps up (ADR 34).
@@ -430,18 +444,33 @@ impl Crew {
             .collect()
     }
 
-    /// The totals per name, and a number that changes whenever they do.
+    /// The totals per display, name and gang since the captain started,
+    /// each with its sailors logged in now, and a number that changes
+    /// whenever the totals do.
     pub fn totals(&self) -> (u64, Vec<Total>) {
         let inner = self.lock();
-        (inner.tallied, inner.totals.values().cloned().collect())
-    }
-
-    /// Takes up `totals` stored earlier, before any sailor joins.
-    pub fn restore(&self, totals: Vec<Total>) {
-        let mut inner = self.lock();
-        for total in totals {
-            inner.totals.insert(total.name.clone(), total);
+        let mut sessions: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+        for member in inner.sailors.values() {
+            *sessions
+                .entry((&member.name, &member.papers.gang))
+                .or_default() += 1;
         }
+        let totals = inner
+            .totals
+            .values()
+            .map(|total| Total {
+                sessions: if total.display == inner.station.name {
+                    sessions
+                        .get(&(total.name.as_str(), total.gang.as_str()))
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    0
+                },
+                ..total.clone()
+            })
+            .collect();
+        (inner.tallied, totals)
     }
 
     /// Sailors logged in.
@@ -492,18 +521,21 @@ impl Inner {
         }
     }
 
-    /// Adds `pixels` and `bytes` to the totals of `name`, seen at `now`.
-    fn count(&mut self, name: &str, pixels: u64, bytes: u64, now: u64) {
-        let total = self
-            .totals
-            .entry(name.to_string())
-            .or_insert_with(|| Total {
-                name: name.to_string(),
-                pixels: 0,
-                bytes: 0,
-                first: now,
-                last: now,
-            });
+    /// Adds `pixels` and `bytes` to the totals of `name` and `gang` on the
+    /// display drawn on, seen at `now`.
+    fn count(&mut self, name: &str, gang: &str, pixels: u64, bytes: u64, now: u64) {
+        let display = self.station.name.clone();
+        let key = (display.clone(), name.to_string(), gang.to_string());
+        let total = self.totals.entry(key).or_insert_with(|| Total {
+            display,
+            name: name.to_string(),
+            gang: gang.to_string(),
+            pixels: 0,
+            bytes: 0,
+            sessions: 0,
+            first: now,
+            last: now,
+        });
         total.pixels = total.pixels.saturating_add(pixels);
         total.bytes = total.bytes.saturating_add(bytes);
         total.last = total.last.max(now);
@@ -1017,50 +1049,106 @@ mod tests {
     }
 
     #[test]
-    fn tallies_add_up_per_name_over_stays() {
-        let crew = Crew::new(Instant::now(), Station::default());
+    fn tallies_add_up_per_display_name_and_gang() {
+        let hall = Station {
+            name: "hall".into(),
+            ..Station::default()
+        };
+        let crew = Crew::new(Instant::now(), hall);
         let before = unix_now();
-        crew.restore(vec![Total {
-            name: "anna".into(),
-            pixels: 100,
-            bytes: 1000,
-            first: 5,
-            last: 6,
-        }]);
-        let anna = crew.join(1, "anna", Papers::ours());
-        let bo = crew.join(2, "bo", Papers::ours());
+        let anna = crew.join(1, "anna", Papers::in_gang("galley"));
+        let bo = crew.join(2, "bo", Papers::in_gang("galley"));
+        let cy = crew.join(3, "cy", Papers::ours());
         crew.order(1, vec![image(1, 3), place(1, 1)], &[]);
         crew.tally(anna.id, 10, 200);
         crew.tally(anna.id, 25, 500);
         crew.tally(bo.id, 7, 70);
+        crew.tally(cy.id, 3, 30);
         let roster = crew.roster();
         assert_eq!(
             roster
                 .iter()
-                .map(|a| (a.name.as_str(), a.pixels, a.bytes, a.sprites))
+                .map(|a| (a.name.as_str(), a.papers.gang.as_str(), a.pixels, a.bytes))
                 .collect::<Vec<_>>(),
-            [("anna", 25, 500, 1), ("bo", 7, 70, 1)]
+            [
+                ("anna", "galley", 25, 500),
+                ("bo", "galley", 7, 70),
+                ("cy", "", 3, 30)
+            ]
         );
         assert!(roster.iter().all(|a| a.since >= before));
+        let row = |t: &Total| {
+            (
+                t.display.clone(),
+                t.name.clone(),
+                t.gang.clone(),
+                t.pixels,
+                t.bytes,
+                t.sessions,
+            )
+        };
         let (seen, totals) = crew.totals();
-        assert_eq!(totals[0].name, "anna");
-        assert_eq!((totals[0].pixels, totals[0].bytes), (125, 1500));
-        assert_eq!((totals[0].first, totals[0].last >= before), (5, true));
-        assert_eq!((totals[1].pixels, totals[1].first >= before), (7, true));
-        // Another stay of the same name adds to it; a count that went back
-        // starts anew from there.
-        crew.leave(anna.id);
-        let again = crew.join(3, "anna", Papers::ours());
+        assert_eq!(
+            totals.iter().map(row).collect::<Vec<_>>(),
+            [
+                ("hall".into(), "anna".into(), "galley".into(), 25, 500, 1),
+                ("hall".into(), "bo".into(), "galley".into(), 7, 70, 1),
+                ("hall".into(), "cy".into(), String::new(), 3, 30, 1),
+            ]
+        );
+        assert!(
+            totals
+                .iter()
+                .all(|t| t.first >= before && t.last >= t.first)
+        );
+        // Two sailors of one name and gang count together, as two sessions;
+        // a count that went back starts anew from there.
+        let again = crew.join(4, "anna", Papers::in_gang("galley"));
         crew.tally(again.id, 4, 40);
         crew.tally(again.id, 1, 10);
         crew.tally(again.id, 3, 30);
         let (changed, totals) = crew.totals();
         assert!(changed > seen);
-        assert_eq!((totals[0].pixels, totals[0].bytes), (131, 1560));
-        // A sailor gone tallies nothing.
+        assert_eq!(
+            (totals[0].pixels, totals[0].bytes, totals[0].sessions),
+            (31, 560, 2)
+        );
+        // The same name in another gang is counted apart.
+        let alone = crew.join(5, "anna", Papers::ours());
+        crew.tally(alone.id, 9, 90);
+        let totals = crew.totals().1;
+        assert_eq!(totals.len(), 4);
+        assert_eq!((totals[0].gang.as_str(), totals[0].pixels), ("", 9));
+        assert_eq!((totals[1].gang.as_str(), totals[1].pixels), ("galley", 31));
+        // A sailor gone tallies nothing and is no session.
+        crew.leave(anna.id);
         crew.tally(anna.id, 1000, 1000);
-        assert_eq!(crew.totals().1[0].pixels, 131);
-        assert_eq!(crew.roster().len(), 2);
+        assert_eq!(
+            (crew.totals().1[1].pixels, crew.totals().1[1].sessions),
+            (31, 1)
+        );
+    }
+
+    #[test]
+    fn on_another_display_the_tallies_count_apart() {
+        let station = |name: &str| Station {
+            name: name.into(),
+            ..Station::default()
+        };
+        let crew = Crew::new(Instant::now(), station("hall"));
+        let anna = crew.join(1, "anna", Papers::in_gang("galley"));
+        crew.tally(anna.id, 10, 100);
+        crew.moved(station("foyer"));
+        // Let go by the move, it logs in again.
+        let anna = crew.join(2, "anna", Papers::in_gang("galley"));
+        crew.tally(anna.id, 4, 40);
+        let totals = crew.totals().1;
+        let rows: Vec<_> = totals
+            .iter()
+            .map(|t| (t.display.as_str(), t.pixels, t.sessions))
+            .collect();
+        // Sessions count on the display drawn on now.
+        assert_eq!(rows, [("foyer", 4, 1), ("hall", 10, 0)]);
     }
 
     #[test]
@@ -1069,6 +1157,7 @@ mod tests {
         let papers = |protocol| Papers {
             protocol,
             software: format!("0.{protocol}.0"),
+            gang: String::new(),
         };
         crew.refuse_at("cy", papers(2), Too::New, 1000);
         crew.refuse_at("dee", papers(0), Too::Old, 1100);
@@ -1099,6 +1188,7 @@ mod tests {
             let papers = Papers {
                 protocol: 9,
                 software: "9.0.0".into(),
+                gang: String::new(),
             };
             crew.refuse_at(&format!("s{i}"), papers, Too::New, 1000 + i);
         }

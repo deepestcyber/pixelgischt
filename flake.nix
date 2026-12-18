@@ -273,8 +273,6 @@
               cfg.listen
               "--cache"
               "/var/cache/${unit}/games"
-              "--stats"
-              "${state}/stats"
               "--sound-every"
               (toString cfg.soundEvery)
             ]
@@ -440,6 +438,15 @@
                     shows in public: letters, digits, -, _ and ., at most 24.
                   '';
                 };
+                gang = lib.mkOption {
+                  type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9._-]{1,24}");
+                  default = null;
+                  example = "galley";
+                  description = ''
+                    The gang the sailor sails in, whose pixels its own count
+                    for too, as a name; none by default.
+                  '';
+                };
                 connections = lib.mkOption {
                   type = lib.types.ints.between 1 64;
                   default = 1;
@@ -490,6 +497,10 @@
                       sailor.name
                       "--connections"
                       (toString sailor.connections)
+                    ]
+                    ++ lib.optionals (sailor.gang != null) [
+                      "--gang"
+                      sailor.gang
                     ]
                     ++ sailor.extraArgs
                   )
@@ -732,6 +743,7 @@
               deck-2 = {
                 harbour = "http://127.0.0.1:8787/api/crew/hall";
                 name = "Bo.2";
+                gang = "galley";
                 connections = 2;
               };
             };
@@ -748,6 +760,9 @@
                 machine.wait_until_succeeds(
                     f"journalctl -u {service} | grep -q 'logging in at http://127.0.0.1:8787/api/crew/hall'"
                 )
+            # A gang only where one is given (ADR 43).
+            machine.succeed("systemctl show -p ExecStart pixelgischt-sailor-deck-2.service | grep -q -- '--gang galley'")
+            machine.fail("systemctl show -p ExecStart pixelgischt-sailor-deck-1.service | grep -q -- '--gang'")
             machine.sleep(5)
             machine.succeed("systemctl is-active pixelgischt-sailor-deck-1.service pixelgischt-sailor-deck-2.service")
             # Killed, the way nothing in the sailor can catch, or ended
