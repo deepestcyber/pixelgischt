@@ -21,7 +21,7 @@ for each check and removes it, since part 10b.)
 
 ## What the games say of themselves, in one message
 
-From plan [0020](0020-game-versions-and-changelogs-active.md), part 2
+From plan [0020](0020-game-versions-and-changelogs-completed.md), part 2
 (2026-12-18). gangway sends the descriptions, authors and instructions
 of all games on offer to each phone in one text message. harbour allows
 200 entries; with long instructions that is some 460 KiB, more than

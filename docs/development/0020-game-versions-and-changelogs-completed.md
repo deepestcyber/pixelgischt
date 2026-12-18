@@ -1,6 +1,6 @@
 # Game versions and changelogs
 
-Status: active
+Status: completed
 
 Authors show their progress: a game's manifest may give its version and
 name a changelog, and the phones and harbour's office show both
