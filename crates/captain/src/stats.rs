@@ -7,9 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use pixelgischt::protocol::TALLY_INTERVAL;
 use pixelgischt::quarters::{Phase, Status};
-use pixelgischt::stats::{MAX_SAILORS, MAX_TOTALS, Numbers, Refused, Sailor, Stats, Total};
+use pixelgischt::stats::{
+    MAX_SAILORS, MAX_TOTALS, Numbers, Refused, SAILING, Sailor, Stats, Total,
+};
 use pixelgischt::telemetry::{Reach, Telemetry};
 
 use crate::crew::{Aboard, Crew, SailorId};
@@ -115,10 +118,23 @@ pub fn numbers(
     }
 }
 
-/// The statistics to send: the first [`MAX_SAILORS`] sailors, and the
-/// [`MAX_TOTALS`] totals with the most pixels, the most first, with the
-/// crew's `numbers` and the sailors `refused` for their version.
+/// A new sailing's id (ADR 43): 8 random bytes as [`SAILING`] hex
+/// digits.
+pub fn sailing() -> String {
+    let mut bytes = [0u8; SAILING / 2];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("the system gives random bytes");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The statistics of sailing `sailing` to send: the first
+/// [`MAX_SAILORS`] sailors, and the [`MAX_TOTALS`] totals counted last,
+/// the latest first, as only those may have grown since harbour saw them
+/// (ADR 43), with the crew's `numbers` and the sailors `refused` for their
+/// version.
 pub fn gather(
+    sailing: &str,
     display: String,
     game: Option<(String, Option<String>)>,
     mut sailors: Vec<Sailor>,
@@ -128,13 +144,15 @@ pub fn gather(
 ) -> Stats {
     sailors.truncate(MAX_SAILORS);
     totals.sort_by(|a, b| {
-        b.pixels
-            .cmp(&a.pixels)
-            .then_with(|| (&a.name, &a.gang, &a.display).cmp(&(&b.name, &b.gang, &b.display)))
+        b.last
+            .cmp(&a.last)
+            .then_with(|| (&a.display, &a.name, &a.gang).cmp(&(&b.display, &b.name, &b.gang)))
     });
     totals.truncate(MAX_TOTALS);
     let (game, source) = game.map_or((None, None), |(name, source)| (Some(name), source));
     Stats {
+        sailing: sailing.to_string(),
+        version: pixelgischt::protocol::SOFTWARE.to_string(),
         display,
         game,
         source,
@@ -145,9 +163,9 @@ pub fn gather(
     }
 }
 
-/// Every [`TALLY_INTERVAL`] until `stop` is set: posts the statistics and
-/// the telemetry from `logbook` on `notice`.
-pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, stop: &AtomicBool) {
+/// Every [`TALLY_INTERVAL`] until `stop` is set: posts the statistics of
+/// sailing `sailing` and the telemetry from `logbook` on `notice`.
+pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, sailing: &str, stop: &AtomicBool) {
     let mut rates = Rates::new();
     while !stop.load(Ordering::Relaxed) {
         let sailors = rates.sample(&crew.roster(), Instant::now());
@@ -157,6 +175,7 @@ pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, stop: &AtomicBool) {
         let pixels = u64::from(width) * u64::from(height);
         let numbers = numbers(crew.scene(), &sailors, logbook.sounded(), pixels);
         let stats = gather(
+            sailing,
             crew.station().name,
             game,
             sailors,
@@ -202,6 +221,13 @@ mod tests {
             bytes: pixels * 20,
             sprites: 3,
         }
+    }
+
+    #[test]
+    fn each_sailing_has_an_id_of_its_own() {
+        let (a, b) = (sailing(), sailing());
+        assert_eq!(pixelgischt::stats::check_sailing(&a), Ok(()));
+        assert_ne!(a, b);
     }
 
     #[test]
@@ -322,9 +348,13 @@ mod tests {
     }
 
     #[test]
-    fn gathering_keeps_the_most_pixels() {
+    fn gathering_keeps_the_totals_counted_last() {
+        // The most pixels counted longest ago.
         let totals: Vec<Total> = (0..MAX_TOTALS as u64 + 5)
-            .map(|i| total(&format!("n{i}"), i))
+            .map(|i| Total {
+                last: 1_765_000_000 + i,
+                ..total(&format!("n{i}"), 1000 - i)
+            })
             .collect();
         let sailors = vec![
             Sailor {
@@ -340,6 +370,7 @@ mod tests {
             MAX_SAILORS + 1
         ];
         let stats = gather(
+            "0123456789abcdef",
             "hall".into(),
             None,
             sailors,
@@ -349,8 +380,12 @@ mod tests {
         );
         assert_eq!(stats.sailors.len(), MAX_SAILORS);
         assert_eq!(stats.totals.len(), MAX_TOTALS);
-        assert_eq!(stats.totals[0].pixels, MAX_TOTALS as u64 + 4);
-        assert_eq!(stats.totals.last().unwrap().pixels, 5);
+        assert_eq!(stats.totals[0].name, format!("n{}", MAX_TOTALS + 4));
+        assert_eq!(stats.totals.last().unwrap().name, "n5");
+        assert_eq!(
+            (stats.sailing.as_str(), stats.version.as_str()),
+            ("0123456789abcdef", pixelgischt::protocol::SOFTWARE)
+        );
         assert_eq!(stats.check(), Ok(()));
     }
 }

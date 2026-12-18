@@ -11,7 +11,7 @@ use crate::telemetry::Reach;
 /// Sailors logged in that are sent along, at most.
 pub const MAX_SAILORS: usize = 100;
 
-/// Names whose totals are sent along, at most: those with the most pixels.
+/// Totals that are sent along, at most: those counted last.
 pub const MAX_TOTALS: usize = 200;
 
 /// The longest name of a display or a game that is sent along, in bytes.
@@ -23,9 +23,17 @@ pub const MAX_SOURCE: usize = 256;
 /// Sailors refused for their version that are sent along, at most.
 pub const MAX_REFUSED: usize = 50;
 
+/// The length of a sailing's id: 16 hex digits (ADR 43).
+pub const SAILING: usize = 16;
+
 /// The sailors' statistics, with the display played on and the game.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
+    /// The captain's sailing: drawn at random as it starts, [`SAILING`]
+    /// lowercase hex digits (ADR 43).
+    pub sailing: String,
+    /// The captain's release, as a sailor's software.
+    pub version: String,
     /// The display the crew draws on.
     pub display: String,
     /// The game being played, by its name; none while nothing is.
@@ -38,7 +46,8 @@ pub struct Stats {
     pub source: Option<String>,
     /// The sailors logged in.
     pub sailors: Vec<Sailor>,
-    /// Totals per name, the most pixels first.
+    /// Totals per display, name and gang since the captain started: those
+    /// counted last, at most [`MAX_TOTALS`].
     pub totals: Vec<Total>,
     /// The crew's numbers, as they are now.
     pub numbers: Numbers,
@@ -121,11 +130,28 @@ pub struct Total {
     pub last: u64,
 }
 
+/// Checks a sailing's id: [`SAILING`] lowercase hex digits.
+pub fn check_sailing(sailing: &str) -> Result<(), String> {
+    let fits = sailing.len() == SAILING
+        && sailing
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if fits {
+        Ok(())
+    } else {
+        Err(format!(
+            "sailing {sailing:?}: {SAILING} lowercase hex digits"
+        ))
+    }
+}
+
 impl Stats {
     /// Checks what comes from elsewhere: no more than [`MAX_SAILORS`] and
     /// [`MAX_TOTALS`], proper sailor names, labels of at most
     /// [`MAX_LABEL`] bytes.
     pub fn check(&self) -> Result<(), String> {
+        check_sailing(&self.sailing)?;
+        check_software(&self.version)?;
         if self.sailors.len() > MAX_SAILORS {
             return Err(format!("more than {MAX_SAILORS} sailors"));
         }
@@ -209,6 +235,8 @@ mod tests {
     #[test]
     fn checks_what_comes_from_elsewhere() {
         let stats = Stats {
+            sailing: "0123456789abcdef".into(),
+            version: "0.1.0".into(),
             display: "hall".into(),
             game: Some("Pixel Pirates".into()),
             source: Some("anna/games/pirates@0123456".into()),
@@ -240,8 +268,21 @@ mod tests {
             "{json}"
         );
         assert_eq!(serde_json::from_str::<Stats>(&json).unwrap(), stats);
-        assert_eq!(Stats::default().check(), Ok(()));
+        // A captain says its sailing and version.
+        assert!(Stats::default().check().is_err());
         let bad = [
+            Stats {
+                sailing: "0123456789ABCDEF".into(),
+                ..stats.clone()
+            },
+            Stats {
+                sailing: "0123456789abcde".into(),
+                ..stats.clone()
+            },
+            Stats {
+                version: String::new(),
+                ..stats.clone()
+            },
             Stats {
                 sailors: vec![sailor("an na")],
                 ..stats.clone()

@@ -67,6 +67,10 @@ in.
   anyone naming a gang sails in it. harbour's public page shows each
   sailor's gang and the totals per display, name and gang since the
   captain started.
+- harbour keeps each sailor's pixels by the minute, per display, name
+  and gang, and the scene the games asked for; nothing counts twice
+  when the captain or harbour start again. The office lists each start
+  of an installation's captain with its version.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

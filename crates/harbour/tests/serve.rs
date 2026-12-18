@@ -712,6 +712,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(status, 200);
     assert!(page.contains("No news from the captain yet."));
     let stats = json!({
+        "sailing": "0123456789abcdef",
+        "version": "0.1.0",
         "display": "hall",
         "game": "Pixel Pirates",
         "sailors": [{
@@ -771,6 +773,9 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
     let mut bad = stats.clone();
     bad["totals"][0]["gang"] = json!("<b>");
+    assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
+    let mut bad = stats.clone();
+    bad["sailing"] = json!("captain");
     assert_eq!(post(&url, Some(&session), &bad.to_string()).0, 400);
     assert_eq!(post(&url, Some(&session), "{}").0, 400);
     assert_eq!(json(&get(&url, None).1)["sailors"][0]["name"], "anna");
@@ -1060,4 +1065,34 @@ fn pages_come_with_their_styles_and_fonts_which_browsers_may_keep() {
         .call()
         .expect("harbour answers");
     assert_eq!(page.headers()["Cache-Control"], "no-store");
+}
+
+#[test]
+fn a_sailing_stays_with_the_installation_that_reported_it_first() {
+    let (base, hall, foyer) = start_two();
+    let url = format!("{base}/api/stats");
+    let stats = json!({
+        "sailing": "0123456789abcdef",
+        "version": "0.1.0",
+        "display": "a",
+        "game": null,
+        "sailors": [],
+        "totals": [{
+            "display": "a",
+            "name": "anna",
+            "gang": "",
+            "pixels": 10,
+            "bytes": 200,
+            "sessions": 1,
+            "first": 1,
+            "last": 2
+        }],
+        "numbers": {"scene": 0, "rate": 0, "reach": null, "sounded": null, "sailors": 1, "pixels": 0},
+        "refused": []
+    })
+    .to_string();
+    assert_eq!(post(&url, Some(&hall), &stats).0, 200);
+    assert_eq!(post(&url, Some(&hall), &stats).0, 200);
+    // Another captain with the same sailing is not counted for it.
+    assert_eq!(post(&url, Some(&foyer), &stats).0, 409);
 }

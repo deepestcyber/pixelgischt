@@ -139,6 +139,14 @@ struct Total {
     last: String,
 }
 
+/// `totals`, the most pixels first; the captain sends those counted last
+/// first.
+fn by_pixels(totals: &[pixelgischt::stats::Total]) -> Vec<&pixelgischt::stats::Total> {
+    let mut sorted: Vec<_> = totals.iter().collect();
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.pixels));
+    sorted
+}
+
 /// A sailor's gang to show: none for an empty one.
 fn gang(gang: &str) -> Option<String> {
     (!gang.is_empty()).then(|| gang.to_string())
@@ -166,9 +174,8 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
                 sprites: s.sprites,
             })
             .collect(),
-        totals: stats
-            .totals
-            .iter()
+        totals: by_pixels(&stats.totals)
+            .into_iter()
             .map(|t| Total {
                 name: t.name.clone(),
                 gang: gang(&t.gang),
@@ -210,7 +217,7 @@ pub(crate) fn count(n: u64) -> String {
 }
 
 /// A span of `seconds`, roughly: 42 s, 5 min, 3 h 20 min, 2 d 4 h.
-fn span(seconds: u64) -> String {
+pub(crate) fn span(seconds: u64) -> String {
     let (m, h, d) = (seconds / 60, seconds / 3600, seconds / 86400);
     match seconds {
         s if s < 60 => format!("{s} s"),
@@ -234,6 +241,8 @@ mod tests {
         let empty = render(None, 0);
         assert!(empty.contains("No news from the captain yet."));
         let stats = Stats {
+            sailing: "0123456789abcdef".into(),
+            version: "0.1.0".into(),
             display: "hall".into(),
             game: Some("<Pirates & co>".into()),
             source: Some("anna/games/pirates@0123456".into()),
@@ -247,16 +256,28 @@ mod tests {
                 bytes_per_second: 250_000,
                 sprites: 3,
             }],
-            totals: vec![Totals {
-                display: "hall".into(),
-                name: "anna".into(),
-                gang: "galley".into(),
-                pixels: 4_560_000,
-                bytes: 91_200_000,
-                sessions: 1,
-                first: 0,
-                last: 1000,
-            }],
+            totals: vec![
+                Totals {
+                    display: "hall".into(),
+                    name: "bo".into(),
+                    gang: String::new(),
+                    pixels: 1_000,
+                    bytes: 20_000,
+                    sessions: 0,
+                    first: 0,
+                    last: 1000,
+                },
+                Totals {
+                    display: "hall".into(),
+                    name: "anna".into(),
+                    gang: "galley".into(),
+                    pixels: 4_560_000,
+                    bytes: 91_200_000,
+                    sessions: 1,
+                    first: 0,
+                    last: 1000,
+                },
+            ],
             numbers: pixelgischt::stats::Numbers {
                 scene: 42_000,
                 rate: 812_345,
@@ -320,6 +341,13 @@ mod tests {
         ] {
             assert!(page.contains(fact), "{fact}: {page}");
         }
+        // The most pixels first, whatever order they came in.
+        let since = page.find("Since the captain started").unwrap();
+        let (anna, bo) = (
+            page[since..].find("<header>anna</header>").unwrap(),
+            page[since..].find("<header>bo</header>").unwrap(),
+        );
+        assert!(anna < bo, "{page}");
         assert!(!page.contains("No news for"));
         let stale = render(Some((Arc::new(stats), 90)), 0);
         assert!(stale.contains("No news for 1 min."));

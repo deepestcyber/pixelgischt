@@ -25,7 +25,7 @@ use crate::games::{self, GameError};
 use crate::http::{self, Client, Reply, blocking};
 use crate::installations::{self, InstallationError};
 use crate::telemetry::{self as live, Live};
-use crate::{Harbour, MAX_ADDRESSES};
+use crate::{Harbour, MAX_ADDRESSES, unix_now, yeoman};
 
 /// The session cookie's name.
 pub const COOKIE: &str = "harbour_session";
@@ -1099,7 +1099,21 @@ struct InstallationPage<'a> {
     figurehead: Option<i64>,
     /// Whether its players bring their own games (ADR 40).
     own: bool,
+    /// Its captain's last sailings, the latest first (ADR 43).
+    sailings: Vec<SailingShown>,
 }
+
+/// A captain's sailing, ready to show.
+struct SailingShown {
+    id: String,
+    version: String,
+    /// How long ago it started and last reported.
+    started: String,
+    last: String,
+}
+
+/// The sailings shown on an installation's page, at most.
+const SAILINGS_SHOWN: u32 = 10;
 
 /// Installation `name`'s page: its captain's key, where sailors find the
 /// captain, its displays. `origin` is harbour's, as the browser reached it.
@@ -1130,6 +1144,19 @@ fn installation_page(
         (Ok(games), Ok(figurehead), Ok(own)) => (games, figurehead.map(|f| f.id), own),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return trouble(e),
     };
+    let now = unix_now();
+    let sailings = match yeoman::sailings(db, id, SAILINGS_SHOWN) {
+        Ok(sailings) => sailings
+            .into_iter()
+            .map(|s| SailingShown {
+                id: s.id,
+                version: s.version,
+                started: crate::pages::span(now.saturating_sub(s.started)),
+                last: crate::pages::span(now.saturating_sub(s.last)),
+            })
+            .collect(),
+        Err(e) => return trouble(e),
+    };
     let page = InstallationPage {
         title: format!("Installation {name}"),
         message: &shown.message,
@@ -1145,6 +1172,7 @@ fn installation_page(
         games,
         figurehead,
         own,
+        sailings,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)

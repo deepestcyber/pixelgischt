@@ -288,9 +288,13 @@ fn main() -> anyhow::Result<()> {
             Arc::clone(&logbook),
             Arc::clone(&stop),
         );
+        // harbour tells this start's counts from the next one's by it
+        // (ADR 43).
+        let sailing = stats::sailing();
+        println!("captain: sailing {sailing}");
         thread::Builder::new()
             .name("stats".into())
-            .spawn(move || stats::run(&crew, &notice, &logbook, &stop))
+            .spawn(move || stats::run(&crew, &notice, &logbook, &sailing, &stop))
             .context("starting the stats thread")?;
     }
     let launch = bridge::spawn(helm);

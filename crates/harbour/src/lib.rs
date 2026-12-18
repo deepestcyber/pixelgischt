@@ -29,6 +29,7 @@ pub mod office;
 pub mod pages;
 pub mod telemetry;
 pub mod tickets;
+pub mod yeoman;
 
 pub use http::{router, serve};
 
@@ -766,9 +767,23 @@ async fn post_stats(
     if let Err(e) = stats.check() {
         return Reply::error(400, &e);
     }
+    let stats = Arc::new(stats);
     harbour.lock().docks.entry(installation).or_default().stats =
-        Some((Arc::new(stats), Instant::now()));
-    Reply::json(200, &serde_json::json!({}))
+        Some((Arc::clone(&stats), Instant::now()));
+    // Kept over time (ADR 43); what fails to be kept now is counted with
+    // the next report, as the sailing's last totals stay as they were.
+    let kept = blocking(&harbour, move |h| {
+        yeoman::record(&h.db, installation, &stats, unix_now())
+    })
+    .await;
+    match kept {
+        Ok(true) => Reply::json(200, &serde_json::json!({})),
+        Ok(false) => Reply::error(409, "the sailing is another installation's"),
+        Err(e) => {
+            eprintln!("harbour: keeping the statistics: {e}");
+            Reply::error(500, "database")
+        }
+    }
 }
 
 /// The captain posts what it measured (ADR 34). harbour keeps only the
@@ -876,10 +891,14 @@ async fn stats_json(State(harbour): State<Arc<Harbour>>) -> Reply {
 
 /// The public page with the sailors' statistics; it reloads itself.
 async fn stats_page(State(harbour): State<Arc<Harbour>>) -> Reply {
-    let now = std::time::SystemTime::now()
+    Reply::page(200, &pages::stats_page(latest(&harbour), unix_now()))
+}
+
+/// Now, in seconds since the Unix epoch.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    Reply::page(200, &pages::stats_page(latest(&harbour), now))
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

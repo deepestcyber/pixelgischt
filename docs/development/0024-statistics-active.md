@@ -28,7 +28,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | Gangs: the sailor's option, `Hello`, counted by the captain | done |
-| 2 | yeoman in harbour: sailings, minutes, the captain's counts | open |
+| 2 | yeoman in harbour: sailings, minutes, the captain's counts | done |
 | 3 | Voyages: the games played, reported and kept | open |
 | 4 | Soundings: each one reported and kept | open |
 | 5 | The public page: throughput, sailors active, reach, highscore, voyages | open |
@@ -68,7 +68,7 @@ them, or a sailor dropping out of the 200 stops counting.
 
 ## 2. yeoman in harbour: sailings, minutes, the captain's counts
 
-Status: open
+Status: done
 
 Goal: harbour keeps the pixels by the minute, nothing twice, nothing
 lost but the minute it came in.
@@ -89,6 +89,24 @@ lost but the minute it came in.
   that sailor), two displays; the scene's mean and highest in a minute;
   a sailing's version and times, a new
   version with a new sailing; sizes: four days of 20 sailors.
+
+Done. `Stats` carries `sailing`, 16 lowercase hex digits from
+`stats::sailing()` at the captain's start, which it prints, and
+`version`, the captain's release; both are checked. The captain sends
+the 200 totals counted last instead of the 200 largest, as only those
+may have grown, so none that grows drops out. harbour's module
+`yeoman` keeps, in migration 10, `sailings` (id, installation, version,
+started, last), `sailing_counts` (the sailing's last totals per
+display, sailor and gang), `minutes` (what grew, added to the minute the
+report came in, with the most sessions at once; a sailor that reports
+is there without pixels) and `scenes` (sum, reports and highest per
+display and minute, the mean read as sum by reports), all in seconds
+since the Unix epoch. A sailing another installation reported first is
+refused with 409 and kept nowhere; a database error answers 500 and the
+growth counts with the next report. The office's installation page
+lists the last 10 sailings with version, start and last report; the
+public page sorts the totals by pixels. Four days of 20 sailors, as
+115 200 minutes, are written and read in the tests.
 
 ## 3. Voyages: the games played, reported and kept
 

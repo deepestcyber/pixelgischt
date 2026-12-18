@@ -104,6 +104,46 @@ const MIGRATIONS: &[&str] = &[
         name TEXT PRIMARY KEY,
         value INTEGER NOT NULL
     );",
+    // 10: the statistics over time (ADR 43, plan 0024 part 2): the
+    // captains' sailings with their last totals, the sailors' pixels and
+    // the scene by the minute, in seconds since the Unix epoch.
+    "CREATE TABLE sailings (
+        id TEXT PRIMARY KEY,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        version TEXT NOT NULL,
+        started INTEGER NOT NULL,
+        last INTEGER NOT NULL
+    );
+    CREATE INDEX sailings_by_installation ON sailings (installation, started);
+    CREATE TABLE sailing_counts (
+        sailing TEXT NOT NULL REFERENCES sailings (id) ON DELETE CASCADE,
+        display TEXT NOT NULL,
+        sailor TEXT NOT NULL,
+        gang TEXT NOT NULL,
+        pixels INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        PRIMARY KEY (sailing, display, sailor, gang)
+    ) WITHOUT ROWID;
+    CREATE TABLE minutes (
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        display TEXT NOT NULL,
+        minute INTEGER NOT NULL,
+        sailor TEXT NOT NULL,
+        gang TEXT NOT NULL,
+        pixels INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        sessions INTEGER NOT NULL,
+        PRIMARY KEY (installation, minute, display, sailor, gang)
+    ) WITHOUT ROWID;
+    CREATE TABLE scenes (
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        display TEXT NOT NULL,
+        minute INTEGER NOT NULL,
+        total INTEGER NOT NULL,
+        reports INTEGER NOT NULL,
+        highest INTEGER NOT NULL,
+        PRIMARY KEY (installation, minute, display)
+    ) WITHOUT ROWID;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -202,7 +242,11 @@ mod tests {
                 "displays",
                 "games",
                 "installations",
+                "minutes",
                 "options",
+                "sailing_counts",
+                "sailings",
+                "scenes",
                 "sessions"
             ]
         );

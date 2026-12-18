@@ -29,6 +29,15 @@
 <p>{% match address %}{% when Some(address) %}It takes them at <code>{{ address }}</code>.{% when None %}The captain has not said where it takes them yet.{% endmatch %}</p>
 </article>
 <article class="card">
+<header>Sailings</header>
+{%- for s in sailings %}
+<p><code>{{ s.id }}</code>: version {{ s.version }}, started {{ s.started }} ago, last report {{ s.last }} ago</p>
+{%- else %}
+<p>No captain has reported yet.</p>
+{%- endfor %}
+<p><small>Each start of the captain is a sailing; a new version shows with a new one.</small></p>
+</article>
+<article class="card">
 <header>Telemetry</header>
 {%- match live %}
 {%- when Some(live) %}

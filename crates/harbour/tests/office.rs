@@ -1343,3 +1343,48 @@ fn admins_allow_dev_routes_for_the_whole_harbour() {
     assert_eq!(get(&format!("{base}/dev/{token}"), None).status, 404);
     assert_eq!(open().status().as_u16(), 403);
 }
+
+/// Posts the statistics of `sailing`, captain version `version`, as the
+/// captain with session `token`; the status.
+fn post_stats(base: &str, token: &str, sailing: &str, version: &str) -> u16 {
+    let stats = format!(
+        r#"{{"sailing":"{sailing}","version":"{version}","display":"","game":null,"sailors":[],"totals":[],
+        "numbers":{{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0,"pixels":0}},"refused":[]}}"#
+    );
+    agent()
+        .post(format!("{base}/api/stats"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(&stats)
+        .expect("harbour answers")
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn admins_see_each_sailing_of_a_captain_with_its_version() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        page().contains("No captain has reported yet."),
+        "{}",
+        page()
+    );
+    let token = hall.log_in(&base);
+    assert_eq!(post_stats(&base, &token, "0123456789abcdef", "0.1.0"), 200);
+    // Started again, as an update: a new sailing with the new version.
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(post_stats(&base, &token, "fedcba9876543210", "0.2.0"), 200);
+    let shown = page();
+    let new = shown
+        .find("<code>fedcba9876543210</code>: version 0.2.0, started")
+        .expect("the new sailing");
+    let old = shown
+        .find("<code>0123456789abcdef</code>: version 0.1.0, started")
+        .expect("the old sailing");
+    // The latest first.
+    assert!(new < old, "{shown}");
+}

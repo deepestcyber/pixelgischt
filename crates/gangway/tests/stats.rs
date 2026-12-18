@@ -19,6 +19,8 @@ use ureq::Agent;
 
 fn stats(pixels: u64) -> Stats {
     Stats {
+        sailing: "0123456789abcdef".into(),
+        version: "0.1.0".into(),
         display: "hall".into(),
         game: Some("Pixel Pirates".into()),
         source: None,
