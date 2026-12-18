@@ -17,6 +17,8 @@ archive's architecture. Each says what it takes with `--help`.
   only with `--headless`, as its window needs X11 libraries a static
   binary cannot load.
 - `spyglass`: shows what sailors and captain say to each other.
+- `shipyard`: starts drydock, the captain and sailors at once, for
+  writing games and playing them with phones.
 - `games/`: the games that come with it.
 
 ## Trying it on one machine
@@ -32,6 +34,11 @@ screenshots on demand: send `SCREENSHOT` to port 1338, for example with
 `echo SCREENSHOT | nc 127.0.0.1 1338`, and open the PNG whose path comes
 back. Input for the game comes as lines on port 1341; see
 `./captain --help`.
+
+With phones, for writing a game: `./shipyard --headless games/pirates`,
+or the directory of your own game, starts all three and prints a QR code
+for the phones, through a dev route on pg.deepcyber.de. The game's files
+are read anew when a lobby opens for it; Ctrl+C stops everything.
 
 An installation with phones runs its captain with `--harbour` and its
 sailors with `--harbour` and `--name`; harbour's admins enter the

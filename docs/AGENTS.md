@@ -21,6 +21,9 @@ Rust project, edition 2024, organised as a Cargo workspace. Crates live in `crat
 - `gangway`: holds the players' phones over WebRTC and passes their input to the captain; a
   library the captain runs in its own process
   ([ADR 31](adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md))
+- `shipyard`: binary, starts drydock, the captain in dev mode and sailors
+  for writing games, and prints the phones' QR code
+  ([ADR 42](adr/0042-local-development-through-a-dev-route-on-harbour.md))
 
 Version, edition and lints are set once in the root `Cargo.toml` (`[workspace.package]`,
 `[workspace.lints]`); every crate inherits them with `version.workspace = true`,

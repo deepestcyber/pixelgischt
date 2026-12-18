@@ -95,6 +95,25 @@
               }
             '';
           };
+          # shipyard starts drydock, the captain and sailors (ADR 42); in
+          # the store they are not beside it, so it is told where they are.
+          shipyard =
+            let
+              fleet = pkgs.symlinkJoin {
+                name = "shipyard-fleet-${version}";
+                paths = [
+                  captain
+                  sailor
+                  drydock
+                ];
+              };
+            in
+            slice "shipyard" [ "shipyard" ] {
+              attrs.nativeBuildInputs = [ pkgs.makeWrapper ];
+              script = ''
+                wrapProgram $out/bin/shipyard --add-flags "--bin ${fleet}/bin"
+              '';
+            };
           default = pkgs.symlinkJoin {
             name = "pixelgischt-${version}";
             paths = [
@@ -103,6 +122,7 @@
               harbour
               drydock
               spyglass
+              shipyard
             ];
           };
         }
@@ -753,7 +773,7 @@
             built = self.packages.${pkgs.stdenv.hostPlatform.system};
           in
           pkgs.runCommand "pixelgischt-packages" { } ''
-            for bin in captain sailor harbour drydock spyglass; do
+            for bin in captain sailor harbour drydock spyglass shipyard; do
               ${built.default}/bin/$bin --version | grep -qx "$bin ${version}" \
                 || { echo "$bin does not say ${version}"; exit 1; }
             done

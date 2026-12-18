@@ -433,7 +433,15 @@ in brackets (`[fd00::5]:1337`), or a name. The crew draws on one at a time,
 the first at start. `display NAME` on port 1341 moves it, which ends the
 game and starts it anew there.
 
-To play with phones while writing a game, the captain takes `--dev URL`,
+To play with phones while writing a game, `shipyard GAME_DIR...` starts it
+all with one command: drydock with fog, the captain in dev mode as below
+with the games given (the first is the figurehead) and two sailors, from
+the binaries beside it. It prints where the phones play with a QR code,
+passes on what each says with its name, and stops them all on Ctrl+C or
+when one ends; `shipyard --help` lists its options (harbour, fog, size,
+sailors, `--headless`).
+
+Underneath, the captain takes `--dev URL`,
 a harbour whose admins allow dev routes, such as `https://pg.deepcyber.de`
 ([ADR 42](../adr/0042-local-development-through-a-dev-route-on-harbour.md)).
 It opens a dev route there and says where the phones play,

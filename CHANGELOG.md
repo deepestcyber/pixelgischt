@@ -55,6 +55,9 @@ in.
   a game's directory anew each time a lobby opens, and lets a player
   restart the game running from its files (`restart PLAYER` on the input
   port).
+- shipyard: one command for writing games with phones, `shipyard
+  GAME_DIR...`: starts drydock with fog, the captain in dev mode and
+  sailors, prints a QR code for the phones and stops them all on Ctrl+C.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

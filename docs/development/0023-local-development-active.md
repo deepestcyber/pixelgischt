@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | ADR 42 accepted | done |
 | 2 | Dev routes in harbour, allowed in the office | done |
 | 3 | The captain's dev mode | done |
-| 4 | shipyard, the launcher, with a QR code | open |
+| 4 | shipyard, the launcher, with a QR code | done |
 | 5 | The page on a dev route: notice and restart button | open |
 | 6 | Running on macOS and Windows | open |
 | 7 | Releases for macOS and Windows | open |
@@ -110,7 +110,7 @@ players, settings and description now are, in dev mode.
 
 ## 4. shipyard, the launcher, with a QR code
 
-Status: open
+Status: done
 
 Goal: one command starts everything.
 
@@ -124,6 +124,23 @@ Goal: one command starts everything.
   prefix, and stops them all on Ctrl+C or when one ends.
 - Tests: the QR code, the LAN address, the arguments each child gets,
   stopping; a run against a test harbour.
+
+Done in `crates/shipyard`. Options: `--harbour` (ours by default),
+`--fog` (density 1 by default) or `--clear`, `--width`, `--height`,
+`--headless`, `--sailors` (2), `--figurehead` (the first game by
+default), `--announce-phones`, `--port` (the first of drydock's,
+control's, the captain's sailors' and input's ports, 1337 by default, as
+without shipyard) and `--bin`. It waits for drydock's Pixelflut port and
+for the captain's line that it takes sailors (knocking at that port
+would be a sailor that does not log in). The LAN address for the phones
+is the captain's to find (part 3); shipyard prints the page it says, with
+a QR code dark on white whatever the terminal's colours, each time it
+opens a route. Ctrl+C reaches the children in the terminal too; shipyard
+gives them 3 s, then kills them, as it does at once when one ends. In
+the Nix packages, shipyard is wrapped with `--bin` pointing at captain,
+sailor and drydock, which are not beside it there; the release archive
+has it too. The run test needs the workspace built, as `cargo test`
+does.
 
 ## 5. The page on a dev route: notice and restart button
 

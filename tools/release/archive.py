@@ -36,9 +36,9 @@ import check
 
 ROOT = check.ROOT
 
-BINARIES = ["captain", "helm", "sailor", "harbour", "drydock", "spyglass"]
+BINARIES = ["captain", "helm", "sailor", "harbour", "drydock", "spyglass", "shipyard"]
 # The binaries that answer --version; the helm takes no options.
-VERSIONED = ["captain", "sailor", "harbour", "drydock", "spyglass"]
+VERSIONED = ["captain", "sailor", "harbour", "drydock", "spyglass", "shipyard"]
 
 # Rust's target and the system in the archive's name, as Nix says it.
 SYSTEMS = {

@@ -1,0 +1,19 @@
+[package]
+name = "shipyard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap.workspace = true
+# Stops the fleet on Ctrl+C.
+ctrlc.workspace = true
+# harbour's URL, checked as the captain checks it.
+pixelgischt.workspace = true
+qrcodegen.workspace = true
+
+[dev-dependencies]
+# A harbour for a run to open its dev route on (ADR 42).
+harbour = { path = "../harbour" }
+
+[lints]
+workspace = true
