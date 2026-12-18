@@ -3,9 +3,9 @@
 Every image with several frames is a strip, frames side by side, as the manifest
 expects. Directions count clockwise from east, as on the display, where y points down.
 
-Every image on the display comes at the scales 1 and 2, as NAME_1.png and NAME_2.png:
-the same picture, twice the size and drawn at twice the resolution, not with its pixels
-doubled. Sizes are given at scale 1; the players choose the scale in the lobby.
+Every image on the display comes at the scales 1, 2 and 4, as NAME_1.png, NAME_2.png
+and NAME_4.png: the same picture, twice or four times the size and drawn at that
+resolution, not with its pixels doubled. Sizes are given at scale 1; the players choose the scale in the lobby.
 """
 
 import math
@@ -191,7 +191,7 @@ SAILS = {
     "pink": (245, 110, 190, 255),
 }
 
-for scale in (1, 2):
+for scale in (1, 2, 4):
     for colour, sail in SAILS.items():
         write(f"ship_{colour}_{scale}.png", ship(sail, scale))
     write(f"ball_{scale}.png", ball(scale))

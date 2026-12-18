@@ -23,14 +23,19 @@ Ships and balls leaving the display come back on the other side.
 
 Sunk: sail again, or go ashore to make room. Your kills count from none again."""
 
-# Chosen in the lobby: at "Large" the ships, balls and all else on the
-# display are twice the size, drawn at twice the resolution, and twice as
-# fast.
+# Chosen in the lobby: at "Medium" the ships, balls and all else on the
+# display are twice the size of "Small", drawn at twice the resolution, and
+# twice as fast; at "Large" four times.
 [settings.scale]
 label = "Size"
-choices = [{ value = 1, label = "Small" }, { value = 2, label = "Large" }]
+choices = [
+  { value = 1, label = "Small" },
+  { value = 2, label = "Medium" },
+  { value = 4, label = "Large" },
+]
+default = 2
 
-# Drawn by draw.py, each at the scales 1 and 2 (NAME_1, NAME_2); the game
+# Drawn by draw.py, each at the scales 1, 2 and 4 (NAME_1, NAME_2, NAME_4); the game
 # uses the one chosen in the lobby. Ships and the wind have one frame per
 # direction, clockwise from east. The ships show on the phones too, in the
 # list, always at scale 2.
@@ -43,6 +48,10 @@ file = "ship_red_2.png"
 frames = 32
 phone = true
 
+[images.ship_red_4]
+file = "ship_red_4.png"
+frames = 32
+
 [images.ship_blue_1]
 file = "ship_blue_1.png"
 frames = 32
@@ -51,6 +60,10 @@ frames = 32
 file = "ship_blue_2.png"
 frames = 32
 phone = true
+
+[images.ship_blue_4]
+file = "ship_blue_4.png"
+frames = 32
 
 [images.ship_green_1]
 file = "ship_green_1.png"
@@ -61,6 +74,10 @@ file = "ship_green_2.png"
 frames = 32
 phone = true
 
+[images.ship_green_4]
+file = "ship_green_4.png"
+frames = 32
+
 [images.ship_yellow_1]
 file = "ship_yellow_1.png"
 frames = 32
@@ -69,6 +86,10 @@ frames = 32
 file = "ship_yellow_2.png"
 frames = 32
 phone = true
+
+[images.ship_yellow_4]
+file = "ship_yellow_4.png"
+frames = 32
 
 [images.ship_orange_1]
 file = "ship_orange_1.png"
@@ -79,6 +100,10 @@ file = "ship_orange_2.png"
 frames = 32
 phone = true
 
+[images.ship_orange_4]
+file = "ship_orange_4.png"
+frames = 32
+
 [images.ship_purple_1]
 file = "ship_purple_1.png"
 frames = 32
@@ -87,6 +112,10 @@ frames = 32
 file = "ship_purple_2.png"
 frames = 32
 phone = true
+
+[images.ship_purple_4]
+file = "ship_purple_4.png"
+frames = 32
 
 [images.ship_cyan_1]
 file = "ship_cyan_1.png"
@@ -97,6 +126,10 @@ file = "ship_cyan_2.png"
 frames = 32
 phone = true
 
+[images.ship_cyan_4]
+file = "ship_cyan_4.png"
+frames = 32
+
 [images.ship_pink_1]
 file = "ship_pink_1.png"
 frames = 32
@@ -106,11 +139,18 @@ file = "ship_pink_2.png"
 frames = 32
 phone = true
 
+[images.ship_pink_4]
+file = "ship_pink_4.png"
+frames = 32
+
 [images.ball_1]
 file = "ball_1.png"
 
 [images.ball_2]
 file = "ball_2.png"
+
+[images.ball_4]
+file = "ball_4.png"
 
 [images.splash_1]
 file = "splash_1.png"
@@ -118,6 +158,10 @@ frames = 6
 
 [images.splash_2]
 file = "splash_2.png"
+frames = 6
+
+[images.splash_4]
+file = "splash_4.png"
 frames = 6
 
 [images.blast_1]
@@ -128,12 +172,20 @@ frames = 6
 file = "blast_2.png"
 frames = 6
 
+[images.blast_4]
+file = "blast_4.png"
+frames = 6
+
 [images.sink_1]
 file = "sink_1.png"
 frames = 8
 
 [images.sink_2]
 file = "sink_2.png"
+frames = 8
+
+[images.sink_4]
+file = "sink_4.png"
 frames = 8
 
 [images.bar_1]
@@ -144,12 +196,20 @@ frames = 11
 file = "bar_2.png"
 frames = 11
 
+[images.bar_4]
+file = "bar_4.png"
+frames = 11
+
 [images.wind_1]
 file = "wind_1.png"
 frames = 16
 
 [images.wind_2]
 file = "wind_2.png"
+frames = 16
+
+[images.wind_4]
+file = "wind_4.png"
 frames = 16
 
 # A tiny map of the display for the phones: where the player's ship is, in

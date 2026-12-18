@@ -1,10 +1,11 @@
 # Pixel Pirates grow
 
-Status: planned
+Status: active
 
 Pixel Pirates gets more to choose in the lobby and more to happen at sea:
-a third size, edges that wrap or stop, power-ups to pick up, and ships
-that sink when they ram each other. Everything stays in the game; the
+a third size, edges that wrap or stop, power-ups to pick up, ships that
+sink when they ram each other, and a colour by chance for each who comes
+aboard. Everything stays in the game; the
 engine already has what it needs (settings with defaults,
 [ADR 27](../adr/0027-game-settings-chosen-in-the-lobby.md)).
 
@@ -16,15 +17,16 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | A third size, Medium by default | open |
+| 1 | A third size, Medium by default | done |
 | 2 | Edges: wrap around or walls | open |
 | 3 | Ships that collide sink; protection after setting sail | open |
 | 4 | Power-ups | open |
-| 5 | Instructions, version, check on drydock | open |
+| 5 | A colour by chance | open |
+| 6 | Instructions, version, check on drydock | open |
 
 ## 1. A third size, Medium by default
 
-Status: open
+Status: done
 
 Goal: the ships can be twice as large again.
 
@@ -34,6 +36,15 @@ Goal: the ships can be twice as large again.
 - Sizes, distances and speeds follow the scale as now; check that a ship
   at 4 does not cross the display too fast and that 8 ships stay well
   within the sprite and image limits.
+
+Done: `scale` offers Small 1, Medium 2 and Large 4, Medium by default;
+`draw.py` draws every image at 4 too (43 images in all, a ship strip at
+4 about 14 KB). The helm's tests choose Small where their numbers are
+made for it, and check Medium as the default and Large: a ship 96 pixels
+square at its berth, 160 pixels a second with the wind across, balls at
+560, the phones still at scale 2. On drydock at Large two ships sail as
+they should. A ship crosses the display's width in some 12 s at Large;
+whether that is too fast is for part 5's playing.
 
 ## 2. Edges: wrap around or walls
 
@@ -82,7 +93,20 @@ Goal: something to sail for besides the others.
 - More kinds later, such as range, a broadside to all sides or a fog
   bank that hides the ship on the chart.
 
-## 5. Instructions, version, check on drydock
+## 5. A colour by chance
+
+Status: open
+
+Goal: players do not always get the same colour in the order they come.
+
+- A player who comes aboard gets a colour picked at random among those
+  no ship has, not the first free one as now (`join` in `main.luau`).
+- A player who sinks and sails again keeps their colour.
+- Tests: the colours of eight players are all different, whatever the
+  chance; with a fixed seed or a stand-in for `math.random`, the colour
+  is not simply the first free one.
+
+## 6. Instructions, version, check on drydock
 
 Status: open
 

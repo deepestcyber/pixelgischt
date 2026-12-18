@@ -17,16 +17,16 @@ use pixelgischt::protocol::{End, Order};
 use pixelgischt::settings::Chosen;
 
 // Image ids: the manifest's images by name, sorted, at scale 1. Each but the
-// chart comes at scale 2 too, with the next id.
+// chart comes at scales 2 and 4 too, with the next two ids.
 const BALL: u32 = 1;
-const BAR: u32 = 3;
-const BLAST: u32 = 5;
-const SHIP_BLUE: u32 = 8;
-const SHIP_GREEN: u32 = 12;
-const SHIP_RED: u32 = 20;
-const SINK: u32 = 24;
-const SPLASH: u32 = 26;
-const WIND: u32 = 28;
+const BAR: u32 = 4;
+const BLAST: u32 = 7;
+const SHIP_BLUE: u32 = 11;
+const SHIP_GREEN: u32 = 17;
+const SHIP_RED: u32 = 29;
+const SINK: u32 = 35;
+const SPLASH: u32 = 38;
+const WIND: u32 = 41;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
@@ -120,8 +120,9 @@ impl Sea {
         Sea::with(dir, size, &[player(1, "Anna"), player(2, "Bo")])
     }
 
+    /// At the smallest size, which the numbers of the tests are made for.
     fn with(dir: &Path, size: (u32, u32), players: &[Player]) -> Sea {
-        Sea::set(dir, size, players, &Chosen::new())
+        Sea::set(dir, size, players, &Chosen::from([("scale".into(), 0)]))
     }
 
     /// The game with `players` seated and `settings` chosen in its lobby.
@@ -266,7 +267,7 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 29);
+    assert_eq!(images, 43);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
@@ -694,7 +695,7 @@ fn eight_ships_each_in_a_colour_of_its_own() {
         })
         .collect();
     images.sort();
-    assert_eq!(images, (SHIP_BLUE..SINK).step_by(2).collect::<Vec<u32>>());
+    assert_eq!(images, (SHIP_BLUE..SINK).step_by(3).collect::<Vec<u32>>());
 }
 
 #[test]
@@ -734,7 +735,7 @@ fn last_move(orders: &[Order], sprite: u32) -> (i32, i32, f32, f32) {
 
 #[test]
 fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
-    // Large: the second choice.
+    // Medium: the second choice.
     let mut sea = Sea::set(
         &pirates("scale", unchanged),
         (1920, 1080),
@@ -793,7 +794,52 @@ fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
 }
 
 #[test]
-fn the_size_is_chosen_in_the_lobby_small_by_default() {
+fn at_scale_4_everything_on_the_display_is_four_times_as_large_and_fast() {
+    // Large: the third choice.
+    let mut sea = Sea::set(
+        &pirates("scale-4", unchanged),
+        (1920, 1080),
+        &[player(1, "Anna"), player(2, "Bo")],
+        &Chosen::from([("scale".into(), 2)]),
+    );
+    // The pictures drawn at scale 4, two ids on; the wind's arrow four
+    // times as far from the corner.
+    assert!(placed(&sea.log, SHIP_RED).is_empty() && placed(&sea.log, SHIP_RED + 1).is_empty());
+    let red = sea.sprite(SHIP_RED + 2);
+    sea.sprite(SHIP_BLUE + 2);
+    assert_eq!(placed(&sea.log, BAR + 2).len(), 2);
+    assert!(sea.log.iter().any(|o| matches!(
+        *o,
+        Order::Place { image, x: 16, y: 16, .. } if image == WIND + 2
+    )));
+    // A ship 96 pixels square at the same berth, at 160 pixels a second
+    // with the wind across.
+    let (x, y, vx, vy) = last_move(&sea.log, red);
+    assert_eq!((x, y), (240 - 48, 270 - 48));
+    assert!(vx.abs() < 0.01 && (vy + 160.0).abs() < 0.01, "{vx} {vy}");
+    // The phones show the ships at scale 2, as always.
+    assert!(matches!(
+        sea.value(1, "boat"),
+        Some(Value::Image(item)) if item.image == "ship_red_2"
+    ));
+    // Balls at 560 pixels a second, drawn at scale 4.
+    let orders = sea.tick(&[(1, "starboard", 1.0)]);
+    let speeds: Vec<f32> = orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place { image, vx, .. } if image == BALL + 2 => Some(vx),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(speeds.len(), 3);
+    assert!(
+        speeds.iter().all(|vx| (vx - 560.0).abs() < 0.01),
+        "{speeds:?}"
+    );
+}
+
+#[test]
+fn the_size_is_chosen_in_the_lobby_medium_by_default() {
     let manifest = Manifest::read(&pirates("offered", unchanged)).unwrap();
     let offered = manifest.offered_settings();
     assert_eq!(offered.len(), 1);
@@ -804,9 +850,15 @@ fn the_size_is_chosen_in_the_lobby_small_by_default() {
         .iter()
         .map(|c| (c.value.as_str(), c.label.as_str()))
         .collect();
-    assert_eq!(choices, [("1", "Small"), ("2", "Large")]);
-    assert_eq!(offered[0].default, 0);
-    // Not chosen: small, the pictures at scale 1.
-    let sea = Sea::new(&pirates("small", unchanged), (1920, 1080));
-    assert_eq!(placed(&sea.log, SHIP_RED).len(), 1);
+    assert_eq!(choices, [("1", "Small"), ("2", "Medium"), ("4", "Large")]);
+    assert_eq!(offered[0].default, 1);
+    // Not chosen: medium, the pictures at scale 2.
+    let sea = Sea::set(
+        &pirates("medium", unchanged),
+        (1920, 1080),
+        &[player(1, "Anna")],
+        &Chosen::new(),
+    );
+    assert_eq!(placed(&sea.log, SHIP_RED + 1).len(), 1);
+    assert!(placed(&sea.log, SHIP_RED).is_empty());
 }
