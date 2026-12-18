@@ -1,6 +1,6 @@
 # Games see the crew and drop sprites
 
-Status: active
+Status: completed
 
 Games get two new things
 ([ADR 41](../adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)):
@@ -26,7 +26,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | `pg.crew()` | done |
 | 3 | `Drop` in the protocol and the sailor | done |
 | 4 | Drop in the captain and the helm: `"drop"`, `pg.stamp` | done |
-| 5 | Docs, changelog, check on drydock | open |
+| 5 | Docs, changelog, check on drydock | done |
 
 ## 1. ADR 41 accepted
 
@@ -146,7 +146,7 @@ wrong ends); the captain's scene came with part 3. `interface.md`
 
 ## 5. Docs, changelog, check on drydock
 
-Status: open
+Status: done
 
 Goal: game authors can use both.
 
@@ -155,3 +155,15 @@ Goal: game authors can use both.
 - On drydock with fog: a small test script that stamps a trail and
   prints `pg.crew()`; the trail stays where there is no fog and fades
   where there is; a screenshot.
+
+Done: on drydock (1920 x 1080, fog of density 3 on the right half), one
+sailor, a game that stamps an 8 x 8 dot each tick along a sine and every
+2 seconds sends a 24 x 24 blob down for a second with
+`expire(1, "drop")`, printing `pg.crew()`. The game saw the numbers
+from its start on: one sailor, a rate of 10 to 21 Mpx/s, the reach of
+the sounding before it (all of the display, its age growing by 2 each
+time), and a scene of 576, the one blob alive; the stamps and the blobs
+dropped counted nothing. After 22 seconds the trail and the blobs
+stood whole on the left; on the right the fog took the trail within
+about a second of its drawing, and the blob moving there left its wake
+as any sprite does.
