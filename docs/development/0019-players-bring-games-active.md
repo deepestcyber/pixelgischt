@@ -56,7 +56,7 @@ on the installation's page (`POST /admin/installations/{name}/own`),
 
 ## 2. The captain loads a game brought and opens its lobby
 
-Status: open
+Status: completed
 
 Goal: a player's reference becomes a lobby, without holding up the game
 loop.
@@ -78,6 +78,21 @@ loop.
   found; a manifest that does not do; a second while the first loads;
   the player leaving while it loads; gone after its game ends; queued
   behind a running game.
+
+Done: `Request::Bring`; the quartermaster checks it (allowed, parses, not
+blocked, not seated, one at a time) and hands the reference on through
+`take_loads`; the stowage loads it on its thread (`Stowage::bring`,
+`take_brought`) and `Quarters::brought` opens or queues the lobby, or
+notes why not. The berth's id is the reference at its commit
+(`owner/repo[/path]@<commit>`), the only ids with a `/`; it stays while
+its lobby, game or queue place lasts and is forgotten after. harbour's
+list carries `own` and `blocked` to the quartermaster (`Quarters::allow`);
+a source blocked while its game loads fails it. `Status` gains `others`
+(the games played but not on offer, so phones can name them) and
+`bringing` (who is bringing what, and why it failed). A failure stays in
+`bringing` until the player does something else. The tests use stand-ins
+for the loader, as the stowage's tests did; `Loader::with_site` stays for
+the loader's own tests.
 
 ## 3. Every game shows its source
 

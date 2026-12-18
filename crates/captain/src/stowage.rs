@@ -59,6 +59,21 @@ pub struct Loaded {
     /// The games on offer that loaded, in harbour's order. Each game's id
     /// is harbour's number for its entry.
     pub berths: Vec<Berth>,
+    /// Whether players may bring their own games, and the sources blocked
+    /// (ADR 40).
+    pub own: bool,
+    pub blocked: Vec<String>,
+}
+
+/// A game a player brought, loaded or not (ADR 40).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Brought {
+    pub player: u32,
+    /// The reference it was loaded by.
+    pub reference: String,
+    /// The game, its id its reference at its commit; or why it did not
+    /// load.
+    pub loaded: Result<Berth, String>,
 }
 
 /// Between the dock, which lists, the bridge, which takes what is loaded,
@@ -79,6 +94,18 @@ struct Inner {
     refresh: BTreeSet<i64>,
     /// Loaded, not yet taken by the bridge.
     loaded: Option<Loaded>,
+    /// Games players bring, to load, by whose they are.
+    to_bring: Vec<(u32, Reference)>,
+    /// Games players brought, loaded or not, not yet taken by the bridge.
+    brought: Vec<Brought>,
+}
+
+/// What the thread is to do.
+struct Work {
+    /// harbour's list and the entries to load anew, if it is to be loaded.
+    listed: Option<(Games, BTreeSet<i64>)>,
+    /// Games players bring.
+    bring: Vec<(u32, Reference)>,
 }
 
 impl Stowage {
@@ -113,19 +140,38 @@ impl Stowage {
         self.lock().loaded.take()
     }
 
+    /// `player` brings the game at `reference`: it is loaded.
+    pub fn bring(&self, player: u32, reference: Reference) {
+        self.lock().to_bring.push((player, reference));
+        self.changed.notify_all();
+    }
+
+    /// The games players brought since the last call, loaded or not.
+    pub fn take_brought(&self) -> Vec<Brought> {
+        std::mem::take(&mut self.lock().brought)
+    }
+
     /// Waits until there is something to load, `retry` has come or `stop`
-    /// is set: the list, if there is one, and the entries to load anew.
-    fn wait(&self, retry: Option<Instant>, stop: &AtomicBool) -> Option<(Games, BTreeSet<i64>)> {
+    /// is set: the list, if there is one, with the entries to load anew,
+    /// and the games players bring.
+    fn wait(&self, retry: Option<Instant>, stop: &AtomicBool) -> Option<Work> {
         let mut inner = self.lock();
         loop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
             let due = retry.is_some_and(|at| Instant::now() >= at);
-            if inner.listed.is_some() && (inner.fresh || !inner.refresh.is_empty() || due) {
-                inner.fresh = false;
-                let refresh = std::mem::take(&mut inner.refresh);
-                return inner.listed.clone().map(|listed| (listed, refresh));
+            let list = inner.listed.is_some() && (inner.fresh || !inner.refresh.is_empty() || due);
+            if list || !inner.to_bring.is_empty() {
+                let bring = std::mem::take(&mut inner.to_bring);
+                let listed = if list {
+                    inner.fresh = false;
+                    let refresh = std::mem::take(&mut inner.refresh);
+                    inner.listed.clone().map(|listed| (listed, refresh))
+                } else {
+                    None
+                };
+                return Some(Work { listed, bring });
             }
             inner = self
                 .changed
@@ -150,7 +196,18 @@ pub fn run(
     // Following entries to load anew; until they are, the ones kept stay.
     let mut stale: BTreeSet<String> = BTreeSet::new();
     let mut retry = None;
-    while let Some((listed, refresh)) = stowage.wait(retry, stop) {
+    while let Some(work) = stowage.wait(retry, stop) {
+        for (player, reference) in work.bring {
+            let brought = Brought {
+                player,
+                reference: reference.to_string(),
+                loaded: bring(load, &reference),
+            };
+            stowage.lock().brought.push(brought);
+        }
+        let Some((listed, refresh)) = work.listed else {
+            continue;
+        };
         let all: Vec<&Listed> = listed.games.iter().chain(&listed.figurehead).collect();
         // Following entries a lobby opened for are loaded anew, unless they
         // were loaded lately.
@@ -207,12 +264,33 @@ pub fn run(
             .collect();
         let figurehead = listed.figurehead.as_ref().and_then(&mut get).map(|g| g.dir);
         retry = failed.then(|| Instant::now() + pace.retry);
-        stowage.lock().loaded = Some(Loaded { figurehead, berths });
+        stowage.lock().loaded = Some(Loaded {
+            figurehead,
+            berths,
+            own: listed.own,
+            blocked: listed.blocked,
+        });
     }
 }
 
+/// Loads the game a player brings from `reference` with `load`: as the
+/// quartermaster offers it, its id its reference at its commit.
+fn bring(
+    load: &dyn Fn(&Reference) -> Result<Game, String>,
+    reference: &Reference,
+) -> Result<Berth, String> {
+    let game = load(reference).inspect_err(|e| eprintln!("captain: bringing {reference}: {e}"))?;
+    println!(
+        "captain: brought {} from {reference} at {}",
+        game.manifest.name,
+        &game.commit[..game.commit.len().min(7)]
+    );
+    let id = game.reference.at_commit(&game.commit).to_string();
+    Ok(berth(id, game))
+}
+
 /// The game of entry `id` as the quartermaster offers it.
-fn berth(id: i64, game: Game) -> Berth {
+fn berth(id: impl std::fmt::Display, game: Game) -> Berth {
     let settings = game.manifest.offered_settings();
     // The loader checked the icon already.
     let about = game.manifest.about(&game.dir).unwrap_or_else(|e| {
@@ -498,5 +576,58 @@ mod tests {
             }
         };
         assert_eq!(names(&loaded), [("3", "anna/games/swim@main #2")]);
+    }
+
+    /// The next games brought.
+    fn next_brought(stowage: &Stowage) -> Vec<Brought> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let brought = stowage.take_brought();
+            if !brought.is_empty() {
+                return brought;
+            }
+            assert!(Instant::now() < until, "nothing brought");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn games_players_bring_are_loaded_without_harbours_list() {
+        let github = Arc::new(Github::default());
+        github.failing.lock().unwrap().insert("anna/none".into());
+        let (stowage, _stop) = running(&github, RETRY);
+        stowage.bring(4, Reference::parse("anna/games/race@main").unwrap());
+        let brought = next_brought(&stowage);
+        assert_eq!(brought.len(), 1);
+        assert_eq!(
+            (brought[0].player, brought[0].reference.as_str()),
+            (4, "anna/games/race@main")
+        );
+        let berth = brought[0].loaded.as_ref().unwrap();
+        // Its id is its reference at the commit it loaded.
+        assert_eq!(berth.offering.id, format!("anna/games/race@{:040}", 1));
+        assert!(berth.brought());
+        assert_eq!(berth.offering.name, "anna/games/race@main #1");
+        assert_eq!(berth.about.description, "Load 1.");
+        stowage.bring(5, Reference::parse("anna/none").unwrap());
+        let failed = next_brought(&stowage);
+        assert_eq!(failed[0].player, 5);
+        assert_eq!(failed[0].loaded, Err("GitHub is away".into()));
+        // Nothing of harbour's list came of it.
+        assert_eq!(stowage.take(), None);
+    }
+
+    #[test]
+    fn harbours_list_says_whether_players_bring_games() {
+        let github = Arc::new(Github::default());
+        let (stowage, _stop) = running(&github, RETRY);
+        stowage.list(Games {
+            own: true,
+            blocked: vec!["bo".into()],
+            ..games(vec![listed(3, "anna/games/idle")], None)
+        });
+        let loaded = next(&stowage);
+        assert!(loaded.own);
+        assert_eq!(loaded.blocked, ["bo"]);
     }
 }

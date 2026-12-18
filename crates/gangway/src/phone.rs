@@ -1068,8 +1068,13 @@ mod tests {
             FromPhone::Request(Request::Leave)
         );
         assert_eq!(
+            serde_json::from_str::<FromPhone>(r#"{"request":{"bring":"anna/games/race@main"}}"#)
+                .unwrap(),
+            FromPhone::Request(Request::Bring("anna/games/race@main".into()))
+        );
+        assert_eq!(
             serde_json::to_string(&ToPhone::Status(Status::default())).unwrap(),
-            r#"{"status":{"display":"","games":[],"phase":"free","queue":[]}}"#
+            r#"{"status":{"display":"","games":[],"phase":"free","queue":[],"others":[],"bringing":[]}}"#
         );
         assert_eq!(
             serde_json::to_string(&ToPhone::Crew(Numbers {

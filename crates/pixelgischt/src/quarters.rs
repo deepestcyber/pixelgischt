@@ -37,6 +37,20 @@ pub enum Request {
     /// `setting` of the player's lobby or waiting lobby; only its opener
     /// (ADR 27).
     Set { setting: String, value: String },
+    /// Brings a game from GitHub, `owner/repo[/path][@ref]`, and opens a
+    /// lobby for it as `Open` would, once it is loaded; only where the
+    /// installation allows it (ADR 40).
+    Bring(String),
+}
+
+/// A game a player is bringing (ADR 40): loading, or why it did not load.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bringing {
+    pub player: u32,
+    /// The reference as the player gave it.
+    pub reference: String,
+    /// Why it did not load; none while it loads.
+    pub failed: Option<String>,
 }
 
 /// A lobby that waits in the queue for the game open to end.
@@ -122,6 +136,11 @@ pub struct Status {
     pub phase: Phase,
     /// The lobbies waiting for the next game, first first.
     pub queue: Vec<Waiting>,
+    /// Games not on offer that the lobby, the game or the queue plays:
+    /// those players brought (ADR 40), and those gone from the offer.
+    pub others: Vec<Offering>,
+    /// The games players are bringing.
+    pub bringing: Vec<Bringing>,
 }
 
 impl Default for Status {
@@ -131,6 +150,8 @@ impl Default for Status {
             games: Vec::new(),
             phase: Phase::Free,
             queue: Vec::new(),
+            others: Vec::new(),
+            bringing: Vec::new(),
         }
     }
 }
@@ -209,6 +230,12 @@ mod tests {
                 opener: 3,
                 seats: vec![],
                 settings: Chosen::new(),
+            }],
+            others: vec![],
+            bringing: vec![Bringing {
+                player: 2,
+                reference: "anna/games/race@main".into(),
+                failed: Some("not found".into()),
             }],
         };
         let mut wire = Vec::new();

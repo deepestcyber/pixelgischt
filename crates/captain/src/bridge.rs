@@ -467,6 +467,7 @@ fn tell(bridge: &Bridge, soundings: &Soundings, sounding: Sounding) {
 /// games say of themselves; says so when the games on offer change.
 fn offer(quarters: &mut Quarters, notice: &Notice, loaded: Loaded) {
     let before = quarters.status().games;
+    quarters.allow(loaded.own, loaded.blocked);
     quarters.offer(loaded.figurehead, loaded.berths, Instant::now());
     notice.about(quarters.about());
     let games = quarters.status().games;
@@ -544,6 +545,17 @@ fn hear(
     if let Some(loaded) = bridge.stowage.and_then(Stowage::take) {
         offer(quarters, bridge.notice, loaded);
     }
+    // Games players brought (ADR 40).
+    let brought = bridge
+        .stowage
+        .map(Stowage::take_brought)
+        .unwrap_or_default();
+    if !brought.is_empty() {
+        for b in brought {
+            quarters.brought(b.player, &b.reference, b.loaded, Instant::now());
+        }
+        bridge.notice.about(quarters.about());
+    }
     for call in bridge.calls.try_iter() {
         *heard = heard.saturating_add(1);
         let now = Instant::now();
@@ -579,6 +591,17 @@ fn hear(
                         }
                     }
                     Err(e) => println!("captain: player {player}: {asked}: {e}"),
+                }
+                for (player, reference) in quarters.take_loads() {
+                    match bridge.stowage {
+                        Some(stowage) => stowage.bring(player, reference),
+                        None => quarters.brought(
+                            player,
+                            &reference.to_string(),
+                            Err("this captain loads no games from GitHub".into()),
+                            now,
+                        ),
+                    }
                 }
             }
             Call::Shift(name) if name == bridge.crew.station().name => {
@@ -801,7 +824,7 @@ mod tests {
     use super::*;
     use crate::crew::Papers;
     use crate::quarters::{Berth, Rules};
-    use pixelgischt::quarters::{About, Offering, Phase};
+    use pixelgischt::quarters::{About, Offering, Phase, Status};
     use std::sync::Arc;
 
     /// Stops the bridge when dropped: also when a test fails, so that its
@@ -2311,5 +2334,96 @@ mod tests {
             until_taken(taken, |t| t.len() >= 3);
         });
         assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_player_brings_a_game_and_its_lobby_opens() {
+        use crate::stowage::{self, Stowage};
+        use pixelgischt::games::Games;
+        use pixelgischt::loader::{Game, Reference};
+        let crew = Crew::new(Instant::now(), hall());
+        let _batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let (stowage, displays, logbook) = (Stowage::new(), displays(), Logbook::new());
+        // GitHub as the test has it: the race is there, nothing else.
+        let load = |reference: &Reference| -> Result<Game, String> {
+            if reference.repo != "games" {
+                return Err("not found".into());
+            }
+            let dir = played("brought-race", 20);
+            let manifest = pixelgischt::manifest::Manifest::read(&dir).unwrap();
+            Ok(Game {
+                reference: reference.clone(),
+                commit: "a".repeat(40),
+                dir,
+                manifest,
+            })
+        };
+        let mut quarters = Quarters::new(None, Vec::new(), Rules::default());
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
+            let (displays, logbook, load) = (&displays, &logbook, &load);
+            scope.spawn(move || stowage::run(stowed, load, stowage::Pace::default(), halt));
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: Some(stowed),
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            let until = |what: &str, holds: &dyn Fn(&Status) -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !holds(&notice.read().status) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "{what}: {:?}",
+                        notice.read().status
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+            };
+            // Not before harbour allows it.
+            send.send(request(1, Request::Bring("anna/games/race".into())))
+                .unwrap();
+            thread::sleep(Duration::from_millis(200));
+            assert!(notice.read().status.bringing.is_empty());
+            stowage.list(Games {
+                version: "1".into(),
+                own: true,
+                blocked: vec!["bo".into()],
+                ..Games::default()
+            });
+            thread::sleep(Duration::from_millis(200));
+            // A game that is not there says so.
+            send.send(request(2, Request::Bring("anna/nothing".into())))
+                .unwrap();
+            until("not found", &|s: &Status| {
+                s.bringing
+                    .iter()
+                    .any(|b| b.player == 2 && b.failed.as_deref() == Some("not found"))
+            });
+            // One that is opens its lobby, its id its reference at its
+            // commit.
+            send.send(request(1, Request::Bring("anna/games/race@main".into())))
+                .unwrap();
+            let id = format!("anna/games/race@{}", "a".repeat(40));
+            until(
+                "the lobby",
+                &|s: &Status| matches!(&s.phase, Phase::Lobby { game, opener: 1, .. } if *game == id),
+            );
+            let status = notice.read().status.clone();
+            assert_eq!(status.others[0].id, id);
+            assert!(notice.read().about.iter().any(|(game, _)| *game == id));
+        });
     }
 }

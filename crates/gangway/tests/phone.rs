@@ -368,6 +368,7 @@ fn the_player_names_themself_asks_and_sees_the_state_of_play() {
             settings: [("laps".to_string(), 1)].into(),
         },
         queue: vec![],
+        ..Status::default()
     };
     gangway.board.status(lobby.clone());
     assert_eq!(phone.status(), lobby);

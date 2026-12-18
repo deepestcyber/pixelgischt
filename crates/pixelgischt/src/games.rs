@@ -14,10 +14,13 @@ pub struct Games {
     /// The game shown while nothing is played, if an admin chose one; it
     /// may be hidden from the offer.
     pub figurehead: Option<Listed>,
-    /// Whether players may bring their own games (ADR 40).
+    /// Whether players may bring their own games (ADR 40). Missing from
+    /// a harbour from before, which allows none.
+    #[serde(default)]
     pub own: bool,
     /// The sources no game may be brought from: owners and
     /// `owner/repo`, as [`source`] gives them.
+    #[serde(default)]
     pub blocked: Vec<String>,
 }
 
@@ -25,12 +28,18 @@ impl Games {
     /// Whether a game from repository `repo` of `owner` is blocked: its
     /// owner is, or the repository.
     pub fn blocks(&self, owner: &str, repo: &str) -> bool {
-        let (owner, repo) = (owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
-        self.blocked.iter().any(|b| match b.split_once('/') {
-            Some((o, r)) => o == owner && r == repo,
-            None => *b == owner,
-        })
+        blocks(&self.blocked, owner, repo)
     }
+}
+
+/// Whether `blocked`, as [`Games::blocked`], blocks repository `repo` of
+/// `owner`.
+pub fn blocks(blocked: &[String], owner: &str, repo: &str) -> bool {
+    let (owner, repo) = (owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+    blocked.iter().any(|b| match b.split_once('/') {
+        Some((o, r)) => o == owner && r == repo,
+        None => *b == owner,
+    })
 }
 
 /// Longest owner or repository name, in bytes.
@@ -83,6 +92,17 @@ pub struct Listed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_without_own_games_allows_none() {
+        let games: Games = serde_json::from_str(
+            r#"{"version":"1","games":[{"id":5,"reference":"anna/race@main","name":"Race","players":[1,3]}],"figurehead":null}"#,
+        )
+        .unwrap();
+        assert!(!games.own);
+        assert!(games.blocked.is_empty());
+        assert_eq!(games.games[0].id, 5);
+    }
 
     #[test]
     fn sources_are_owners_or_repositories_in_lower_case() {

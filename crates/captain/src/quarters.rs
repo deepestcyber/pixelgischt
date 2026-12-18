@@ -15,13 +15,14 @@
 //! for, what they do and how the game ends; times come from outside, so
 //! that tests choose them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pixelgischt::controller::MOTION;
 use pixelgischt::game::{Event, Input, Outcome, Player};
-use pixelgischt::quarters::{self, About, Offering, Phase, Request, Status, Waiting};
+use pixelgischt::loader::Reference;
+use pixelgischt::quarters::{self, About, Bringing, Offering, Phase, Request, Status, Waiting};
 use pixelgischt::settings::{self, Chosen};
 
 /// Lobbies waiting in the queue, at most.
@@ -60,6 +61,14 @@ pub struct Berth {
     pub offering: Offering,
     pub dir: PathBuf,
     pub about: About,
+}
+
+impl Berth {
+    /// Whether a player brought it (ADR 40): its id is its reference at
+    /// its commit, the only ids with a `/`.
+    pub fn brought(&self) -> bool {
+        self.offering.id.contains('/')
+    }
 }
 
 /// The game the bridge should run. `run` counts the runs: a new one ends the
@@ -189,6 +198,14 @@ pub struct Quarters {
     run: u64,
     /// Comings and goings for the running game, not yet told.
     events: Vec<Event>,
+    /// Whether players may bring their own games, and the sources they may
+    /// not bring them from (ADR 40).
+    own: bool,
+    blocked: Vec<String>,
+    /// The games players are bringing, by player.
+    bringing: BTreeMap<u32, Bringing>,
+    /// Games to load for players, not yet handed on.
+    to_load: Vec<(u32, Reference)>,
 }
 
 impl Quarters {
@@ -205,7 +222,102 @@ impl Quarters {
             queue: Vec::new(),
             run: 0,
             events: Vec::new(),
+            own: false,
+            blocked: Vec::new(),
+            bringing: BTreeMap::new(),
+            to_load: Vec::new(),
         }
+    }
+
+    /// Players may bring their own games, `own`, but not from `blocked`
+    /// (ADR 40). Games being brought from what is blocked now fail.
+    pub fn allow(&mut self, own: bool, blocked: Vec<String>) {
+        self.own = own;
+        self.blocked = blocked;
+        for b in self.bringing.values_mut().filter(|b| b.failed.is_none()) {
+            if let Some(why) = refusal(own, &self.blocked, &b.reference) {
+                b.failed = Some(why);
+            }
+        }
+    }
+
+    /// The games to load for players, each with whose it is.
+    pub fn take_loads(&mut self) -> Vec<(u32, Reference)> {
+        std::mem::take(&mut self.to_load)
+    }
+
+    /// The game `player` brought from `reference` loaded as `berth`, or
+    /// did not, and why, at `now`: its lobby opens, or it waits in the
+    /// queue, unless the player no longer waits for it.
+    pub fn brought(
+        &mut self,
+        player: u32,
+        reference: &str,
+        loaded: Result<Berth, String>,
+        now: Instant,
+    ) {
+        let waits = self
+            .bringing
+            .get(&player)
+            .is_some_and(|b| b.reference == reference && b.failed.is_none());
+        if !waits {
+            return;
+        }
+        let berth = match loaded {
+            Ok(berth) => berth,
+            Err(why) => return self.fail(player, why),
+        };
+        if let Some(why) = refusal(self.own, &self.blocked, reference) {
+            return self.fail(player, why);
+        }
+        let game = match self
+            .games
+            .iter()
+            .position(|b| b.offering.id == berth.offering.id)
+        {
+            Some(game) => game,
+            None => {
+                self.games.push(berth);
+                self.games.len() - 1
+            }
+        };
+        match self.open_at(player, game, now) {
+            Ok(()) => {
+                self.bringing.remove(&player);
+            }
+            Err(why) => self.fail(player, why),
+        }
+        self.compact(now);
+    }
+
+    fn fail(&mut self, player: u32, why: String) {
+        if let Some(b) = self.bringing.get_mut(&player) {
+            b.failed = Some(why);
+        }
+    }
+
+    /// Forgets the games not on offer that nothing plays any more.
+    fn compact(&mut self, now: Instant) {
+        if self.games.len() == self.offered {
+            return;
+        }
+        let mut used = BTreeSet::new();
+        match &self.state {
+            State::Free => {}
+            State::Lobby(l) => {
+                used.insert(l.game);
+            }
+            State::Running { game, .. } | State::Over { game, .. } => {
+                used.insert(*game);
+            }
+        }
+        used.extend(self.queue.iter().map(|q| q.game));
+        if (self.offered..self.games.len()).all(|g| used.contains(&g)) {
+            return;
+        }
+        let figurehead = self.figurehead.clone();
+        let offered = self.games[..self.offered].to_vec();
+        self.offer(figurehead, offered, now);
     }
 
     /// The games on offer and the figurehead are these now, at `now`. A
@@ -228,15 +340,28 @@ impl Quarters {
                 *settings = settings::defaults(&games[new].offering.settings);
             }
         };
+        // A game not on offer now, kept for what plays it: once, however
+        // many play it.
+        let carry = |games: &mut Vec<Berth>, game: usize| -> usize {
+            let id = &old[game].offering.id;
+            match games
+                .iter()
+                .skip(self.offered)
+                .position(|b| b.offering.id == *id)
+            {
+                Some(at) => self.offered + at,
+                None => {
+                    games.push(old[game].clone());
+                    games.len() - 1
+                }
+            }
+        };
         let mut closed = false;
         match &mut self.state {
             State::Running { game, .. } | State::Over { game, .. } => {
                 *game = match find(&self.games, *game) {
                     Some(new) => new,
-                    None => {
-                        self.games.push(old[*game].clone());
-                        self.games.len() - 1
-                    }
+                    None => carry(&mut self.games, *game),
                 };
             }
             State::Lobby(l) => match find(&self.games, l.game) {
@@ -244,15 +369,21 @@ impl Quarters {
                     keep(&self.games, l.game, new, &mut l.settings);
                     l.game = new;
                 }
+                // A game brought is never on offer: it stays.
+                None if old[l.game].brought() => l.game = carry(&mut self.games, l.game),
                 None => closed = true,
             },
             State::Free => {}
         }
-        let games = &self.games;
+        let games = &mut self.games;
         self.queue.retain_mut(|q| match find(games, q.game) {
             Some(new) => {
                 keep(games, q.game, new, &mut q.settings);
                 q.game = new;
+                true
+            }
+            None if old[q.game].brought() => {
+                q.game = carry(games, q.game);
                 true
             }
             None => false,
@@ -351,15 +482,59 @@ impl Quarters {
 
     /// What `player` asks for, at `now`; why not, if it cannot be.
     pub fn request(&mut self, player: u32, request: Request, now: Instant) -> Result<(), String> {
-        match request {
+        let done = match request {
             Request::Open(id) => self.open(player, &id, now),
             Request::Join => self.join(player, now),
             Request::Queue(opener) => self.queue(player, opener),
             Request::Start => self.start_by(player, now),
+            Request::Leave if self.bringing.contains_key(&player) && !self.placed(player) => {
+                self.bringing.remove(&player);
+                Ok(())
+            }
             Request::Leave => self.leave(player, now),
             Request::End => self.end_by_operator(now),
             Request::Set { setting, value } => self.set(player, &setting, &value),
+            Request::Bring(reference) => return self.bring(player, &reference),
+        };
+        // What the player did since puts a game that did not load out of
+        // mind.
+        if done.is_ok()
+            && self
+                .bringing
+                .get(&player)
+                .is_some_and(|b| b.failed.is_some())
+        {
+            self.bringing.remove(&player);
         }
+        done
+    }
+
+    /// `player` brings the game at `text`: it is to be loaded.
+    fn bring(&mut self, player: u32, text: &str) -> Result<(), String> {
+        if self
+            .bringing
+            .get(&player)
+            .is_some_and(|b| b.failed.is_none())
+        {
+            return Err("bringing a game already".into());
+        }
+        if self.placed(player) {
+            return Err("seated already".into());
+        }
+        if let Some(why) = refusal(self.own, &self.blocked, text) {
+            return Err(why);
+        }
+        let reference = Reference::parse(text.trim())?;
+        self.bringing.insert(
+            player,
+            Bringing {
+                player,
+                reference: reference.to_string(),
+                failed: None,
+            },
+        );
+        self.to_load.push((player, reference));
+        Ok(())
     }
 
     /// The opener of a lobby, or of a lobby waiting in the queue, chooses
@@ -387,6 +562,11 @@ impl Quarters {
             .iter()
             .position(|b| b.offering.id == id)
             .ok_or_else(|| format!("there is no game {id:?}"))?;
+        self.open_at(player, game, now)
+    }
+
+    /// `player` opens a lobby for game `game`, or a waiting one.
+    fn open_at(&mut self, player: u32, game: usize, now: Instant) -> Result<(), String> {
         if self.placed(player) {
             return Err("seated already".into());
         }
@@ -774,6 +954,7 @@ impl Quarters {
             }
             _ => {}
         }
+        self.compact(now);
     }
 
     /// Game run `run` says it is over, with `outcome`.
@@ -887,8 +1068,28 @@ impl Quarters {
                     settings: q.settings.clone(),
                 })
                 .collect(),
+            others: self.games[self.offered..]
+                .iter()
+                .map(|b| b.offering.clone())
+                .collect(),
+            bringing: self.bringing.values().cloned().collect(),
         }
     }
+}
+
+/// Why a game may not be brought from `text` where players may bring
+/// their own, `own`, but not from `blocked`; none if it may.
+fn refusal(own: bool, blocked: &[String], text: &str) -> Option<String> {
+    if !own {
+        return Some("players bring no games of their own here".into());
+    }
+    let reference = Reference::parse(text.trim()).ok()?;
+    pixelgischt::games::blocks(blocked, &reference.owner, &reference.repo).then(|| {
+        format!(
+            "games from {}/{} are blocked here",
+            reference.owner, reference.repo
+        )
+    })
 }
 
 /// Whether `a` and `b` are the same, in a time that depends only on their
@@ -1766,5 +1967,190 @@ mod tests {
         assert!(matches!(running, Wanted::Game { .. }));
         q.offer(None, games(), t);
         assert!(running.same(&q.wanted()));
+    }
+
+    const RACE_AT: &str = "anna/games/race@0123456789abcdef0123456789abcdef01234567";
+
+    /// The quarters, players bringing games allowed but from `bo`.
+    fn bringing() -> (Quarters, Instant) {
+        let (mut q, t) = quarters();
+        q.allow(true, vec!["bo".into()]);
+        (q, t)
+    }
+
+    fn bring(text: &str) -> Request {
+        Request::Bring(text.into())
+    }
+
+    #[test]
+    fn a_game_brought_opens_its_lobby_once_loaded() {
+        let (mut q, t) = bringing();
+        q.request(1, bring(" anna/games/race@main "), t).unwrap();
+        let loads = q.take_loads();
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].0, 1);
+        assert_eq!(loads[0].1.to_string(), "anna/games/race@main");
+        assert!(q.take_loads().is_empty());
+        let loading = q.status().bringing;
+        assert_eq!(
+            loading,
+            [Bringing {
+                player: 1,
+                reference: "anna/games/race@main".into(),
+                failed: None
+            }]
+        );
+        // Nothing opens before it is loaded.
+        assert_eq!(phase(&q), Phase::Free);
+        q.brought(
+            1,
+            "anna/games/race@main",
+            Ok(berth(RACE_AT, [1, 3], false)),
+            t,
+        );
+        let status = q.status();
+        assert!(status.bringing.is_empty());
+        assert!(matches!(&status.phase, Phase::Lobby { game, opener: 1, .. } if game == RACE_AT));
+        // Not on offer; among the others, for the phones to show.
+        assert_eq!(status.games.len(), 2);
+        assert_eq!(status.others.len(), 1);
+        assert_eq!(status.others[0].id, RACE_AT);
+        assert!(q.about().iter().any(|(id, _)| id == RACE_AT));
+        // Others join it and play it.
+        q.request(2, Request::Join, t).unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        assert!(
+            matches!(q.wanted(), Wanted::Game { dir, .. } if *dir == format!("games/{RACE_AT}"))
+        );
+        // Over and gone: no more among the others.
+        q.over(1, Outcome::default(), t);
+        q.tick(t + secs(60));
+        q.tick(t + secs(120));
+        assert_eq!(phase(&q), Phase::Free);
+        assert!(q.status().others.is_empty());
+        assert!(!q.about().iter().any(|(id, _)| id == RACE_AT));
+    }
+
+    #[test]
+    fn games_are_brought_only_where_allowed_and_not_from_what_is_blocked() {
+        let (mut q, t) = quarters();
+        assert_eq!(
+            q.request(1, bring("anna/games/race"), t),
+            Err("players bring no games of their own here".into())
+        );
+        q.allow(true, vec!["bo".into(), "cy/race".into()]);
+        for (text, says) in [
+            ("bo/anything", "games from bo/anything are blocked here"),
+            ("Cy/Race/x@main", "games from Cy/Race are blocked here"),
+            ("anna/..", "not a repository name"),
+        ] {
+            let refused = q.request(1, bring(text), t).unwrap_err();
+            assert!(refused.contains(says), "{refused}");
+        }
+        assert!(q.take_loads().is_empty());
+        q.request(1, bring("cy/racing"), t).unwrap();
+        assert_eq!(q.take_loads().len(), 1);
+    }
+
+    #[test]
+    fn one_game_at_a_time_and_not_when_seated() {
+        let (mut q, t) = bringing();
+        q.request(1, bring("anna/games/race"), t).unwrap();
+        assert_eq!(
+            q.request(1, bring("anna/games/duel"), t),
+            Err("bringing a game already".into())
+        );
+        q.request(2, open("race"), t).unwrap();
+        assert_eq!(
+            q.request(2, bring("anna/games/duel"), t),
+            Err("seated already".into())
+        );
+    }
+
+    #[test]
+    fn a_game_that_does_not_load_says_why_until_the_player_goes_on() {
+        let (mut q, t) = bringing();
+        q.request(1, bring("anna/games/none"), t).unwrap();
+        q.brought(1, "anna/games/none", Err("not found".into()), t);
+        assert_eq!(q.status().bringing[0].failed.as_deref(), Some("not found"));
+        assert_eq!(phase(&q), Phase::Free);
+        // A second try may come; anything done puts it out of mind.
+        q.request(1, bring("anna/games/race"), t).unwrap();
+        assert_eq!(q.status().bringing[0].failed, None);
+        q.brought(1, "anna/games/race", Err("too large".into()), t);
+        q.request(1, open("race"), t).unwrap();
+        assert!(q.status().bringing.is_empty());
+    }
+
+    #[test]
+    fn a_player_who_leaves_while_it_loads_gets_no_lobby() {
+        let (mut q, t) = bringing();
+        q.request(1, bring("anna/games/race@main"), t).unwrap();
+        q.request(1, Request::Leave, t).unwrap();
+        assert!(q.status().bringing.is_empty());
+        q.brought(
+            1,
+            "anna/games/race@main",
+            Ok(berth(RACE_AT, [1, 3], false)),
+            t,
+        );
+        assert_eq!(phase(&q), Phase::Free);
+        assert!(q.status().others.is_empty());
+        // Nor one for another reference than the one waited for.
+        q.request(1, bring("anna/games/race@v2"), t).unwrap();
+        q.brought(
+            1,
+            "anna/games/race@main",
+            Ok(berth(RACE_AT, [1, 3], false)),
+            t,
+        );
+        assert_eq!(phase(&q), Phase::Free);
+    }
+
+    #[test]
+    fn a_source_blocked_while_it_loads_fails() {
+        let (mut q, t) = bringing();
+        q.request(1, bring("anna/games/race@main"), t).unwrap();
+        q.allow(true, vec!["anna".into()]);
+        assert_eq!(
+            q.status().bringing[0].failed.as_deref(),
+            Some("games from anna/games are blocked here")
+        );
+        q.brought(
+            1,
+            "anna/games/race@main",
+            Ok(berth(RACE_AT, [1, 3], false)),
+            t,
+        );
+        assert_eq!(phase(&q), Phase::Free);
+    }
+
+    #[test]
+    fn a_game_brought_while_another_is_open_waits_in_the_queue_and_outlasts_the_offer() {
+        let (mut q, t) = bringing();
+        q.request(1, open("duel"), t).unwrap();
+        q.request(2, bring("anna/games/race@main"), t).unwrap();
+        q.brought(
+            2,
+            "anna/games/race@main",
+            Ok(berth(RACE_AT, [1, 3], false)),
+            t,
+        );
+        let status = q.status();
+        assert_eq!(status.queue.len(), 1);
+        assert_eq!(status.queue[0].game, RACE_AT);
+        // harbour's list changes: the game brought stays in the queue.
+        q.offer(None, vec![berth("duel", [2, 2], false)], t);
+        let status = q.status();
+        assert_eq!(status.queue[0].game, RACE_AT);
+        assert_eq!(status.others.len(), 1);
+        // The lobby of the duel goes; the race's lobby comes.
+        q.request(1, Request::Leave, t).unwrap();
+        assert!(
+            matches!(&q.status().phase, Phase::Lobby { game, opener: 2, .. } if game == RACE_AT)
+        );
+        // In a lobby, it outlasts a change of the offer too.
+        q.offer(None, vec![], t);
+        assert!(matches!(&q.status().phase, Phase::Lobby { game, .. } if game == RACE_AT));
     }
 }

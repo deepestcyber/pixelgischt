@@ -521,6 +521,7 @@ mod tests {
                 waiting: vec![],
             },
             queue: vec![],
+            ..Status::default()
         };
         notice.status(running.clone());
         until(&board, |b| *b.game().status == running);
