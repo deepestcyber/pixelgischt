@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use pixelgischt::Trajectory;
 use pixelgischt::game::Weights;
+use pixelgischt::motion::Animation;
 use pixelgischt::protocol::{End, MAX_CELLS, NO_TILE, Order};
 
 /// The widest spread of a lantern, in pixels.
@@ -272,6 +273,18 @@ impl Deck {
         Ok(id)
     }
 
+    /// Stamps a sprite on the display (ADR 41): placed and dropped at once,
+    /// drawn once and left there; gone to the game right away.
+    pub fn stamp(&mut self, spec: &Spec) -> Result<(), DeckError> {
+        let id = self.sprite(spec)?;
+        self.order(Order::Drop {
+            sprite: id,
+            t: self.now,
+        })?;
+        self.ships.remove(&id);
+        Ok(())
+    }
+
     /// Lays the map: `columns` × `rows` cells of frames of `image`, given
     /// row by row, each a frame or -1 for no tile. Replaces a map laid
     /// before.
@@ -493,8 +506,17 @@ impl Deck {
         let Some(ship) = self.ships.get(&id) else {
             return Ok(());
         };
-        let ends = (fps > 0.0 && end == End::Remove)
-            .then(|| self.now + (f64::from(ship.frames) / fps * 1e6).ceil() as u64);
+        // Gone after the last frame as the sailors count it.
+        let ends = matches!(end, End::Remove | End::Drop)
+            .then(|| {
+                Animation {
+                    t: self.now,
+                    fps: fps as f32,
+                    end,
+                }
+                .over(ship.frames)
+            })
+            .flatten();
         self.order(Order::Animate {
             sprite: id,
             t: self.now,
@@ -505,8 +527,9 @@ impl Deck {
         Ok(())
     }
 
-    /// Lets sprite `id` go by itself `seconds` from now.
-    pub fn expire(&mut self, id: u32, seconds: f64) -> Result<(), DeckError> {
+    /// Lets sprite `id` go by itself `seconds` from now: dropped (ADR 41)
+    /// with `drop`, else removed.
+    pub fn expire(&mut self, id: u32, seconds: f64, drop: bool) -> Result<(), DeckError> {
         if !(seconds.is_finite() && seconds >= 0.0) {
             return Err(DeckError::NotANumber(format!("{seconds} seconds")));
         }
@@ -515,7 +538,11 @@ impl Deck {
         }
         // Saturates far in the future.
         let t = self.now.saturating_add((seconds * 1e6) as u64);
-        self.order(Order::Expire { sprite: id, t })?;
+        self.order(if drop {
+            Order::Drop { sprite: id, t }
+        } else {
+            Order::Expire { sprite: id, t }
+        })?;
         self.ships.get_mut(&id).expect("alive").expires = Some(t);
         Ok(())
     }
@@ -677,7 +704,7 @@ mod tests {
         deck.steer(id, 0.0, 5.0, 0.0, -1.0).unwrap();
         deck.frame(id, 3).unwrap();
         deck.animate(id, 8.0, End::Loop).unwrap();
-        deck.expire(id, 2.0).unwrap();
+        deck.expire(id, 2.0, false).unwrap();
         assert_eq!(
             deck.take_orders(),
             [
@@ -755,7 +782,7 @@ mod tests {
     fn sprites_go_by_themselves_and_are_left_alone_then() {
         let mut deck = deck(Limits::default());
         let expiring = deck.sprite(&ship(0.0, 0.0)).unwrap();
-        deck.expire(expiring, 1.0).unwrap();
+        deck.expire(expiring, 1.0, false).unwrap();
         let animated = deck.sprite(&ship(0.0, 0.0)).unwrap();
         // Four frames at 8 a second: half a second.
         deck.animate(animated, 8.0, End::Remove).unwrap();
@@ -773,7 +800,7 @@ mod tests {
         deck.steer(expiring, 1.0, 1.0, 0.0, 0.0).unwrap();
         deck.frame(animated, 1).unwrap();
         deck.remove(expiring).unwrap();
-        deck.expire(animated, 1.0).unwrap();
+        deck.expire(animated, 1.0, false).unwrap();
         deck.animate(animated, 1.0, End::Hold).unwrap();
         assert_eq!(deck.take_orders(), []);
         // A frame of its own ends an animation, and its removal.
@@ -785,6 +812,81 @@ mod tests {
         // Time never runs back.
         deck.advance(START);
         assert_eq!(deck.time(), 9.0);
+    }
+
+    #[test]
+    fn sprites_dropped_go_as_they_are_left_on_the_display() {
+        let mut deck = deck(Limits::default());
+        let dropping = deck.sprite(&ship(0.0, 0.0)).unwrap();
+        deck.expire(dropping, 1.0, true).unwrap();
+        let animated = deck.sprite(&ship(0.0, 0.0)).unwrap();
+        // Four frames at 8 a second: dropped after half a second.
+        deck.animate(animated, 8.0, End::Drop).unwrap();
+        let orders = deck.take_orders();
+        assert!(orders.contains(&Order::Drop {
+            sprite: dropping,
+            t: START + 1_000_000
+        }));
+        assert!(orders.contains(&Order::Animate {
+            sprite: animated,
+            t: START,
+            fps: 8.0,
+            end: End::Drop
+        }));
+        deck.advance(START + 499_999);
+        assert_eq!(deck.len(), 2);
+        deck.advance(START + 500_000);
+        assert!(!deck.alive(animated));
+        deck.advance(START + 1_000_000);
+        assert!(!deck.alive(dropping));
+        assert_eq!(deck.position(dropping), None);
+        // Orders for them are not sent.
+        deck.expire(dropping, 1.0, true).unwrap();
+        assert_eq!(deck.take_orders(), []);
+    }
+
+    #[test]
+    fn a_stamp_is_placed_and_dropped_at_once() {
+        let mut deck = deck(Limits {
+            sprites: 1,
+            ..Limits::default()
+        });
+        deck.advance(START + 7);
+        for _ in 0..3 {
+            deck.stamp(&Spec {
+                weight: Some(0.5),
+                ..ship(3.0, 0.0)
+            })
+            .unwrap();
+        }
+        // Gone to the game at once: the limit of one sprite never reached.
+        assert!(deck.is_empty());
+        let orders = deck.take_orders();
+        assert_eq!(orders.len(), 6);
+        assert!(matches!(
+            orders[0],
+            Order::Place {
+                sprite: 1,
+                x: 3,
+                ..
+            }
+        ));
+        assert_eq!(
+            orders[1],
+            Order::Drop {
+                sprite: 1,
+                t: START + 7
+            }
+        );
+        assert_eq!(deck.take_weights(), [(1, 0.5), (2, 0.5), (3, 0.5)]);
+        // What does not fit fails as for a sprite.
+        assert_eq!(
+            deck.stamp(&Spec {
+                image: "kraken".into(),
+                ..Spec::default()
+            }),
+            Err(DeckError::UnknownImage("kraken".into()))
+        );
     }
 
     #[test]
@@ -827,7 +929,7 @@ mod tests {
             Err(DeckError::NotANumber(_))
         ));
         assert!(matches!(
-            deck.expire(id, f64::NAN),
+            deck.expire(id, f64::NAN, false),
             Err(DeckError::NotANumber(_))
         ));
         assert!(matches!(
@@ -835,7 +937,7 @@ mod tests {
             Err(DeckError::NotANumber(_))
         ));
         // Far in the future is fine.
-        deck.expire(id, 1e30).unwrap();
+        deck.expire(id, 1e30, false).unwrap();
     }
 
     #[test]

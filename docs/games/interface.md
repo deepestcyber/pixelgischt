@@ -240,6 +240,7 @@ them. Changes made in one call reach the display together.
 | `pg.time()` | Seconds since the game started. Stays the same within one call. |
 | `pg.crew()` | The crew's numbers as the captain last counted them, renewed every 2 seconds, the same within one call ([ADR 41](../adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)): `scene`, the pixels a round of the scene sends; `rate`, the pixels a second all sailors send; `sailors`, how many are logged in; `reach`, `{ pixels, kind }`, how many pixels the crew kept recognisable at the last sounding, `kind` `"about"`, `"less"` (fewer than `pixels`) or `"all"` (the whole display), `nil` before the first sounding or when no sailor was there for it; `sounded`, the seconds since that sounding, `nil` with `reach`. Soundings are taken only while nothing is played, so the reach is from before the game started. |
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
+| `pg.stamp{ ... }` | Takes what `pg.sprite` takes, draws the sprite once and leaves it on the display, dropped (see [Sprites](#sprites)); returns nothing. |
 | `pg.map{ ... }` | Lays the map and returns it (see [The world](#the-world)). |
 | `pg.lantern{ ... }` | Lights a lantern and returns it (see [The world](#the-world)). |
 | `pg.layout(name)` | Shows layout `name` to every player, also those who come later. |
@@ -301,13 +302,25 @@ velocity once, not a position every tick.
 | `s:move(x, y, vx, vy)` | From `x`, `y` now, at `vx`, `vy` (0 when left out). |
 | `s:position()` | Where it is now, `x, y` in whole pixels, as the sailors draw it; `nil, nil` once it is gone. |
 | `s:frame(n)` | Shows frame `n`; ends an animation. |
-| `s:animate(fps, end)` | Plays the frames from the first, `fps` a second. `end` is `"remove"` (the default: the sprite goes after the last frame), `"loop"` or `"hold"` (stays on the last frame). An `fps` of 0 stops on the frame shown. |
-| `s:expire(seconds)` | The sprite goes by itself `seconds` from now. |
+| `s:animate(fps, end)` | Plays the frames from the first, `fps` a second. `end` is `"remove"` (the default: the sprite goes after the last frame), `"loop"`, `"hold"` (stays on the last frame) or `"drop"` (dropped on the last frame). An `fps` of 0 stops on the frame shown. |
+| `s:expire(seconds, end)` | The sprite goes by itself `seconds` from now; `end` is `"remove"` (the default) or `"drop"`. |
 | `s:remove()` | The sprite goes now. |
 | `s:alive()` | Whether it is still there. |
 | `s:id()` | A number for the sprite, unique within the game. |
 
 Calls on a sprite that is gone do nothing.
+
+A sprite that goes is wiped: its pixels are drawn over in the world's
+colours, or black. A sprite **dropped** is not
+([ADR 41](../adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)):
+the sailors draw it once more, where it is then, and leave it there, a
+splash, a wreck, a trail. It costs nothing after: it is gone to the game
+and to the limit of sprites at a time, and does not count in
+`pg.crew().scene`. Its pixels stay until something draws over them: the
+fog, or a sprite passing, whose wake wipes them as it moves on. It lies
+beneath every sprite there is. A dark sprite dropped goes as removed.
+`s:expire(0, "drop")` drops a sprite now; `pg.stamp` places and drops at
+once.
 
 ### The world
 

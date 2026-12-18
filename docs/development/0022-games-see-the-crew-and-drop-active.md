@@ -25,7 +25,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | ADR 41 accepted | done |
 | 2 | `pg.crew()` | done |
 | 3 | `Drop` in the protocol and the sailor | done |
-| 4 | Drop in the captain and the helm: `"drop"`, `pg.stamp` | open |
+| 4 | Drop in the captain and the helm: `"drop"`, `pg.stamp` | done |
 | 5 | Docs, changelog, check on drydock | open |
 
 ## 1. ADR 41 accepted
@@ -116,7 +116,7 @@ replace, dark, orders after), chart (replay, prune, scene), crew
 
 ## 4. Drop in the captain and the helm: `"drop"`, `pg.stamp`
 
-Status: open
+Status: done
 
 Goal: a game drops sprites.
 
@@ -131,17 +131,27 @@ Goal: a game drops sprites.
   not reached by many stamps; the captain's scene without dropped
   sprites.
 
+Done: `Deck::expire` takes whether to drop and gives `Drop` or
+`Expire`; `Deck::animate` counts an animation ending in `Drop` as one
+ending in `Remove`, its end now from `Animation::over`, as the sailors
+and the chart count it; `Deck::stamp` places the sprite, gives `Drop` at
+the same time and forgets it at once, so stamps never count towards the
+limit. In Luau `s:expire(seconds, "drop")`, `s:animate(fps, "drop")`
+and `pg.stamp{ ... }`, which shares the reading of its table with
+`pg.sprite`; other names for an end fail the game. Tests: deck (drop by
+expiry and animation, gone then, a stamp's orders and weight, the limit,
+an unknown image), game (the three in Luau, the orders, gone after,
+wrong ends); the captain's scene came with part 3. `interface.md`
+("`pg`", "Sprites"), `concept.md` ("Erasing") and the changelog say it.
+
 ## 5. Docs, changelog, check on drydock
 
 Status: open
 
 Goal: game authors can use both.
 
-- `docs/games/interface.md`: `"drop"` for `animate` and `expire`,
-  `pg.stamp`, a note on how stamps stay and when wakes or the fog take
-  them (`pg.crew()` came with part 2).
-- `CHANGELOG.md`, under `Unreleased`, `Added`: the drop, for game
-  authors (`pg.crew()` came with part 2).
+- `docs/games/interface.md` and `CHANGELOG.md`: came with parts 2
+  and 4.
 - On drydock with fog: a small test script that stamps a trail and
   prints `pg.crew()`; the trail stays where there is no fog and fades
   where there is; a screenshot.

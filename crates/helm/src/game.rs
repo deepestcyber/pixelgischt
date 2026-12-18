@@ -89,9 +89,11 @@ impl UserData for Sprite {
                 None | Some("remove") => End::Remove,
                 Some("loop") => End::Loop,
                 Some("hold") => End::Hold,
+                Some("drop") => End::Drop,
                 Some(other) => {
                     return Err(mlua::Error::runtime(format!(
-                        "an animation ends with \"remove\", \"loop\" or \"hold\", not {other:?}"
+                        "an animation ends with \"remove\", \"loop\", \"hold\" or \"drop\", \
+                         not {other:?}"
                     )));
                 }
             };
@@ -100,10 +102,19 @@ impl UserData for Sprite {
                 .animate(s.id, fps, end)
                 .map_err(mlua::Error::external)
         });
-        methods.add_method("expire", |_, s, seconds: f64| {
+        methods.add_method("expire", |_, s, (seconds, how): (f64, Option<String>)| {
+            let drop = match how.as_deref() {
+                None | Some("remove") => false,
+                Some("drop") => true,
+                Some(other) => {
+                    return Err(mlua::Error::runtime(format!(
+                        "a sprite expires with \"remove\" or \"drop\", not {other:?}"
+                    )));
+                }
+            };
             s.deck
                 .borrow_mut()
-                .expire(s.id, seconds)
+                .expire(s.id, seconds, drop)
                 .map_err(mlua::Error::external)
         });
         methods.add_method("remove", |_, s, ()| {
@@ -776,6 +787,22 @@ fn seat(lua: &Lua, number: u32, name: &str) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// What `pg.sprite` and `pg.stamp` take.
+fn sprite_spec(spec: &Table) -> mlua::Result<Spec> {
+    let number = |key: &str| spec.get::<Option<f64>>(key).map(Option::unwrap_or_default);
+    Ok(Spec {
+        image: spec.get("image")?,
+        frame: spec.get::<Option<i64>>("frame")?.unwrap_or(0),
+        layer: spec.get::<Option<i64>>("layer")?.unwrap_or(0),
+        x: number("x")?,
+        y: number("y")?,
+        vx: number("vx")?,
+        vy: number("vy")?,
+        weight: spec.get("weight")?,
+        dark: spec.get::<Option<bool>>("dark")?.unwrap_or(false),
+    })
+}
+
 /// The table `pg.crew()` gives: the crew's numbers, the reach `nil`
 /// before the first sounding and when none was taken (ADR 41).
 fn crew(lua: &Lua, numbers: &Numbers) -> mlua::Result<Table> {
@@ -827,26 +854,23 @@ fn interface(
     pg.set(
         "sprite",
         lua.create_function(move |_, spec: Table| {
-            let number = |key: &str| spec.get::<Option<f64>>(key).map(Option::unwrap_or_default);
-            let spec = Spec {
-                image: spec.get("image")?,
-                frame: spec.get::<Option<i64>>("frame")?.unwrap_or(0),
-                layer: spec.get::<Option<i64>>("layer")?.unwrap_or(0),
-                x: number("x")?,
-                y: number("y")?,
-                vx: number("vx")?,
-                vy: number("vy")?,
-                weight: spec.get("weight")?,
-                dark: spec.get::<Option<bool>>("dark")?.unwrap_or(false),
-            };
             let id = d
                 .borrow_mut()
-                .sprite(&spec)
+                .sprite(&sprite_spec(&spec)?)
                 .map_err(mlua::Error::external)?;
             Ok(Sprite {
                 id,
                 deck: Rc::clone(&d),
             })
+        })?,
+    )?;
+    let d = Rc::clone(deck);
+    pg.set(
+        "stamp",
+        lua.create_function(move |_, spec: Table| {
+            d.borrow_mut()
+                .stamp(&sprite_spec(&spec)?)
+                .map_err(mlua::Error::external)
         })?,
     )?;
     let d = Rc::clone(deck);
@@ -1174,6 +1198,55 @@ mod tests {
         .unwrap();
         let orders = game.tick(START + 250_000, &[], &[]).unwrap();
         assert_eq!(orders.len(), 4, "{orders:?}");
+    }
+
+    #[test]
+    fn sprites_are_dropped_and_stamped() {
+        let (mut game, _, _) = load(
+            r#"
+            local s, a
+            local n = 0
+            return { tick = function()
+                n += 1
+                if n == 1 then
+                    s = pg.sprite{image = "ship", x = 5}
+                    s:expire(1, "drop")
+                    a = pg.sprite{image = "ship"}
+                    a:animate(10, "drop")
+                    assert(pg.stamp{image = "ship", x = 9, weight = 0.5} == nil)
+                    assert(s:alive() and a:alive())
+                else
+                    -- Gone to the game once dropped.
+                    assert(not s:alive() and s:position() == nil)
+                    assert(not a:alive())
+                    assert(not pcall(function() s:expire(1, "sink") end))
+                    assert(not pcall(function() a:animate(1, "sink") end))
+                    assert(not pcall(function() pg.stamp{image = "kraken"} end))
+                    assert(not pcall(function() pg.stamp{} end))
+                end
+            end }
+            "#,
+        )
+        .unwrap();
+        let orders = game.tick(START, &[], &[]).unwrap();
+        assert!(orders.contains(&Order::Drop {
+            sprite: 1,
+            t: START + 1_000_000
+        }));
+        assert!(orders.contains(&Order::Animate {
+            sprite: 2,
+            t: START,
+            fps: 10.0,
+            end: End::Drop
+        }));
+        assert!(orders.contains(&Order::Drop {
+            sprite: 3,
+            t: START
+        }));
+        assert_eq!(game.weights(), [(3, 0.5)]);
+        // The stamp is no sprite of the game's.
+        assert_eq!(game.deck.borrow().len(), 2);
+        game.tick(START + 1_000_000, &[], &[]).unwrap();
     }
 
     #[test]

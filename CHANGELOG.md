@@ -44,6 +44,9 @@ in.
   scene asks for, the pixels a second the crew sends, how many sailors
   there are and the reach of the last sounding, so they can fit what
   they draw to the crew.
+- Games drop sprites: `s:expire(seconds, "drop")`, `s:animate(fps,
+  "drop")` and `pg.stamp{ ... }` leave a sprite on the display, drawn
+  once and never wiped, until the fog or another sprite takes it.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads
