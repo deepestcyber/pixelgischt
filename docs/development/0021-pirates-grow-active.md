@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | A third size, Medium by default | done |
 | 2 | Edges: wrap around or walls | done |
-| 3 | Ships that collide sink; protection after setting sail | open |
+| 3 | Ships that collide sink; protection after setting sail | done |
 | 4 | Power-ups | open |
 | 5 | A colour by chance | open |
 | 6 | Instructions, version, check on drydock | open |
@@ -75,7 +75,7 @@ bottom walls.
 
 ## 3. Ships that collide sink; protection after setting sail
 
-Status: open
+Status: done
 
 Goal: ramming is a choice with a price.
 
@@ -85,6 +85,19 @@ Goal: ramming is a choice with a price.
   invulnerable one gets the kill. Two invulnerable ships pass.
 - After setting sail a ship is invulnerable for 3 s, against balls and
   ramming, shown by blinking, so that nobody is rammed at the berth.
+
+Done: `rules.collide` (14 pixels between centres at scale 1) and
+`rules.protect` (3 s). Two ships that ram each other both sink, each
+"sunk by" the other and neither with a kill; a ship that cannot be hurt
+sinks the one it rams and gets the kill; two that cannot be hurt pass.
+Balls pass a ship that cannot be hurt. The blinking is a ring round the
+ship (`shield`, drawn by `draw.py` at every scale, two frames looped at
+4 a second), moved with the ship and gone with the protection, the ship
+or its player; part 4's invulnerability takes it up (`protect`). The
+instructions say so. The helm's tests run without protection unless
+they test it (`protected`): ramming, the protected rammer, two
+protected ships passing each other and balls, the ring coming and
+going.
 
 ## 4. Power-ups
 

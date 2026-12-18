@@ -21,6 +21,8 @@ The wind's arrow shows where it blows. You sail fastest with the wind across, sl
 
 Ships and balls leaving the display come back on the other side, unless the lobby chose walls: then the edges stop ships, and balls fall into the sea there.
 
+Ramming sinks both ships. A ship that has just set sail cannot be hurt for a few seconds, shown by a blinking ring: balls pass it, and what it rams sinks.
+
 Sunk: sail again, or go ashore to make room. Your kills count from none again."""
 
 # Chosen in the lobby: at "Medium" the ships, balls and all else on the
@@ -208,6 +210,19 @@ frames = 11
 [images.bar_4]
 file = "bar_4.png"
 frames = 11
+
+# The ring round a ship that cannot be hurt: shown, then gone, by turns.
+[images.shield_1]
+file = "shield_1.png"
+frames = 2
+
+[images.shield_2]
+file = "shield_2.png"
+frames = 2
+
+[images.shield_4]
+file = "shield_4.png"
+frames = 2
 
 [images.wind_1]
 file = "wind_1.png"

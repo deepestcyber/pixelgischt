@@ -30,6 +30,8 @@ local BALL_SPEED = rules.ball_speed * SCALE
 local RANGE = rules.range * SCALE
 local GUN_SPACING = rules.gun_spacing * SCALE
 local HIT_RADIUS = rules.hit_radius * SCALE
+local COLLIDE = rules.collide * SCALE
+local SHIELD = 32 * SCALE -- the ring round a ship that cannot be hurt
 -- Whether the edges are walls; else the sea wraps around. Between walls a
 -- ship's centre keeps within these, so that its hull and the bar above it
 -- stay on the display.
@@ -129,6 +131,43 @@ local function steer(ship, x, y)
 	ship.knots = v
 	ship.sprite:move(x - SHIP // 2, y - SHIP // 2, ship.vx, ship.vy)
 	ship.bar:move(x - 8 * SCALE, y - SHIP // 2 - 3 * SCALE, ship.vx, ship.vy)
+	if ship.shield then
+		ship.shield:move(x - SHIELD // 2, y - SHIELD // 2, ship.vx, ship.vy)
+	end
+end
+
+-- Whether `ship` cannot be hurt at `now`.
+local function safe(ship, now)
+	return now < ship.safe
+end
+
+-- `ship` cannot be hurt for `seconds` from `now`, or as long as it could
+-- not be already, if that is longer; a blinking ring shows it.
+local function protect(ship, now, seconds)
+	if seconds <= 0 then
+		return
+	end
+	ship.safe = math.max(ship.safe, now + seconds)
+	if not ship.shield then
+		local x, y = centre(ship)
+		ship.shield = pg.sprite({
+			image = image("shield"),
+			layer = FIRE,
+			x = x - SHIELD // 2,
+			y = y - SHIELD // 2,
+			vx = ship.vx,
+			vy = ship.vy,
+		})
+		ship.shield:animate(4, "loop")
+	end
+end
+
+-- The ring goes, with the protection or the ship.
+local function unshield(ship)
+	if ship.shield then
+		ship.shield:remove()
+		ship.shield = nil
+	end
 end
 
 -- The player's own ship on their phone, turned as on the display.
@@ -179,8 +218,10 @@ local function launch(ship)
 	ship.sprite = pg.sprite({ image = image("ship_" .. COLOURS[ship.colour].name), layer = SHIPS })
 	ship.bar = pg.sprite({ image = image("bar"), layer = BARS, frame = rules.hp })
 	ship.sprite:frame(direction(ship.heading))
+	ship.safe = 0
 	steer(ship, at.x, at.y)
 	ship.afloat = true
+	protect(ship, pg.time(), rules.protect)
 	-- Balls fired before pass it: no sinking where one sets sail.
 	ship.since = pg.time()
 	ship.decide = nil
@@ -253,19 +294,21 @@ local function count(ship, now)
 	end
 end
 
--- `ship` sinks, by a ball of `by`.
+-- `ship` sinks, by a ball of `by` or rammed by `by`; `by` gets a kill if it
+-- is still afloat.
 local function sink(ship, now, by)
 	local x, y = centre(ship)
 	ship.sprite:remove()
 	ship.bar:remove()
+	unshield(ship)
 	ship.afloat = false
 	burst("sink", x, y, 10)
 	ship.kills = 0
-	if by and ships[by.player] == by then
+	if by and ships[by.player] == by and by.afloat then
 		by.kills += 1
 	end
 	listed.next = 0
-	print(`{ship.name} sinks` .. (if by then `, {by.name} has {by.kills}` else ""))
+	print(`{ship.name} sinks` .. (if by and by.afloat then `, {by.name} has {by.kills}` else ""))
 	if pg.waiting() > 0 then
 		-- Someone waits for a seat: this one makes room.
 		ashore(ship)
@@ -338,7 +381,7 @@ local function fly(now)
 		else
 			local bx, by = wrap(ball)
 			for _, ship in ships do
-				if ship ~= ball.owner and ship.afloat and ball.fired >= ship.since then
+				if ship ~= ball.owner and ship.afloat and ball.fired >= ship.since and not safe(ship, now) then
 					local x, y = centre(ship)
 					local dx, dy = across(x, bx, pg.width), across(y, by, pg.height)
 					if dx ^ 2 + dy ^ 2 <= HIT_RADIUS ^ 2 then
@@ -402,6 +445,44 @@ local function sail(ship, dt)
 		show(ship)
 	end
 	chart(ship)
+end
+
+-- Ships that ram each other sink, both, or the one that can be hurt when
+-- the other cannot; two that cannot be hurt pass.
+local function ram(now)
+	local afloat = {}
+	for _, ship in ships do
+		if ship.afloat then
+			table.insert(afloat, ship)
+		end
+	end
+	table.sort(afloat, function(a, b)
+		return a.player < b.player
+	end)
+	for i, a in afloat do
+		for j = i + 1, #afloat do
+			local b = afloat[j]
+			if a.afloat and b.afloat then
+				local ax, ay = centre(a)
+				local bx, by = centre(b)
+				local dx, dy = across(ax, bx, pg.width), across(ay, by, pg.height)
+				if dx ^ 2 + dy ^ 2 < COLLIDE ^ 2 then
+					local sa, sb = safe(a, now), safe(b, now)
+					if sa and not sb then
+						sink(b, now, a)
+					elseif sb and not sa then
+						sink(a, now, b)
+					elseif not sa and not sb then
+						print(`{a.name} and {b.name} ram each other`)
+						-- Neither is afloat to get a kill for it.
+						a.afloat, b.afloat = false, false
+						sink(a, now, b)
+						sink(b, now, a)
+					end
+				end
+			end
+		end
+	end
 end
 
 -- The wind's arrow on the display and on every phone, in the same 16
@@ -484,6 +565,7 @@ local function leave(number)
 	if ship.afloat then
 		ship.sprite:remove()
 		ship.bar:remove()
+		unshield(ship)
 	end
 	ships[number] = nil
 	listed.next = 0
@@ -524,6 +606,9 @@ local function tick(input)
 	for _, ship in ships do
 		if ship.afloat then
 			sail(ship, dt)
+			if ship.shield and not safe(ship, now) then
+				unshield(ship)
+			end
 		elseif ship.decide then
 			if now >= ship.decide then
 				ashore(ship)
@@ -532,6 +617,7 @@ local function tick(input)
 			end
 		end
 	end
+	ram(now)
 	fly(now)
 	list(now)
 end

@@ -11,6 +11,11 @@ return {
 	guns = 3, -- a side
 	gun_spacing = 6, -- along the hull
 	hit_radius = 9,
+	-- Two ships whose centres come this close have rammed each other.
+	collide = 14,
+	-- A ship that sets sail cannot be hurt for this long, shown by a
+	-- blinking ring.
+	protect = 3,
 	hp = 10,
 	decide = 10, -- a sunk ship's player has this long to sail again
 	list_every = 0.5, -- the phones' list of ships changes at most this often

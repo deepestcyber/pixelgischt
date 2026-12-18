@@ -21,19 +21,28 @@ use pixelgischt::settings::Chosen;
 const BALL: u32 = 1;
 const BAR: u32 = 4;
 const BLAST: u32 = 7;
-const SHIP_BLUE: u32 = 11;
-const SHIP_GREEN: u32 = 17;
-const SHIP_RED: u32 = 29;
-const SINK: u32 = 35;
-const SPLASH: u32 = 38;
-const WIND: u32 = 41;
+const SHIELD: u32 = 11;
+const SHIP_BLUE: u32 = 14;
+const SHIP_GREEN: u32 = 20;
+const SHIP_RED: u32 = 32;
+const SINK: u32 = 38;
+const SPLASH: u32 = 41;
+const WIND: u32 = 44;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
 const TICK: u64 = 33_333;
 
-/// The game, copied so that `rules.luau` can be changed by `rules`.
+/// The game, copied so that `rules.luau` can be changed by `rules`; ships
+/// that set sail are not protected, which the tests of protection change.
 fn pirates(name: &str, rules: impl Fn(String) -> String) -> PathBuf {
+    protected(name, |text| {
+        rules(rule(text, "protect = 3,", "protect = 0,"))
+    })
+}
+
+/// The game with the rules as `rules` makes them, protection included.
+fn protected(name: &str, rules: impl Fn(String) -> String) -> PathBuf {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/pirates");
     let to = std::env::temp_dir().join(format!("pirates-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&to);
@@ -277,7 +286,7 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 43);
+    assert_eq!(images, 46);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
@@ -658,6 +667,96 @@ fn the_edges_are_chosen_in_the_lobby_wrapping_by_default() {
         .collect();
     assert_eq!(choices, [("wrap", "Wrap around"), ("walls", "Walls")]);
     assert_eq!(edges.default, 0);
+}
+
+/// Sinkings in `orders`.
+fn sinkings(orders: &[Order]) -> usize {
+    placed(orders, SINK).len()
+}
+
+#[test]
+fn ships_that_ram_each_other_both_sink() {
+    // Anna sails east with the wind, Bo west into it, on one line.
+    let rules = |text| sailing(text, "{ 40 / 200, 1 / 2, 0 }, { 160 / 200, 1 / 2, 180 }");
+    let mut sea = Sea::new(&pirates("ram", rules), (200, 200));
+    let (red, blue) = (sea.sprite(SHIP_RED), sea.sprite(SHIP_BLUE));
+    let orders = sea.wait(3.0);
+    assert_eq!(sinkings(&orders), 0);
+    let orders = sea.wait(2.0);
+    assert_eq!(sinkings(&orders), 2, "{orders:?}");
+    assert!(orders.contains(&Order::Remove { sprite: red }));
+    assert!(orders.contains(&Order::Remove { sprite: blue }));
+    // Each sunk by the other, and neither has a kill for it.
+    assert!(sea.text(1, "note").starts_with("Sunk by Bo."));
+    assert!(sea.text(2, "note").starts_with("Sunk by Anna."));
+    sea.wait(0.6);
+    assert_eq!(sea.listed(), ["Anna: 0 (sunk)", "Bo: 0 (sunk)"]);
+}
+
+#[test]
+fn a_ship_that_cannot_be_hurt_sinks_the_one_it_rams() {
+    // Anna lies still; Bo's berth is 10 pixels from hers.
+    let rules = |text| berths(text, "{ 100 / 200, 1 / 2, 270 }, { 110 / 200, 1 / 2, 270 }");
+    let mut sea = Sea::with(
+        &protected("ram-safe", rules),
+        (200, 200),
+        &[player(1, "Anna")],
+    );
+    // Anna's protection is over when Bo comes, protected.
+    sea.wait(4.0);
+    let mut orders = sea.step(&[Event::Join(player(2, "Bo"))], 0, &[]);
+    assert_eq!(placed(&orders, SHIELD).len(), 1);
+    orders.extend(sea.tick(&[]));
+    assert_eq!(sinkings(&orders), 1, "{orders:?}");
+    assert!(sea.text(1, "note").starts_with("Sunk by Bo."));
+    sea.wait(0.6);
+    assert_eq!(sea.listed(), ["Bo: 1", "Anna: 0 (sunk)"]);
+}
+
+#[test]
+fn ships_that_cannot_be_hurt_pass_each_other_and_balls() {
+    // Both protected, their berths 10 pixels apart: they pass, until the
+    // protection is over.
+    let rules = |text| berths(text, "{ 100 / 200, 1 / 2, 270 }, { 110 / 200, 1 / 2, 90 }");
+    let mut sea = Sea::new(&protected("pass-safe", rules), (200, 200));
+    let rings = placed(&sea.log, SHIELD);
+    assert_eq!(rings.len(), 2);
+    assert!(sea.log.iter().any(|o| matches!(
+        *o,
+        Order::Animate { sprite, end: End::Loop, .. } if sprite == rings[0]
+    )));
+    // Balls pass them too.
+    sea.tick(&[(1, "starboard", 1.0)]);
+    let orders = sea.wait(2.5);
+    assert_eq!(sinkings(&orders), 0);
+    assert!(placed(&orders, BLAST).is_empty(), "{orders:?}");
+    // Over after 3 s: the rings go, and they have rammed each other.
+    let orders = sea.wait(1.0);
+    for ring in rings {
+        assert!(orders.contains(&Order::Remove { sprite: ring }), "{ring}");
+    }
+    assert_eq!(sinkings(&orders), 2, "{orders:?}");
+}
+
+#[test]
+fn a_ship_is_protected_after_setting_sail_and_its_ring_goes_with_it() {
+    let mut sea = Sea::new(&protected("protect", frail), (60, 60));
+    // Broadside to broadside at once: nothing.
+    let orders = sea.broadside();
+    assert_eq!(sinkings(&orders), 0);
+    assert!(placed(&orders, BLAST).is_empty());
+    sea.wait(3.0);
+    let orders = sea.broadside();
+    assert_eq!(sinkings(&orders), 1, "{orders:?}");
+    // Sailing again, protected again; the ring goes with a player who
+    // goes ashore.
+    sea.tick(&[(2, "respawn", 1.0)]);
+    let ring = *placed(&sea.log, SHIELD).last().unwrap();
+    let orders = sea.step(&[Event::Leave(2)], 0, &[]);
+    assert!(
+        orders.contains(&Order::Remove { sprite: ring }),
+        "{orders:?}"
+    );
 }
 
 #[test]

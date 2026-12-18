@@ -103,6 +103,21 @@ def ring(size, count, colours, scale, filled=False):
     return frames
 
 
+def shield(scale):
+    """A ring round a ship that cannot be hurt, blinking: shown, then gone."""
+    gold, white = (255, 215, 60, 255), (255, 255, 255, 255)
+
+    def paint(u, v):
+        r = math.hypot(u, v)
+        if not 13.5 <= r <= 15.5:
+            return CLEAR
+        # Dashed, light and gold by turns.
+        part = int((math.atan2(v, u) + math.pi) / (2 * math.pi) * 16)
+        return white if part % 2 else gold
+
+    return [frame(32, paint, scale), frame(32, lambda u, v: CLEAR, scale)]
+
+
 def splash(scale):
     return ring(12, 6, [(230, 250, 255, 255), (120, 200, 255, 255), (60, 120, 200, 255)], scale)
 
@@ -199,6 +214,7 @@ for scale in (1, 2, 4):
     write(f"blast_{scale}.png", blast(16, 6, scale))
     write(f"sink_{scale}.png", blast(32, 8, scale))
     write(f"bar_{scale}.png", bar(scale))
+    write(f"shield_{scale}.png", shield(scale))
     write(f"wind_{scale}.png", wind(scale))
 write("chart.png", chart(16, 9))
 
