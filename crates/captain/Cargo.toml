@@ -11,7 +11,6 @@ clap.workspace = true
 ctrlc.workspace = true
 # Holds the players' phones, in the captain (ADR 31).
 gangway = { path = "../gangway" }
-helm = { path = "../helm" }
 # The loader brings the games harbour lists (ADR 30).
 pixelgischt = { workspace = true, features = ["link", "loader"] }
 # The QR code of a dev route on the display, in dev mode (ADR 42).
@@ -27,6 +26,8 @@ thiserror.workspace = true
 drydock = { path = "../drydock" }
 # A harbour for the captain in dev mode to open its dev route on (ADR 42).
 harbour = { path = "../harbour" }
+# The helm in the same process, for tests; the captain runs its binary.
+helm = { path = "../helm" }
 rand.workspace = true
 sailor = { path = "../sailor" }
 
