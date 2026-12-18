@@ -15,6 +15,12 @@
 -- ashore too. While someone waits for a seat, a sunk ship goes ashore at
 -- once and nobody sails again: its player can wait for a seat like anyone.
 -- Kills count for each life: a ship that sinks starts again from none.
+--
+-- Ships that ram each other both sink. A ship that cannot be hurt, for
+-- `rules.protect` seconds after setting sail or by a power-up, sinks what
+-- it rams and lets balls pass. Crates with power-ups drift up, as many as
+-- the lobby chose, and go after a while; a ship that sails over one takes
+-- it: repair, speed, fire power or invulnerable.
 
 local rules = require("./rules")
 
@@ -32,6 +38,15 @@ local GUN_SPACING = rules.gun_spacing * SCALE
 local HIT_RADIUS = rules.hit_radius * SCALE
 local COLLIDE = rules.collide * SCALE
 local SHIELD = 32 * SCALE -- the ring round a ship that cannot be hurt
+local CRATE = 10 * SCALE
+local TAKE = rules.take * SCALE
+-- The power-ups, by the frames of the crate's image.
+local KINDS = { repair = 0, speed = 1, fire = 2, invulnerable = 3 }
+-- How many crates may drift at once, and how often a new one comes, as the
+-- lobby chose; none when off.
+local POWERUPS = pg.settings.powerups
+local CRATES = rules.crates[POWERUPS] or 0
+local CRATE_EVERY = rules.crate_every[POWERUPS] or math.huge
 -- Whether the edges are walls; else the sea wraps around. Between walls a
 -- ship's centre keeps within these, so that its hull and the bar above it
 -- stay on the display.
@@ -67,6 +82,8 @@ local COLOURS = {
 local wind = { angle = 0, next = rules.wind_every }
 local ships = {} -- by player number
 local balls = {}
+local crates = {}
+local crates_next = 0 -- when the next crate may come
 -- The list of ships on the phones: when it may change next, and what it
 -- showed last.
 local listed = { next = 0, shown = "" }
@@ -109,12 +126,32 @@ local function centre(ship)
 	return x + SHIP // 2, y + SHIP // 2
 end
 
+-- How fast `ship` sails heading `angle`, with speed as a power-up.
+local function pace(ship, angle)
+	local v = SPEED * speed(angle)
+	if pg.time() < ship.boosts.speed then
+		v *= rules.faster
+	end
+	return v
+end
+
+-- Where the power-ups a ship wears are shown: beside its bar, speed to
+-- the left and fire power to the right; their top left corners for the
+-- ship's centre x, y.
+local function slot(kind, x, y)
+	local top = y - SHIP // 2 - 3 * SCALE
+	if kind == "speed" then
+		return x - 8 * SCALE - CRATE - SCALE, top
+	end
+	return x + 8 * SCALE + SCALE, top
+end
+
 -- Sends the ship on from its centre x, y by its heading and the wind. At a
 -- wall, it keeps on only along it.
 local function steer(ship, x, y)
 	local d = direction(ship.heading)
 	local angle = d / rules.directions * TAU
-	local v = SPEED * speed(angle)
+	local v = pace(ship, angle)
 	ship.vx, ship.vy = v * math.cos(angle), v * math.sin(angle)
 	if WALLS then
 		local left, top, right, bottom = bounds()
@@ -133,6 +170,31 @@ local function steer(ship, x, y)
 	ship.bar:move(x - 8 * SCALE, y - SHIP // 2 - 3 * SCALE, ship.vx, ship.vy)
 	if ship.shield then
 		ship.shield:move(x - SHIELD // 2, y - SHIELD // 2, ship.vx, ship.vy)
+	end
+	for kind, sprite in ship.worn do
+		local ix, iy = slot(kind, x, y)
+		sprite:move(ix, iy, ship.vx, ship.vy)
+	end
+end
+
+-- `ship` wears the power-up `kind` on the display.
+local function wear(ship, kind)
+	if ship.worn[kind] then
+		return
+	end
+	local x, y = centre(ship)
+	local ix, iy = slot(kind, x, y)
+	ship.worn[kind] =
+		pg.sprite({ image = image("crate"), layer = BARS, frame = KINDS[kind], x = ix, y = iy, vx = ship.vx, vy = ship.vy })
+end
+
+-- And no longer, or none when `kind` is nil.
+local function unwear(ship, kind)
+	for k, sprite in ship.worn do
+		if kind == nil or k == kind then
+			sprite:remove()
+			ship.worn[k] = nil
+		end
 	end
 end
 
@@ -219,6 +281,9 @@ local function launch(ship)
 	ship.bar = pg.sprite({ image = image("bar"), layer = BARS, frame = rules.hp })
 	ship.sprite:frame(direction(ship.heading))
 	ship.safe = 0
+	ship.boosts = { speed = 0, fire = 0 }
+	ship.worn = {}
+	ship.boosted = nil
 	steer(ship, at.x, at.y)
 	ship.afloat = true
 	protect(ship, pg.time(), rules.protect)
@@ -266,6 +331,7 @@ local function fire(ship, side, now)
 			owner = ship,
 			fired = now,
 			ends = now + life,
+			damage = if now < ship.boosts.fire then rules.damage else 1,
 			vx = vx,
 			vy = vy,
 			-- Where it falls into the sea, wrapped onto the display.
@@ -301,6 +367,9 @@ local function sink(ship, now, by)
 	ship.sprite:remove()
 	ship.bar:remove()
 	unshield(ship)
+	unwear(ship)
+	ship.boosts = { speed = 0, fire = 0 }
+	ship.safe = 0
 	ship.afloat = false
 	burst("sink", x, y, 10)
 	ship.kills = 0
@@ -387,7 +456,7 @@ local function fly(now)
 					if dx ^ 2 + dy ^ 2 <= HIT_RADIUS ^ 2 then
 						ball.sprite:remove()
 						burst("blast", bx, by, 15)
-						ship.hp -= 1
+						ship.hp -= ball.damage
 						if ship.hp <= 0 then
 							sink(ship, now, ball.owner)
 						else
@@ -438,7 +507,7 @@ local function sail(ship, dt)
 	if changed then
 		ship.sprite:frame(d)
 	end
-	if changed or wrapped or math.abs(SPEED * speed(d / rules.directions * TAU) - ship.knots) > 0.5 then
+	if changed or wrapped or math.abs(pace(ship, d / rules.directions * TAU) - ship.knots) > 0.5 then
 		steer(ship, x, y)
 	end
 	if changed then
@@ -449,19 +518,25 @@ end
 
 -- Ships that ram each other sink, both, or the one that can be hurt when
 -- the other cannot; two that cannot be hurt pass.
-local function ram(now)
-	local afloat = {}
+-- Ships afloat, by player number.
+local function afloat()
+	local list = {}
 	for _, ship in ships do
 		if ship.afloat then
-			table.insert(afloat, ship)
+			table.insert(list, ship)
 		end
 	end
-	table.sort(afloat, function(a, b)
+	table.sort(list, function(a, b)
 		return a.player < b.player
 	end)
-	for i, a in afloat do
-		for j = i + 1, #afloat do
-			local b = afloat[j]
+	return list
+end
+
+local function ram(now)
+	local sailing = afloat()
+	for i, a in sailing do
+		for j = i + 1, #sailing do
+			local b = sailing[j]
 			if a.afloat and b.afloat then
 				local ax, ay = centre(a)
 				local bx, by = centre(b)
@@ -483,6 +558,122 @@ local function ram(now)
 			end
 		end
 	end
+end
+
+-- `ship` takes a crate's power-up `kind`.
+local function take(ship, kind, now)
+	print(`{ship.name} takes {kind}`)
+	if kind == "repair" then
+		ship.hp = math.min(rules.hp, ship.hp + rules.repair)
+		ship.bar:frame(ship.hp)
+		pg.player(ship.player):set({ hull = ship.hp / rules.hp })
+	elseif kind == "invulnerable" then
+		protect(ship, now, rules.invulnerable)
+	else
+		ship.boosts[kind] = now + rules.boost
+		wear(ship, kind)
+		if kind == "speed" then
+			steer(ship, centre(ship))
+		end
+	end
+end
+
+-- Speed and fire power wear off.
+local function wane(ship, now)
+	for kind, ends in ship.boosts do
+		if ends > 0 and now >= ends then
+			ship.boosts[kind] = 0
+			unwear(ship, kind)
+			if kind == "speed" then
+				steer(ship, centre(ship))
+			end
+		end
+	end
+	if ship.shield and not safe(ship, now) then
+		unshield(ship)
+	end
+end
+
+-- What `ship` has, and for how long, on its player's phone: set when it
+-- changes, hidden when there is nothing.
+local function boasts(ship, now)
+	local parts = {}
+	local function add(name, ends)
+		if now < ends then
+			table.insert(parts, `{name} {math.ceil(ends - now)} s`)
+		end
+	end
+	add("Speed", ship.boosts.speed)
+	add("Fire power", ship.boosts.fire)
+	add("Invulnerable", ship.safe)
+	local text = table.concat(parts, ", ")
+	if text ~= ship.boosted then
+		ship.boosted = text
+		pg.player(ship.player)
+			:set({ boosts = if text == "" then { shown = false } else { value = text, shown = true } })
+	end
+end
+
+-- A new crate now and then, where the ships are not; a ship that comes
+-- close takes it, and an old one goes.
+local function drift(now)
+	if CRATES == 0 then
+		return
+	end
+	local kept = {}
+	for _, crate in crates do
+		local taken = false
+		if now < crate.ends then
+			for _, ship in afloat() do
+				local x, y = centre(ship)
+				local dx, dy = across(x, crate.x, pg.width), across(y, crate.y, pg.height)
+				if dx ^ 2 + dy ^ 2 <= TAKE ^ 2 then
+					crate.sprite:remove()
+					take(ship, crate.kind, now)
+					taken = true
+					break
+				end
+			end
+			if not taken then
+				table.insert(kept, crate)
+			end
+		end
+	end
+	crates = kept
+	if #crates >= CRATES or now < crates_next then
+		return
+	end
+	crates_next = now + CRATE_EVERY * (0.5 + math.random())
+	-- The farthest from the ships of a few places by chance, all within
+	-- reach between walls.
+	local left, top, right, bottom = bounds()
+	if not WALLS then
+		left, top, right, bottom = CRATE // 2, CRATE // 2, pg.width - CRATE // 2, pg.height - CRATE // 2
+	end
+	local best, far = nil, -1
+	for _ = 1, 8 do
+		local x = math.random(math.min(left, right), math.max(left, right))
+		local y = math.random(math.min(top, bottom), math.max(top, bottom))
+		local near = math.huge
+		for _, ship in afloat() do
+			local sx, sy = centre(ship)
+			near = math.min(near, across(sx, x, pg.width) ^ 2 + across(sy, y, pg.height) ^ 2)
+		end
+		if near > far then
+			best, far = { x = x, y = y }, near
+		end
+	end
+	local kind = rules.kinds[math.random(#rules.kinds)]
+	local sprite = pg.sprite({
+		image = image("crate"),
+		layer = SEA,
+		frame = KINDS[kind],
+		x = best.x - CRATE // 2,
+		y = best.y - CRATE // 2,
+		weight = rules.weights.crate,
+	})
+	sprite:expire(rules.crate_life)
+	table.insert(crates, { sprite = sprite, kind = kind, x = best.x, y = best.y, ends = now + rules.crate_life })
 end
 
 -- The wind's arrow on the display and on every phone, in the same 16
@@ -566,6 +757,7 @@ local function leave(number)
 		ship.sprite:remove()
 		ship.bar:remove()
 		unshield(ship)
+		unwear(ship)
 	end
 	ships[number] = nil
 	listed.next = 0
@@ -574,6 +766,7 @@ end
 local function start()
 	wind.sprite = pg.sprite({ image = image("wind"), layer = BARS, x = 4 * SCALE, y = 4 * SCALE })
 	gust()
+	crates_next = pg.time() + CRATE_EVERY / 2
 	for _, player in pg.players() do
 		join(player)
 	end
@@ -605,10 +798,9 @@ local function tick(input)
 	blow(now)
 	for _, ship in ships do
 		if ship.afloat then
+			wane(ship, now)
 			sail(ship, dt)
-			if ship.shield and not safe(ship, now) then
-				unshield(ship)
-			end
+			boasts(ship, now)
 		elseif ship.decide then
 			if now >= ship.decide then
 				ashore(ship)
@@ -618,6 +810,7 @@ local function tick(input)
 		end
 	end
 	ram(now)
+	drift(now)
 	fly(now)
 	list(now)
 end

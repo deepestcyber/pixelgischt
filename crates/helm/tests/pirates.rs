@@ -21,13 +21,14 @@ use pixelgischt::settings::Chosen;
 const BALL: u32 = 1;
 const BAR: u32 = 4;
 const BLAST: u32 = 7;
-const SHIELD: u32 = 11;
-const SHIP_BLUE: u32 = 14;
-const SHIP_GREEN: u32 = 20;
-const SHIP_RED: u32 = 32;
-const SINK: u32 = 38;
-const SPLASH: u32 = 41;
-const WIND: u32 = 44;
+const CRATE: u32 = 11;
+const SHIELD: u32 = 14;
+const SHIP_BLUE: u32 = 17;
+const SHIP_GREEN: u32 = 23;
+const SHIP_RED: u32 = 35;
+const SINK: u32 = 41;
+const SPLASH: u32 = 44;
+const WIND: u32 = 47;
 
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
@@ -94,9 +95,36 @@ fn sailing(text: String, berths: &str) -> String {
     changed
 }
 
+/// Crates holding only `kind`, the first after `first` seconds and each
+/// next at least as long after, taken by the first ship within 300 pixels.
+fn crates(text: String, kind: &str, first: u32) -> String {
+    let text = rule(text, "take = 16,", "take = 300,");
+    let text = rule(
+        text,
+        r#"kinds = { "repair", "speed", "fire", "invulnerable" },"#,
+        &format!(r#"kinds = {{ "{kind}" }},"#),
+    );
+    rule(text, "many = 6 }", &format!("many = {} }}", 2 * first))
+}
+
+/// Small, with many power-ups.
+fn many() -> Chosen {
+    Chosen::from([("scale".into(), 0), ("powerups".into(), 2)])
+}
+
+/// The speed of `sprite` as last sent on.
+fn knots(orders: &[Order], sprite: u32) -> f32 {
+    let (_, _, vx, vy) = last_move(orders, sprite);
+    vx.hypot(vy)
+}
+
 /// Small, with walls at the edges.
 fn walls() -> Chosen {
-    Chosen::from([("scale".into(), 0), ("edges".into(), 1)])
+    Chosen::from([
+        ("scale".into(), 0),
+        ("edges".into(), 1),
+        ("powerups".into(), 0),
+    ])
 }
 
 /// Two berths 20 pixels apart across the right edge of a 60x60 display:
@@ -141,7 +169,12 @@ impl Sea {
 
     /// At the smallest size, which the numbers of the tests are made for.
     fn with(dir: &Path, size: (u32, u32), players: &[Player]) -> Sea {
-        Sea::set(dir, size, players, &Chosen::from([("scale".into(), 0)]))
+        Sea::set(
+            dir,
+            size,
+            players,
+            &Chosen::from([("scale".into(), 0), ("powerups".into(), 0)]),
+        )
     }
 
     /// The game with `players` seated and `settings` chosen in its lobby.
@@ -286,7 +319,7 @@ fn the_ships_set_sail_with_the_wind_across() {
         .iter()
         .filter(|o| matches!(o, Order::Image { .. }))
         .count();
-    assert_eq!(images, 46);
+    assert_eq!(images, 49);
     for image in [SHIP_RED, SHIP_BLUE, WIND] {
         assert_eq!(placed(&sea.log, image).len(), 1, "image {image}");
     }
@@ -760,6 +793,174 @@ fn a_ship_is_protected_after_setting_sail_and_its_ring_goes_with_it() {
 }
 
 #[test]
+fn crates_drift_up_and_go_unless_power_ups_are_off() {
+    let rules = |text| berths(text, "{ 1 / 8, 1 / 2, 270 }, { 7 / 8, 1 / 2, 90 }");
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("crates", rules), (1920, 1080), &players, &many());
+    // Many: the first after 3 s, the next within 3 to 9 s.
+    assert!(placed(&sea.wait(2.9), CRATE).is_empty());
+    let orders = sea.wait(13.0);
+    let placed_crates = placed(&orders, CRATE);
+    assert!((2..=5).contains(&placed_crates.len()), "{orders:?}");
+    // Each drifts 25 s, far from the ships, which are at either side.
+    for o in &orders {
+        if let Order::Place {
+            image: CRATE,
+            x,
+            frame,
+            t,
+            sprite,
+            ..
+        } = *o
+        {
+            assert!((0..4).contains(&frame));
+            assert!((300..1620).contains(&x), "{x}");
+            assert!(orders.contains(&Order::Expire {
+                sprite,
+                t: t + 25_000_000
+            }));
+        }
+    }
+    // Off: none.
+    let mut sea = Sea::new(&pirates("no-crates", rules), (1920, 1080));
+    assert!(placed(&sea.wait(30.0), CRATE).is_empty());
+}
+
+#[test]
+fn a_repair_crate_gives_hit_points_back() {
+    // Bo fires his starboard guns at Anna, broadside to broadside.
+    let rules = |text| {
+        crates(
+            berths(text, "{ 1 / 3, 1 / 2, 270 }, { 2 / 3, 1 / 2, 90 }"),
+            "repair",
+            1,
+        )
+    };
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("repair", rules), (60, 60), &players, &many());
+    sea.tick(&[(2, "starboard", 1.0)]);
+    sea.wait(0.5);
+    let Some(Value::Number(hurt)) = sea.value(1, "hull") else {
+        panic!("no hull");
+    };
+    assert!(hurt <= 0.9, "{hurt}");
+    // The crate comes after a second, and Anna takes it at once.
+    let orders = sea.wait(1.0);
+    let crate_ = placed(&orders, CRATE)[0];
+    assert!(orders.contains(&Order::Remove { sprite: crate_ }));
+    let healed = (hurt + 0.5).min(1.0);
+    assert_eq!(sea.value(1, "hull"), Some(Value::Number(healed)));
+}
+
+#[test]
+fn speed_makes_a_ship_faster_for_a_while() {
+    let rules = |text| crates(sailing(text, "{ 1 / 2, 1 / 2, 270 }"), "speed", 15);
+    let mut sea = Sea::set(
+        &pirates("speed", rules),
+        (60, 60),
+        &[player(1, "Anna")],
+        &many(),
+    );
+    let red = sea.sprite(SHIP_RED);
+    let before = knots(&sea.log, red);
+    sea.tick(&[]);
+    assert_eq!(sea.settings(1)["boosts"].shown, Some(false));
+    sea.wait(15.1);
+    assert!((knots(&sea.log, red) / before - 1.5).abs() < 0.01);
+    // Worn beside the bar, shown on the phone.
+    let worn = placed(&sea.log, CRATE)[1];
+    assert!(sea.log.iter().any(|o| matches!(
+        *o,
+        Order::Place { sprite, frame: 1, layer: 5, .. } if sprite == worn
+    )));
+    assert_eq!(sea.text(1, "boosts"), "Speed 10 s");
+    assert_eq!(sea.settings(1)["boosts"].shown, Some(true));
+    sea.wait(5.0);
+    assert_eq!(sea.text(1, "boosts"), "Speed 5 s");
+    // Over after 10 s.
+    let orders = sea.wait(5.1);
+    assert!((knots(&sea.log, red) - before).abs() < 0.01);
+    assert!(orders.contains(&Order::Remove { sprite: worn }));
+    assert_eq!(sea.settings(1)["boosts"].shown, Some(false));
+}
+
+#[test]
+fn fire_power_makes_balls_hit_twice_as_hard() {
+    let rules = |text| {
+        let text = berths(text, "{ 1 / 3, 1 / 2, 270 }, { 2 / 3, 1 / 2, 90 }");
+        rule(crates(text, "fire", 15), "guns = 3,", "guns = 1,")
+    };
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("fire", rules), (60, 60), &players, &many());
+    sea.wait(15.1);
+    assert_eq!(sea.text(1, "boosts"), "Fire power 10 s");
+    sea.broadside();
+    assert_eq!(sea.value(2, "hull"), Some(Value::Number(0.8)));
+    // Over after 10 s: one again.
+    sea.wait(10.0);
+    sea.broadside();
+    assert_eq!(sea.value(2, "hull"), Some(Value::Number(0.7)));
+}
+
+#[test]
+fn an_invulnerable_ship_sinks_what_it_rams() {
+    // Anna and Bo sail at each other; Anna takes the crate first.
+    let rules = |text| {
+        crates(
+            sailing(text, "{ 40 / 200, 1 / 2, 0 }, { 160 / 200, 1 / 2, 180 }"),
+            "invulnerable",
+            1,
+        )
+    };
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(
+        &pirates("invulnerable", rules),
+        (200, 200),
+        &players,
+        &many(),
+    );
+    let orders = sea.wait(1.1);
+    assert_eq!(placed(&orders, SHIELD).len(), 1);
+    assert_eq!(sea.text(1, "boosts"), "Invulnerable 8 s");
+    let orders = sea.wait(4.0);
+    assert_eq!(sinkings(&orders), 1, "{orders:?}");
+    assert!(sea.text(2, "note").starts_with("Sunk by Anna."));
+    assert_eq!(sea.layout(1), "wheel");
+    sea.wait(0.6);
+    assert_eq!(sea.listed()[0], "Anna: 1");
+}
+
+#[test]
+fn a_sunk_ship_loses_its_power_ups() {
+    let rules = |text| frail(crates(text, "fire", 1));
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("lose", rules), (60, 60), &players, &many());
+    sea.wait(1.1);
+    let worn = placed(&sea.log, CRATE)[1];
+    // Bo sinks Anna.
+    let mut orders = sea.tick(&[(2, "starboard", 1.0)]);
+    orders.extend(sea.wait(0.2));
+    assert_eq!(sinkings(&orders), 1, "{orders:?}");
+    assert!(orders.contains(&Order::Remove { sprite: worn }));
+    // Sailing again, she has none.
+    sea.tick(&[(1, "respawn", 1.0)]);
+    assert_eq!(sea.settings(1)["boosts"].shown, Some(false));
+}
+
+#[test]
+fn the_power_ups_are_chosen_in_the_lobby_few_by_default() {
+    let manifest = Manifest::read(&pirates("powerups", unchanged)).unwrap();
+    let powerups = &manifest.offered_settings()[2];
+    assert_eq!(
+        (powerups.name.as_str(), powerups.label.as_str()),
+        ("powerups", "Power-ups")
+    );
+    let choices: Vec<&str> = powerups.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(choices, ["Off", "Few", "Many"]);
+    assert_eq!(powerups.default, 1);
+}
+
+#[test]
 fn a_sunk_ship_sails_again_when_its_player_wants() {
     let mut sea = Sea::new(&pirates("again", frail), (60, 60));
     let blue = sea.sprite(SHIP_BLUE);
@@ -952,7 +1153,7 @@ fn at_scale_2_everything_on_the_display_is_twice_as_large_and_fast() {
         &pirates("scale", unchanged),
         (1920, 1080),
         &[player(1, "Anna"), player(2, "Bo")],
-        &Chosen::from([("scale".into(), 1)]),
+        &Chosen::from([("scale".into(), 1), ("powerups".into(), 0)]),
     );
     // The pictures drawn at scale 2, the next id each; the wind's arrow
     // twice as far from the corner.
@@ -1012,7 +1213,7 @@ fn at_scale_4_everything_on_the_display_is_four_times_as_large_and_fast() {
         &pirates("scale-4", unchanged),
         (1920, 1080),
         &[player(1, "Anna"), player(2, "Bo")],
-        &Chosen::from([("scale".into(), 2)]),
+        &Chosen::from([("scale".into(), 2), ("powerups".into(), 0)]),
     );
     // The pictures drawn at scale 4, two ids on; the wind's arrow four
     // times as far from the corner.
@@ -1054,7 +1255,7 @@ fn at_scale_4_everything_on_the_display_is_four_times_as_large_and_fast() {
 fn the_size_is_chosen_in_the_lobby_medium_by_default() {
     let manifest = Manifest::read(&pirates("offered", unchanged)).unwrap();
     let offered = manifest.offered_settings();
-    assert_eq!(offered.len(), 2);
+    assert_eq!(offered.len(), 3);
     assert_eq!(offered[0].name, "scale");
     assert_eq!(offered[0].label, "Size");
     let choices: Vec<(&str, &str)> = offered[0]

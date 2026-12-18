@@ -118,6 +118,32 @@ def shield(scale):
     return [frame(32, paint, scale), frame(32, lambda u, v: CLEAR, scale)]
 
 
+def crate(scale):
+    """10 x 10 at scale 1, a frame for each power-up, in the order of main.luau:
+    repair (a green cross), speed (a blue arrow), fire power (an orange ball)
+    and invulnerable (a gold ring), on a wooden crate."""
+    wood, edge = (170, 115, 55, 255), (90, 55, 25, 255)
+    green, blue, orange, gold = (60, 220, 60, 255), (80, 150, 255, 255), (255, 130, 20, 255), (255, 215, 60, 255)
+    marks = [
+        lambda u, v: green if abs(u) <= 3 and abs(v) <= 1 or abs(v) <= 3 and abs(u) <= 1 else None,
+        lambda u, v: blue if -1 <= u <= 3.5 and abs(v) <= (3.5 - u) * 0.7 or -3.5 <= u < -1 and abs(v) <= 1 else None,
+        lambda u, v: orange if u * u + v * v <= 7.5 else None,
+        lambda u, v: gold if 1.5 <= math.hypot(u, v) <= 3.3 else None,
+    ]
+
+    def paint(mark):
+        def at(u, v):
+            if abs(u) > 5 or abs(v) > 5:
+                return CLEAR
+            if abs(u) > 4 or abs(v) > 4:
+                return edge
+            return mark(u, v) or wood
+
+        return at
+
+    return [frame(10, paint(mark), scale) for mark in marks]
+
+
 def splash(scale):
     return ring(12, 6, [(230, 250, 255, 255), (120, 200, 255, 255), (60, 120, 200, 255)], scale)
 
@@ -214,6 +240,7 @@ for scale in (1, 2, 4):
     write(f"blast_{scale}.png", blast(16, 6, scale))
     write(f"sink_{scale}.png", blast(32, 8, scale))
     write(f"bar_{scale}.png", bar(scale))
+    write(f"crate_{scale}.png", crate(scale))
     write(f"shield_{scale}.png", shield(scale))
     write(f"wind_{scale}.png", wind(scale))
 write("chart.png", chart(16, 9))

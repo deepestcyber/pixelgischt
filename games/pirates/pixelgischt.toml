@@ -21,6 +21,8 @@ The wind's arrow shows where it blows. You sail fastest with the wind across, sl
 
 Ships and balls leaving the display come back on the other side, unless the lobby chose walls: then the edges stop ships, and balls fall into the sea there.
 
+Crates drift up now and then, as many as the lobby chose: sail over one to take it. Green repairs the hull, blue makes the ship faster, orange makes its balls hit twice as hard, gold makes it invulnerable, against balls and ramming. Your phone shows what you have and for how long.
+
 Ramming sinks both ships. A ship that has just set sail cannot be hurt for a few seconds, shown by a blinking ring: balls pass it, and what it rams sinks.
 
 Sunk: sail again, or go ashore to make room. Your kills count from none again."""
@@ -45,6 +47,16 @@ choices = [
   { value = "wrap", label = "Wrap around" },
   { value = "walls", label = "Walls" },
 ]
+
+# And how many crates with power-ups drift up: none, few or many.
+[settings.powerups]
+label = "Power-ups"
+choices = [
+  { value = "off", label = "Off" },
+  { value = "few", label = "Few" },
+  { value = "many", label = "Many" },
+]
+default = "few"
 
 # Drawn by draw.py, each at the scales 1, 2 and 4 (NAME_1, NAME_2, NAME_4); the game
 # uses the one chosen in the lobby. Ships and the wind have one frame per
@@ -211,6 +223,20 @@ frames = 11
 file = "bar_4.png"
 frames = 11
 
+# The crates with power-ups, a frame for each kind: repair, speed, fire
+# power, invulnerable. The ships wear them too while they hold.
+[images.crate_1]
+file = "crate_1.png"
+frames = 4
+
+[images.crate_2]
+file = "crate_2.png"
+frames = 4
+
+[images.crate_4]
+file = "crate_4.png"
+frames = 4
+
 # The ring round a ship that cannot be hurt: shown, then gone, by turns.
 [images.shield_1]
 file = "shield_1.png"
@@ -262,7 +288,13 @@ area = [0, 0, 22, 30]
 name = "ships"
 kind = "list"
 label = "Ships"
-area = [22, 0, 40, 60]
+area = [22, 0, 40, 45]
+
+[[controller.layouts.wheel.controls]]
+name = "boosts"
+kind = "text"
+label = "Power-ups"
+area = [22, 45, 40, 15]
 
 [[controller.layouts.wheel.controls]]
 name = "boat"
@@ -314,7 +346,13 @@ area = [0, 0, 22, 30]
 name = "ships"
 kind = "list"
 label = "Ships"
-area = [22, 0, 40, 60]
+area = [22, 0, 40, 45]
+
+[[controller.layouts.touch.controls]]
+name = "boosts"
+kind = "text"
+label = "Power-ups"
+area = [22, 45, 40, 15]
 
 [[controller.layouts.touch.controls]]
 name = "boat"

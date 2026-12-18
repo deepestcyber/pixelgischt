@@ -17,6 +17,19 @@ return {
 	-- blinking ring.
 	protect = 3,
 	hp = 10,
+	-- Crates with power-ups, as the lobby chose: at most this many at once,
+	-- and a new one about this often, in seconds; each drifts that long.
+	crates = { few = 2, many = 5 },
+	crate_every = { few = 15, many = 6 },
+	crate_life = 25,
+	take = 16, -- a ship takes a crate its centre comes this close to
+	-- The kinds a crate may hold, each as likely.
+	kinds = { "repair", "speed", "fire", "invulnerable" },
+	repair = 5, -- hit points back
+	boost = 10, -- how long speed and fire power hold
+	faster = 1.5, -- speed's share
+	damage = 2, -- a ball's hit points with fire power; else 1
+	invulnerable = 8,
 	decide = 10, -- a sunk ship's player has this long to sail again
 	list_every = 0.5, -- the phones' list of ships changes at most this often
 	-- Where ships set sail: x and y as shares of the display's size, and the
@@ -36,5 +49,5 @@ return {
 	wind_turn = math.rad(60),
 	-- The share of the sailors drawing a sprite: ships, their bars and the wind
 	-- by all of them, the many short-lived sprites by fewer.
-	weights = { ball = 0.25, splash = 0.5, blast = 0.5, sink = 1 },
+	weights = { ball = 0.25, splash = 0.5, blast = 0.5, sink = 1, crate = 1 },
 }

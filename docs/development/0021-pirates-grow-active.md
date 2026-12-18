@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | A third size, Medium by default | done |
 | 2 | Edges: wrap around or walls | done |
 | 3 | Ships that collide sink; protection after setting sail | done |
-| 4 | Power-ups | open |
+| 4 | Power-ups | done |
 | 5 | A colour by chance | open |
 | 6 | Instructions, version, check on drydock | open |
 
@@ -101,7 +101,7 @@ going.
 
 ## 4. Power-ups
 
-Status: open
+Status: done
 
 Goal: something to sail for besides the others.
 
@@ -119,6 +119,23 @@ Goal: something to sail for besides the others.
   display shows it on the ship.
 - More kinds later, such as range, a broadside to all sides or a fog
   bank that hides the ship on the chart.
+
+Done: setting `powerups`, "Off", "Few" (the default) and "Many". As many
+crates as `rules.crates` allows drift at once, a new one about every
+`rules.crate_every` seconds (between half and one and a half times),
+the farthest from the ships of 8 places by chance, within reach between
+walls; each drifts `rules.crate_life` (25 s). A ship whose centre comes
+within `rules.take` of a crate takes it. Repair gives 5 hit points back;
+speed is 1.5 times as fast for 10 s; fire power is double damage for
+10 s, for the balls fired while it holds; invulnerable is part 3's
+protection for 8 s, ring included. One image `crate`, a frame for each
+kind (green cross, blue arrow, orange ball, gold ring), at every scale.
+A ship wears speed and fire power as small crates beside its bar. The
+phone's new text control "Power-ups", under the list of ships, says what
+holds and for how long, hidden when nothing does. A sunk ship loses its
+power-ups. The helm's older tests play without power-ups; new tests:
+crates coming and going and none when off, repair, speed, fire power,
+invulnerable against ramming, losing them when sunk, the setting.
 
 ## 5. A colour by chance
 
