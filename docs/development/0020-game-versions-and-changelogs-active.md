@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The manifest reads `version` and `changelog` | done |
-| 2 | The phones show them | open |
+| 2 | The phones show them | done |
 | 3 | harbour's office shows them | open |
 | 4 | Pirates and Tracer get a version and a changelog; docs | open |
 
@@ -51,7 +51,7 @@ checks it the same way, as it loads entries with the loader.
 
 ## 2. The phones show them
 
-Status: open
+Status: done
 
 Goal: players see which version they play and what changed.
 
@@ -61,6 +61,17 @@ Goal: players see which version they play and what changed.
   over the screen, as the instructions do on the controller.
 - Tests: the message as JSON; the page holds the parts; the script
   passes `node --check`.
+
+Done: `AboutInfo` gains `version` and `changelog`, the latter only
+whether there is one: all changelogs of a large offer would be megabytes
+for each phone (harbour allows 200 entries, gangway lets a phone go 2 MiB
+behind), so the phone asks with `{"changelog":"ID"}` and gets
+`{"changelog":{"game":"ID","text":"…"}}`; nothing for a game without
+one. ADR 35 says so (amended again on 2026-12-18). The game's page shows
+"version 1.2.0" and a button "What's new", which shows the changelog
+over the screen, "Loading…" until it comes, and "Back". The changelogs
+asked for are kept until the games change. The same size problem for the
+instructions of all games went to the backlog.
 
 ## 3. harbour's office shows them
 

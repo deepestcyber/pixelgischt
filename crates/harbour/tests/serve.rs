@@ -129,6 +129,11 @@ fn serves_the_page_and_the_titles_of_the_displays_entered() {
         "status.own",
         "status.others",
         "g.source",
+        // A game's version, and its changelog asked for when wanted
+        // (ADR 35).
+        "d.version",
+        "tell({ changelog: g.id })",
+        "message.changelog",
     ] {
         assert!(page.contains(part), "{part}");
     }

@@ -183,9 +183,16 @@ function game(message) {
 // What the games say of themselves; their icons follow as pieces named
 // "icon:" and the game's id.
 const ICON = "icon:";
+// The changelogs asked for, by game (ADR 35); the one shown, if any.
+let logs = {};
+let logOf = null;
+
 function abouts(list) {
   for (const id in told) if (told[id].icon && told[id].icon.url) URL.revokeObjectURL(told[id].icon.url);
   told = {};
+  // What changed may have changed with the games.
+  logs = {};
+  logOf = null;
   for (const a of list) {
     told[a.game] = { ...a, icon: a.icon && { size: a.icon.size, bytes: new Uint8Array(a.icon.size), got: 0, url: null, side: 0 } };
   }
@@ -743,6 +750,9 @@ async function connect() {
       rules();
     } else if (message.about) {
       abouts(message.about);
+    } else if (message.changelog) {
+      logs[message.changelog.game] = message.changelog.text;
+      if (status && logOf === message.changelog.game) screen();
     } else if (message.crew) {
       crew(message.crew);
     } else if (message.refused) {
@@ -913,6 +923,14 @@ function screen() {
   const placed = queued || line >= 0
     || ((phase.lobby || phase.running) && seated(phase.lobby || phase.running));
   const parts = [];
+  // A game's changelog, over the rest, until the player goes back.
+  if (logOf !== null) {
+    const back = el("button", "Back");
+    back.onclick = () => { logOf = null; screen(); };
+    const text = logOf in logs ? el("div", logs[logOf], "about") : el("div", "Loading…", "note");
+    box.replaceChildren(el("h1", game(logOf).name + ": what's new"), text, back);
+    return;
+  }
   if (place) parts.push(el("div", place.title, "note"));
   const described = (g) => told[g.id] || { description: "", authors: [], instructions: "" };
   // A game in a list: icon, name, what it is, players.
@@ -933,7 +951,17 @@ function screen() {
     const d = described(g);
     if (d.description) out.push(el("div", d.description, "about"));
     if (d.authors.length) out.push(el("div", "by " + d.authors.join(", "), "note"));
+    if (d.version) out.push(el("div", "version " + d.version, "note"));
     if (g.source) out.push(el("div", "from " + g.source, "note"));
+    if (d.changelog) {
+      const news = el("button", "What's new", "quiet");
+      news.onclick = () => {
+        logOf = g.id;
+        if (!(g.id in logs)) tell({ changelog: g.id });
+        screen();
+      };
+      out.push(news);
+    }
     return out;
   };
   const howTo = (g) => {

@@ -54,7 +54,10 @@ than what the captain plays.
   reads the fields from the game it loaded, so that what the players read
   belongs to the commit they play. All of them go to each phone once when it
   is welcomed and again when the games on offer change, apart from the
-  state of play, which is sent on every change and stays as it is.
+  state of play, which is sent on every change and stays as it is. The
+  changelog is the exception (2026-12-18): the phones learn only whether
+  a game has one, and get it when the player asks, as all changelogs of
+  a large offer would be megabytes for each phone and few are read.
 - **The phones show them**: the icon, name, description and players in
   the list of games; also the authors and the instructions in the lobby,
   and the version and, behind a button, the changelog (2026-12-18);
@@ -77,9 +80,9 @@ than what the captain plays.
   the players with the next lobby; the office shows the change after the
   next check.
 - The messages to the phones grow by the texts and icons, the icons at
-  most 16 KiB each, the changelogs at most 16 KiB each, once per phone and
-  change of the offer; the state of play sent on each change does not
-  grow.
+  most 16 KiB each, once per phone and change of the offer; a changelog,
+  at most 16 KiB, only when a player asks for it; the state of play sent
+  on each change does not grow.
 - Players and admins see which version of a game they play, and what
   changed in it, without leaving the display.
 - The game interface, the protocol between gangway and the phones and

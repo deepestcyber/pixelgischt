@@ -533,7 +533,8 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
         authors: vec!["Anna".into()],
         instructions: "Tilt to steer.\nPress to fire.".into(),
         icon: Some(Arc::new(icon.clone())),
-        ..About::default()
+        version: Some("1.1".into()),
+        changelog: Some("# 1.1\n- Faster.".into()),
     };
     gangway.board.about(vec![
         ("7".into(), race.clone()),
@@ -552,6 +553,9 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
                 authors: vec!["Anna".into()],
                 instructions: "Tilt to steer.\nPress to fire.".into(),
                 icon: Some(IconInfo { size: icon.len() }),
+                // The changelog only when asked for.
+                version: Some("1.1".into()),
+                changelog: true,
             },
             AboutInfo {
                 game: "tracer".into(),
@@ -559,6 +563,8 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
                 authors: Vec::new(),
                 instructions: String::new(),
                 icon: None,
+                version: None,
+                changelog: false,
             },
         ]
     );
@@ -592,6 +598,21 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
     phone.pump_until(|p| p.abouts.len() == 2);
     assert_eq!(phone.abouts[1].len(), 1);
     assert_eq!(phone.abouts[1][0].icon, None);
+    // A changelog when asked for; nothing for a game without one, or none.
+    phone.said.clear();
+    phone.say(r#"{"changelog":"tracer"}"#);
+    phone.say(r#"{"changelog":"nope"}"#);
+    phone.say(r#"{"changelog":"7"}"#);
+    assert_eq!(
+        phone.next(),
+        ToPhone::Changelog {
+            game: "7".into(),
+            text: "# 1.1\n- Faster.".into()
+        }
+    );
+    thread::sleep(Duration::from_millis(200));
+    phone.pump_until(|_| true);
+    assert!(phone.said.is_empty(), "{:?}", phone.said);
     gangway.stop(served);
 }
 

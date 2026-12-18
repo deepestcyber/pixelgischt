@@ -100,6 +100,8 @@ pub enum FromPhone {
     End(String),
     /// What the phone measured over the last seconds (ADR 34).
     Report(Report),
+    /// The player asks for the changelog of the game of this id (ADR 35).
+    Changelog(String),
 }
 
 /// What a phone measured about itself over the time since its last report
@@ -150,6 +152,11 @@ pub enum ToPhone {
     /// The crew's numbers (ADR 37): after `welcome` once the captain sent
     /// them, and whenever they change, as often as it sends statistics.
     Crew(Numbers),
+    /// The changelog of a game, when the player asked for it.
+    Changelog {
+        game: String,
+        text: String,
+    },
 }
 
 /// The prefix of an icon's name in the binary messages: no picture's name
@@ -165,6 +172,10 @@ pub struct AboutInfo {
     pub instructions: String,
     /// The icon's size in bytes, if the game has one.
     pub icon: Option<IconInfo>,
+    /// Its version, if it says.
+    pub version: Option<String>,
+    /// Whether it has a changelog, which comes when the player asks.
+    pub changelog: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -482,6 +493,8 @@ fn update(
                     authors: about.authors.clone(),
                     instructions: about.instructions.clone(),
                     icon: about.icon.as_ref().map(|png| IconInfo { size: png.len() }),
+                    version: about.version.clone(),
+                    changelog: about.changelog.is_some(),
                 })
                 .collect(),
         ));
@@ -730,6 +743,16 @@ pub fn serve(
                         let request = Request::End;
                         if !deck(Hail::Request { player, request }).aboard() {
                             return Ok(());
+                        }
+                    }
+                    Ok(FromPhone::Changelog(game)) if controls.is_some() => {
+                        let about = board.game().about;
+                        let text = about
+                            .iter()
+                            .find(|(id, _)| *id == game)
+                            .and_then(|(_, about)| about.changelog.clone());
+                        if let Some(text) = text {
+                            outbox.text(&ToPhone::Changelog { game, text });
                         }
                     }
                     Ok(FromPhone::Report(report)) => {
