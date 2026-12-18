@@ -23,9 +23,10 @@ Status values: `open`, `in progress`, `done`.
 | 3 | The captain's dev mode | done |
 | 4 | shipyard, the launcher, with a QR code | done |
 | 5 | The page on a dev route: notice and restart button | open |
-| 6 | Running on macOS and Windows | open |
-| 7 | Releases for macOS and Windows | open |
-| 8 | Docs, changelog, a check with real phones | open |
+| 6 | The QR code on the display while no phone is there | open |
+| 7 | Running on macOS and Windows | open |
+| 8 | Releases for macOS and Windows | open |
+| 9 | Docs, changelog, a check with real phones | open |
 
 ## 1. ADR 42 accepted
 
@@ -153,7 +154,26 @@ restart it.
   while a game runs; the request goes over gangway to the captain.
 - Tests where the page has them; a check in a browser.
 
-## 6. Running on macOS and Windows
+## 6. The QR code on the display while no phone is there
+
+Status: open
+
+Goal: a developer reaches the game by pointing the phone at the display.
+
+- The captain in dev mode knows the page of its dev route. While no
+  phone is connected, it has its sailors draw the page's QR code in the
+  middle of the display, over the figurehead, dark on light with its
+  quiet zone, each module a square of several pixels, so that a phone
+  reads it off the screen; as soon as a phone is connected it goes, and
+  comes back when the last one is gone. A new route, a new code.
+- Drawn as sprites like any other, so the sailors keep it against the
+  fog; the figurehead's sprites stay below it, the game's never meet it.
+- Only in dev mode; the scale fits the display's size.
+- Tests: the code's image from the page, its place and scale, shown
+  while no phone is there and gone with the first, a new code for a new
+  route, none outside dev mode.
+
+## 7. Running on macOS and Windows
 
 Status: open
 
@@ -170,7 +190,7 @@ run there.
   Ctrl+C, the cache directory.
 - CI: build and test on macOS and Windows runners.
 
-## 7. Releases for macOS and Windows
+## 8. Releases for macOS and Windows
 
 Status: open
 
@@ -182,7 +202,7 @@ Goal: the release has an archive for each.
   follow.
 - Tests of the release tools where they change.
 
-## 8. Docs, changelog, a check with real phones
+## 9. Docs, changelog, a check with real phones
 
 Status: open
 
