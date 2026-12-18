@@ -1,6 +1,6 @@
 # harbour administration
 
-Status: active
+Status: completed
 
 harbour becomes the installation's administration
 ([ADR 28](../adr/0028-harbour-as-the-administration.md)): a database,
@@ -36,7 +36,7 @@ Status values: `open`, `in progress`, `done`.
 | 5 | gangway in the captain, the phones bounded | done |
 | 6 | The captain's key: registered in harbour, login by challenge | done |
 | 7 | Displays in harbour: entered by admins, fetched by the captain | done |
-| 8 | Statistics in harbour | open |
+| 8 | Statistics in harbour: taken out into plan 0024 | done |
 | 8b | The tick rate in the game | done |
 | 9 | Sailors find the captain: addresses, pinned key, TLS, IPv6 | done |
 | 10a | Games on offer: the GitHub loader | done |
@@ -342,9 +342,14 @@ Beyond the plan:
 
 ## 8. Statistics in harbour
 
-Status: open
+Status: done
 
 Goal: harbour keeps the sailors' totals.
+
+Taken out on 2026-12-18 into a plan of its own,
+[0024](0024-statistics-planned.md), as the statistics grew beyond a
+part: pixels over time, groups of sailors, a highscore, the games
+played. What follows is the part as it stood then.
 
 - harbour: migration for the totals per installation and sailor name
   (pixels, bytes, first and last seen); `/api/stats` takes the captain's

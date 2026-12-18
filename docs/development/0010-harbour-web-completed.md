@@ -6,7 +6,7 @@ harbour moves to axum, askama and Pico and gets a new design, phone first,
 in a pixel style
 ([ADR 33](../adr/0033-harbours-web-side-on-axum-askama-and-pico.md)).
 Background: [ADR 28](../adr/0028-harbour-as-the-administration.md)
-(harbour as the administration), [plan 0008](0008-harbour-administration-active.md)
+(harbour as the administration), [plan 0008](0008-harbour-administration-completed.md)
 (what harbour does so far), the [protocol](../protocol.md).
 
 Nothing has been released: pages, URLs and the API may change where

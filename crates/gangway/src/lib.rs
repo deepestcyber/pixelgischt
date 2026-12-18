@@ -4,7 +4,7 @@
 //! the captain's game loop through a [`Deck`].
 //!
 //! See `docs/development/0005-gangway-completed.md` and part 5 of
-//! `docs/development/0008-harbour-administration-active.md`.
+//! `docs/development/0008-harbour-administration-completed.md`.
 
 use std::sync::Arc;
 

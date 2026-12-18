@@ -469,7 +469,7 @@ closes the route as it ends on Ctrl+C.
 
 Admins work in harbour's office, the HTML pages under `/admin`, logged in
 with a session cookie; see plan
-[0008](development/0008-harbour-administration-active.md), part 3. For the
+[0008](development/0008-harbour-administration-completed.md), part 3. For the
 phones' page and gangway:
 
 | Request | Answers |

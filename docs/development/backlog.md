@@ -6,7 +6,7 @@ moves into a plan and leaves this list.
 
 ## The GitHub loader's cache grows without end
 
-From plan [0008](0008-harbour-administration-active.md), part 10a
+From plan [0008](0008-harbour-administration-completed.md), part 10a
 (2026-12-14). The loader keeps every archive and every game it loads, by
 commit, and never removes any. (harbour loads into a directory of its own
 for each check and removes it, since part 10b.)
