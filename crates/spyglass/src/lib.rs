@@ -1,10 +1,10 @@
 //! The spyglass: sits between a sailor and the captain, passes every frame
 //! on unchanged, and prints what each one says (ADR 9).
 //!
-//! Frames are passed on before they are decoded, so watching delays them
-//! as little as it can, and a message the spyglass cannot decode still
-//! reaches the other side, which ends the connection as it would without
-//! the spyglass.
+//! Each frame is logged before it is passed on, so that the log shows the
+//! talk in its order: an answer cannot be logged before what it answers.
+//! A message the spyglass cannot decode still reaches the other side,
+//! which ends the connection as it would without the spyglass.
 
 pub mod config;
 
@@ -86,9 +86,9 @@ pub fn describe(side: Side, bytes: &[u8]) -> String {
     described.unwrap_or_else(|e| format!("malformed, {} bytes: {e}", bytes.len()))
 }
 
-/// Passes frames from `input` on to `out` and logs each, until `input`
-/// ends or a frame cannot be read or passed on. Each frame goes out in one
-/// write.
+/// Logs each frame from `input` and passes it on to `out`, until `input`
+/// ends or a frame cannot be read or passed on. A frame is logged before
+/// it goes out, in one write.
 pub fn relay<W: Write>(
     input: &mut impl Read,
     out: &mut impl Write,
@@ -98,9 +98,9 @@ pub fn relay<W: Write>(
 ) -> Result<(), ProtocolError> {
     let mut out = BufWriter::new(out);
     while let Some(bytes) = read_raw(input)? {
+        log.line(connection, side, &describe(side, &bytes));
         write_raw(&mut out, &bytes)?;
         out.flush()?;
-        log.line(connection, side, &describe(side, &bytes));
     }
     Ok(())
 }
@@ -165,6 +165,48 @@ mod tests {
                 "7 captain Tick { n: 1, t: 2 }"
             ]
         );
+    }
+
+    /// Where a relay passes frames on: on each write, notes how many lines
+    /// the log has then.
+    struct Peer<'a> {
+        log: &'a Log<Vec<u8>>,
+        seen: Vec<usize>,
+    }
+
+    impl Write for Peer<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let lines = self
+                .log
+                .out
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            self.seen.push(lines);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_is_logged_before_the_other_side_has_it() {
+        // Else an answer to it, logged by the other direction, could be
+        // logged before it.
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Report::Ping { sent: 1 }).unwrap();
+        write_frame(&mut wire, &Report::Ping { sent: 2 }).unwrap();
+        let log = Log::new(Vec::new());
+        let mut peer = Peer {
+            log: &log,
+            seen: Vec::new(),
+        };
+        relay(&mut &wire[..], &mut peer, 1, Side::Sailor, &log).unwrap();
+        assert_eq!(peer.seen, [1, 2]);
     }
 
     #[test]
