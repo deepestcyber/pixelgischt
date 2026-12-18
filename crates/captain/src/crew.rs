@@ -160,6 +160,16 @@ impl Crew {
         self.lock().station.clone()
     }
 
+    /// Whether sprite `sprite` is on the display, as the crew holds it.
+    pub fn holds(&self, sprite: u32) -> bool {
+        self.lock().chart.image_of(sprite).is_some()
+    }
+
+    /// The number of the last orders, for more to go out with it.
+    pub fn last(&self) -> u64 {
+        self.lock().n
+    }
+
     /// The crew moves to `station`, between games: every sailor is told and
     /// let go, as it logs in again; sailors that join from now on draw
     /// there.

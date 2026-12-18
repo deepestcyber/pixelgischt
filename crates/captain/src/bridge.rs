@@ -40,6 +40,7 @@ use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 use crate::quarters::{Berth, Quarters, Wanted};
+use crate::signal::Signal;
 use crate::sounding::{self, COLOURS, Plumb, Search, Sounding};
 use crate::stowage::{Loaded, Stowage};
 use crate::watch::{self, Watch};
@@ -302,6 +303,9 @@ pub struct Bridge<'a> {
     /// In dev mode (ADR 42): reads the figurehead and the games anew from
     /// their directories, when a lobby opens and when a phone restarts.
     pub reread: Option<&'a Reread>,
+    /// In dev mode: the dev route's QR code on the display while no phone
+    /// is connected (ADR 42).
+    pub signal: Option<&'a Signal>,
     /// Soundings, if the captain takes them.
     pub soundings: Option<Soundings<'a>>,
     pub stop: &'a AtomicBool,
@@ -532,6 +536,9 @@ fn hold(bridge: &Bridge, quarters: &mut Quarters, wanted: &Wanted, due: Due) -> 
     {
         if let Some(station) = hear(bridge, quarters, None, &mut 0) {
             return Some(station);
+        }
+        if let Some(signal) = bridge.signal {
+            signal.keep(bridge.crew);
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -791,6 +798,10 @@ fn sail(
         if !wanted.same(&quarters.wanted()) {
             return Ok(None);
         }
+        // Not during a sounding: it would read the code as fog.
+        if let Some(signal) = bridge.signal {
+            signal.keep(crew);
+        }
         // The figurehead makes way for a sounding.
         if matches!(wanted, Wanted::Figurehead { .. }) && sounding_due(bridge, quarters, due) {
             return Ok(None);
@@ -935,6 +946,7 @@ mod tests {
             pace,
             stowage: None,
             reread: None,
+            signal: None,
             soundings: None,
             stop,
         };
@@ -1646,6 +1658,71 @@ mod tests {
     }
 
     #[test]
+    fn in_dev_mode_the_code_shows_over_the_figurehead_until_a_phone_comes() {
+        use crate::signal::{SIGNAL, Signal};
+        use gangway::dock::Phones;
+        // Room for the code, which a display too small does without.
+        let big = Displays::new(list(&[("big", "big:1")]), |_| {
+            Ok(("10.0.0.9:1".parse().unwrap(), (640, 360)))
+        });
+        let crew = Crew::new(Instant::now(), big.station("big").unwrap());
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (_send, calls) = mpsc::channel::<Call>();
+        let (notice, stop, logbook) = (Notice::new(), AtomicBool::new(false), Logbook::new());
+        let mut quarters =
+            Quarters::new(Some(played("signal-bow", 10)), Vec::new(), Rules::default());
+        let (signal, phones) = (Signal::new(), Phones::new());
+        signal.watch(Arc::clone(&phones));
+        signal.page("https://h.example/dev/0123456789abcdef");
+        // Whether a batch places the code, or takes it away.
+        let shows = |orders: &[Order]| {
+            orders.iter().find_map(|o| match o {
+                Order::Place {
+                    sprite: SIGNAL,
+                    layer,
+                    ..
+                } => Some(*layer == u16::MAX),
+                Order::Remove { sprite: SIGNAL } => Some(false),
+                _ => None,
+            })
+        };
+        let until = |want: bool| loop {
+            if shows(&next(&batches)) == Some(want) {
+                break;
+            }
+        };
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, logbook, signal) = (&crew, &notice, &stop, &logbook, &signal);
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays: &big,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: None,
+                    reread: None,
+                    signal: Some(signal),
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            until(true);
+            assert!(crew.holds(SIGNAL));
+            let held = phones.hold().expect("room for a phone");
+            until(false);
+            assert!(!crew.holds(SIGNAL));
+            drop(held);
+            until(true);
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn in_dev_mode_a_lobby_and_a_restart_read_the_game_anew() {
         let crew = Crew::new(Instant::now(), hall());
         let batches = crew.join(1, "deck", Papers::ours()).batches;
@@ -1694,6 +1771,7 @@ mod tests {
                     pace: quick(),
                     stowage: None,
                     reread: Some(reread),
+                    signal: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -1808,6 +1886,7 @@ mod tests {
                     pace: quick(),
                     stowage: Some(stowed),
                     reread: None,
+                    signal: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -2113,6 +2192,7 @@ mod tests {
             pace: quick(),
             stowage: None,
             reread: None,
+            signal: None,
             soundings: Some(Soundings {
                 rules,
                 plumb,
@@ -2567,6 +2647,7 @@ mod tests {
                     pace: quick(),
                     stowage: Some(stowed),
                     reread: None,
+                    signal: None,
                     soundings: None,
                     stop: halt,
                 };

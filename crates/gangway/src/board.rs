@@ -11,6 +11,8 @@ use pixelgischt::quarters::{About, Status};
 use pixelgischt::stats::{Numbers, Stats};
 use pixelgischt::telemetry::Telemetry;
 
+use crate::dock::Phones;
+
 /// The game's ticks a second until the captain says.
 pub const RATE: u32 = 30;
 
@@ -31,6 +33,8 @@ pub struct Board {
     stats: Mutex<(u64, Option<Arc<Stats>>)>,
     /// The latest of what the captain measured, counted the same way.
     telemetry: Mutex<(u64, Option<Arc<Telemetry>>)>,
+    /// The phones held, for the captain to see whether any is there.
+    phones: Arc<Phones>,
 }
 
 /// The game running, as far as the phones are concerned.
@@ -70,6 +74,7 @@ impl Default for Board {
             game: Mutex::default(),
             stats: Mutex::default(),
             telemetry: Mutex::default(),
+            phones: Phones::new(),
         }
     }
 }
@@ -77,6 +82,11 @@ impl Default for Board {
 impl Board {
     pub fn new() -> Board {
         Board::default()
+    }
+
+    /// The phones gangway holds.
+    pub fn phones(&self) -> &Arc<Phones> {
+        &self.phones
     }
 
     /// The game's ticks a second, at least 1.

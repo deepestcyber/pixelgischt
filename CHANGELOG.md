@@ -54,7 +54,8 @@ in.
   opens a dev route on that harbour and says where the phones play, reads
   a game's directory anew each time a lobby opens, and lets a player
   restart the game running from its files (`restart PLAYER` on the input
-  port).
+  port). While no phone is connected, the dev route's QR code shows in
+  the middle of the display.
 - The phones' page on a dev route says that the game is in development,
   and has a Restart button, on the controller and beside it, that plays
   the game anew from its files.

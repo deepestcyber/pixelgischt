@@ -643,7 +643,7 @@ pub fn report(dock: &Dock, board: &Board, interval: Duration, stop: &AtomicBool)
 
 /// Fetches offers for the installation's displays until `stop` is set,
 /// and serves each phone in a thread of its own, on a socket at the address
-/// `ip` gives, at most [`MAX_PHONES`] at once; while it gives none, offers
+/// `ip` gives, at most [`MAX_PHONES`] at once, counted on `board`; while it gives none, offers
 /// go unanswered. A phone becomes a player by its ticket,
 /// when it says hello, and hands what it does to `deck`. The list of
 /// displays goes to `listed`, the games to `offered`, each first and
@@ -658,7 +658,7 @@ pub fn run(
     stop: &Arc<AtomicBool>,
 ) {
     let tickets = Arc::new(Tickets::new());
-    let phones = Phones::new();
+    let phones = Arc::clone(board.phones());
     let mut full = false;
     // The versions of the lists the captain has.
     let mut known = Versions::default();

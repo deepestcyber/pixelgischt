@@ -15,6 +15,7 @@ pub mod muster;
 pub mod position;
 pub mod quarters;
 pub mod sailor;
+pub mod signal;
 pub mod sounding;
 pub mod stats;
 pub mod stowage;

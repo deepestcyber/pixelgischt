@@ -14,6 +14,8 @@ gangway = { path = "../gangway" }
 helm = { path = "../helm" }
 # The loader brings the games harbour lists (ADR 30).
 pixelgischt = { workspace = true, features = ["link", "loader"] }
+# The QR code of a dev route on the display, in dev mode (ADR 42).
+qrcodegen.workspace = true
 # Its certificate for the sailors' TLS, made at each start (ADR 31).
 rcgen.workspace = true
 serde.workspace = true

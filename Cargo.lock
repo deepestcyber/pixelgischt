@@ -410,6 +410,7 @@ dependencies = [
  "harbour",
  "helm",
  "pixelgischt",
+ "qrcodegen",
  "rand 0.10.4",
  "rcgen",
  "sailor",

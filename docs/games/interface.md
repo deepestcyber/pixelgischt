@@ -453,7 +453,11 @@ lobby opens for it, and the phones' Restart button, or `restart PLAYER`
 on port 1341, starts the game
 running anew from its files, with the same players and settings, or the
 figurehead while nothing is played. The game's Luau files are read anew
-at every start anyway.
+at every start anyway. While no phone is connected, the sailors draw the
+page's QR code in the middle of the display, over the game, at up to half
+the display's shorter side; it goes with the first phone and comes back
+when the last one is gone, which gangway notices some seconds after a
+phone's page was closed.
 
 With harbour, the displays, the games and the figurehead come from there
 instead ([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md),

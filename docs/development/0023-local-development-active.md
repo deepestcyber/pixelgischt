@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | The captain's dev mode | done |
 | 4 | shipyard, the launcher, with a QR code | done |
 | 5 | The page on a dev route: notice and restart button | done |
-| 6 | The QR code on the display while no phone is there | open |
+| 6 | The QR code on the display while no phone is there | done |
 | 7 | Running on macOS and Windows | open |
 | 8 | Releases for macOS and Windows | open |
 | 9 | Docs, changelog, a check with real phones | open |
@@ -166,7 +166,7 @@ running.
 
 ## 6. The QR code on the display while no phone is there
 
-Status: open
+Status: done
 
 Goal: a developer reaches the game by pointing the phone at the display.
 
@@ -182,6 +182,17 @@ Goal: a developer reaches the game by pointing the phone at the display.
 - Tests: the code's image from the page, its place and scale, shown
   while no phone is there and gone with the first, a new code for a new
   route, none outside dev mode.
+
+Done in `captain::signal`: an image and a sprite with the id `u32::MAX`,
+which no game reaches, on layer `u16::MAX`; each module a square of
+whole pixels, the code with its quiet zone at most half the display's
+shorter side, none on a display too small for it. The bridge keeps it in
+the loops of the figurehead, a game and a hold, not in a sounding, which
+would read it as fog; after a clear it is drawn anew. The phones are
+those gangway holds, now counted on its board, which `gangway::start`
+hands back. Seen on drydock with fog: it holds against the fog, goes
+with a phone, and comes back once gangway notices the phone gone, which
+for a page closed without leaving took some 20 s.
 
 ## 7. Running on macOS and Windows
 

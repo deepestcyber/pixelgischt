@@ -21,6 +21,7 @@ use captain::logbook::Logbook;
 use captain::muster;
 use captain::position::{self, Found, Given, Position};
 use captain::quarters::{Quarters, Rules};
+use captain::signal::Signal;
 use captain::sounding;
 use captain::stats;
 use captain::stowage::{self, Stowage};
@@ -141,8 +142,10 @@ fn main() -> anyhow::Result<()> {
             .context("starting the input thread")?;
     }
     let notice = Arc::new(Notice::new());
-    // A captain in dev mode closes its dev route as it ends.
+    // A captain in dev mode closes its dev route as it ends, and shows its
+    // QR code on the display while no phone is there.
     let mut route: Option<Dock> = None;
+    let signal = Arc::new(Signal::new());
     if !config
         .input
         .parse::<SocketAddr>()
@@ -206,9 +209,11 @@ fn main() -> anyhow::Result<()> {
         .context("starting gangway")?;
     } else if let Some(url) = config.dev.clone() {
         println!("captain: dev mode, the phones through a dev route on {url}");
-        let dock = Dock::dev(&url, &first, |page| {
+        let shown = Arc::clone(&signal);
+        let dock = Dock::dev(&url, &first, move |page| {
             // shipyard reads this line for the QR code (ADR 42).
             println!("captain: phones play at {page}");
+            shown.page(page);
         })?;
         if let Err(e) = dock.open_route() {
             // The dock tries again with every request.
@@ -240,10 +245,11 @@ fn main() -> anyhow::Result<()> {
         }
         route = Some(dock.clone());
         let harbour = Harbour { dock, position };
-        gangway::start(
+        let phones = gangway::start(
             &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
         )
         .context("starting gangway")?;
+        signal.watch(phones);
     } else {
         println!("captain: no harbour; players play through the input port only");
     }
@@ -317,6 +323,7 @@ fn main() -> anyhow::Result<()> {
         pace: Pace::of_each_game(),
         stowage: config.harbour.is_some().then_some(&*stowage),
         reread: reread.as_ref().map(|r| r as &bridge::Reread),
+        signal: config.dev.is_some().then_some(&*signal),
         soundings: Some(Soundings {
             rules,
             plumb: &plumb,

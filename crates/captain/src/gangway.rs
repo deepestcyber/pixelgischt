@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use gangway::board::Board;
-use gangway::dock::{self, Dock};
+use gangway::dock::{self, Dock, Phones};
 use gangway::{Deck, Hail, Handed};
 use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
@@ -300,7 +300,8 @@ pub struct Harbour {
 /// displays from harbour goes to `displays`, its games to `stowage`, each
 /// first and on each change. The
 /// phones turn their state into input at the tick rate of the game that
-/// plays, as `notice` says. Runs until `stop` is set.
+/// plays, as `notice` says. Runs until `stop` is set. The phones gangway
+/// holds, counted.
 pub fn start(
     harbour: &Harbour,
     displays: &Arc<Displays>,
@@ -309,8 +310,9 @@ pub fn start(
     calls: SyncSender<Call>,
     logbook: &Arc<Logbook>,
     stop: &Arc<AtomicBool>,
-) -> io::Result<()> {
+) -> io::Result<Arc<Phones>> {
     let board = Arc::new(Board::new());
+    let phones = Arc::clone(board.phones());
     {
         let (notice, board, stop) = (Arc::clone(notice), Arc::clone(&board), Arc::clone(stop));
         thread::Builder::new()
@@ -342,7 +344,7 @@ pub fn start(
             .name("dock".into())
             .spawn(move || dock::run(&dock, &ip, &board, &deck, &listed, &offered, &stop))?;
     }
-    Ok(())
+    Ok(phones)
 }
 
 #[cfg(test)]
