@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Edges: wrap around or walls | done |
 | 3 | Ships that collide sink; protection after setting sail | done |
 | 4 | Power-ups | done |
-| 5 | A colour by chance | open |
+| 5 | A colour by chance | done |
 | 6 | Instructions, version, check on drydock | open |
 
 ## 1. A third size, Medium by default
@@ -139,7 +139,7 @@ invulnerable against ramming, losing them when sunk, the setting.
 
 ## 5. A colour by chance
 
-Status: open
+Status: done
 
 Goal: players do not always get the same colour in the order they come.
 
@@ -149,6 +149,15 @@ Goal: players do not always get the same colour in the order they come.
 - Tests: the colours of eight players are all different, whatever the
   chance; with a fixed seed or a stand-in for `math.random`, the colour
   is not simply the first free one.
+
+Done: `join` picks among the free colours with `math.random`; a ship
+keeps its colour when it sails again, as before. For tests,
+`rules.seed` seeds the chance (as in Irrpixel) and `rules.first_free`
+brings back the first free colour, which the helm's older tests use, so
+that the first player is still red. Tests: eight players in eight
+colours for twelve seeds, the first player's colour differing between
+them; a ship keeping its colour when it sails again; and without a seed,
+twelve games not all alike, so the helm's Luau does not seed alike.
 
 ## 6. Instructions, version, check on drydock
 

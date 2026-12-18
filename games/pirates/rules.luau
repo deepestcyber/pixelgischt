@@ -30,6 +30,11 @@ return {
 	faster = 1.5, -- speed's share
 	damage = 2, -- a ball's hit points with fire power; else 1
 	invulnerable = 8,
+	-- For tests: a number to seed the chance with, for the same game every
+	-- time; and whether a new ship takes the first free colour instead of
+	-- one by chance.
+	seed = nil,
+	first_free = false,
 	decide = 10, -- a sunk ship's player has this long to sail again
 	list_every = 0.5, -- the phones' list of ships changes at most this often
 	-- Where ships set sail: x and y as shares of the display's size, and the

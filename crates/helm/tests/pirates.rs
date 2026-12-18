@@ -5,7 +5,7 @@
 // `#[test]` functions, not the helpers shared between them.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,11 +35,34 @@ const START: u64 = 1_000_000;
 const TICK: u64 = 33_333;
 
 /// The game, copied so that `rules.luau` can be changed by `rules`; ships
-/// that set sail are not protected, which the tests of protection change.
+/// that set sail are not protected, which the tests of protection change,
+/// and take the first free colour, red for the first player, blue for the
+/// second and so on, which the tests of colours change.
 fn pirates(name: &str, rules: impl Fn(String) -> String) -> PathBuf {
     protected(name, |text| {
-        rules(rule(text, "protect = 3,", "protect = 0,"))
+        let text = rule(text, "protect = 3,", "protect = 0,");
+        rules(rule(text, "first_free = false,", "first_free = true,"))
     })
+}
+
+/// The game with colours by chance, seeded with `seed`, no protection,
+/// the rules changed by `rules`.
+fn chance(name: &str, seed: u32, rules: impl Fn(String) -> String) -> PathBuf {
+    protected(&format!("{name}-{seed}"), |text| {
+        let text = rule(text, "protect = 3,", "protect = 0,");
+        rules(rule(text, "seed = nil,", &format!("seed = {seed},")))
+    })
+}
+
+/// The images of the ships placed in `orders`, in their order.
+fn hulls(orders: &[Order]) -> Vec<u32> {
+    orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place { image, .. } if (SHIP_BLUE..SINK).contains(&image) => Some(image),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The game with the rules as `rules` makes them, protection included.
@@ -958,6 +981,49 @@ fn the_power_ups_are_chosen_in_the_lobby_few_by_default() {
     let choices: Vec<&str> = powerups.choices.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(choices, ["Off", "Few", "Many"]);
     assert_eq!(powerups.default, 1);
+}
+
+#[test]
+fn players_get_colours_by_chance_each_of_its_own() {
+    let players: Vec<Player> = (1..=8).map(|n| player(n, &format!("P{n}"))).collect();
+    let mut firsts = BTreeSet::new();
+    for seed in 1..=12 {
+        let sea = Sea::with(&chance("chance", seed, unchanged), (1920, 1080), &players);
+        let mut images = hulls(&sea.log);
+        firsts.insert(images[0]);
+        images.sort();
+        assert_eq!(
+            images,
+            (SHIP_BLUE..SINK).step_by(3).collect::<Vec<u32>>(),
+            "{seed}"
+        );
+    }
+    // Not the first free one each time: the first player is not always red.
+    assert!(firsts.len() > 2, "{firsts:?}");
+}
+
+#[test]
+fn without_a_seed_each_game_has_its_own_chance() {
+    // Twelve games, all with a red first ship, would be one in 8^11.
+    let mut firsts = BTreeSet::new();
+    for n in 0..12 {
+        let dir = protected(&format!("unseeded-{n}"), unchanged);
+        let sea = Sea::with(&dir, (1920, 1080), &[player(1, "Anna")]);
+        firsts.insert(hulls(&sea.log)[0]);
+    }
+    assert!(firsts.len() > 1, "{firsts:?}");
+}
+
+#[test]
+fn a_ship_keeps_its_colour_when_it_sails_again() {
+    for seed in 1..=4 {
+        let mut sea = Sea::new(&chance("keep", seed, frail), (60, 60));
+        let bo = hulls(&sea.log)[1];
+        let orders = sea.broadside();
+        assert_eq!(placed(&orders, SINK).len(), 1, "{orders:?}");
+        let orders = sea.tick(&[(2, "respawn", 1.0)]);
+        assert_eq!(hulls(&orders), [bo], "{seed}");
+    }
 }
 
 #[test]

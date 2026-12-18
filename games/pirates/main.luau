@@ -732,15 +732,23 @@ end
 
 local last = 0
 
--- A player comes aboard: a ship of a colour nobody has.
+-- A player comes aboard: a ship of a colour nobody has, by chance. It
+-- keeps it when it sails again.
 local function join(player)
 	local used = {}
 	for _, ship in ships do
 		used[ship.colour] = true
 	end
-	local colour = 1
-	while used[colour] and colour < #COLOURS do
-		colour += 1
+	local free = {}
+	for colour = 1, #COLOURS do
+		if not used[colour] then
+			table.insert(free, colour)
+		end
+	end
+	-- More players than colours cannot be seated; the last one shares.
+	local colour = #COLOURS
+	if #free > 0 then
+		colour = if rules.first_free then free[1] else free[math.random(#free)]
 	end
 	local ship = { player = player.number, name = player.name, colour = colour, kills = 0 }
 	ships[player.number] = ship
@@ -765,6 +773,9 @@ end
 
 local function start()
 	wind.sprite = pg.sprite({ image = image("wind"), layer = BARS, x = 4 * SCALE, y = 4 * SCALE })
+	if rules.seed then
+		math.randomseed(rules.seed)
+	end
 	gust()
 	crates_next = pg.time() + CRATE_EVERY / 2
 	for _, player in pg.players() do
