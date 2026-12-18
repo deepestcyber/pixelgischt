@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | ADR 42 accepted | done |
 | 2 | Dev routes in harbour, allowed in the office | done |
-| 3 | The captain's dev mode | open |
+| 3 | The captain's dev mode | done |
 | 4 | shipyard, the launcher, with a QR code | open |
 | 5 | The page on a dev route: notice and restart button | open |
 | 6 | Running on macOS and Windows | open |
@@ -73,7 +73,7 @@ for no operator ticket there; its notice and restart button are part 5.
 
 ## 3. The captain's dev mode
 
-Status: open
+Status: done
 
 Goal: a captain runs local games with phones through a dev route.
 
@@ -90,6 +90,23 @@ Goal: a captain runs local games with phones through a dev route.
 - Tests: the dev route opened and polled against a test harbour, local
   games offered, a changed game seen at the next lobby and at a restart,
   the restart refused outside dev mode.
+
+Done. The option is `--dev URL`; it takes `--announce-phones` as with
+harbour, and none of what only an installation's captain has. gangway's
+`Dock::dev` opens the route when first needed and anew when harbour lost
+it, and tells the captain each page's URL, which it prints as
+`captain: phones play at URL` for shipyard to read (part 4); the offers
+come at the captain's first display. The captain closes the route on
+Ctrl+C. Games from directories are read by `captain::local`; the bridge's
+`reread` reads them anew before each `Open` and `Restart`, and keeps them
+as read before when they no longer read. `Request::Restart` comes last,
+so the requests before keep their numbers on the wire; `restart PLAYER`
+on the input port too. A restart starts the game running or over anew,
+or the figurehead while nothing is played; any player may, as on a dev
+route the phones are the author's. A game offered anew with other
+settings than those chosen restarts at their defaults, as a lobby does.
+The Luau files were read at every start already; the manifest's name,
+players, settings and description now are, in dev mode.
 
 ## 4. shipyard, the launcher, with a QR code
 

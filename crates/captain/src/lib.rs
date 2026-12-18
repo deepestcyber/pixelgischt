@@ -9,6 +9,7 @@ pub mod crew;
 pub mod gangway;
 pub mod input;
 pub mod key;
+pub mod local;
 pub mod logbook;
 pub mod muster;
 pub mod position;

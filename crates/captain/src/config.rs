@@ -1,18 +1,19 @@
 //! Command line options. With `--harbour`, the displays, the games and the
 //! figurehead come from harbour, where admins enter them (ADR 30, ADR 32);
 //! without, for development, from `--display`, `--game` and
-//! `--figurehead`.
+//! `--figurehead`. With `--dev`, they come from those options too, and the
+//! phones find the captain through a dev route on harbour (ADR 42).
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand};
 use pixelgischt::display::{check_address, check_name};
 
 /// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
-#[command(version)]
+#[command(version, group(ArgGroup::new("phones").args(["harbour", "dev"])))]
 pub struct Config {
     /// A Pixelflut display by name, as NAME=HOST:PORT, HOST an IP address
     /// (IPv6 in brackets) or a name; repeat for several. Only without
@@ -50,7 +51,12 @@ pub struct Config {
     /// Where the games harbour lists are kept once loaded from GitHub, by
     /// commit. By default `$XDG_CACHE_HOME/pixelgischt/games`, or under
     /// `~/.cache` without that variable.
-    #[arg(long, value_name = "DIRECTORY", requires = "harbour")]
+    #[arg(
+        long,
+        value_name = "DIRECTORY",
+        requires = "harbour",
+        conflicts_with = "dev"
+    )]
     pub cache: Option<PathBuf>,
 
     /// The helm that runs the game. By default the one next to the captain.
@@ -72,13 +78,23 @@ pub struct Config {
     /// Where sailors reach the captain in the LAN, as HOST:PORT, which
     /// harbour tells them. By default the address of the route to harbour,
     /// IPv6 first, with the port of --listen.
-    #[arg(long, value_name = "HOST:PORT", value_parser = announced, requires = "harbour")]
+    #[arg(long, value_name = "HOST:PORT", value_parser = announced, requires = "harbour",
+        conflicts_with = "dev")]
     pub announce: Option<String>,
 
     /// Where phones reach the captain in the LAN. By default the host of
-    /// --announce.
-    #[arg(long, value_name = "IP", value_parser = phones, requires = "harbour")]
+    /// --announce, or in dev mode the address of the route to harbour.
+    #[arg(long, value_name = "IP", value_parser = phones, requires = "phones")]
     pub announce_phones: Option<IpAddr>,
+
+    /// Dev mode (ADR 42), for writing games: harbour's URL, such as
+    /// `https://pg.deepcyber.de`, where the captain opens a dev route for
+    /// the phones, without an account; harbour's admins allow dev routes.
+    /// The displays and the games are those of --display, --game and
+    /// --figurehead, each game read anew when a lobby opens for it or a
+    /// phone restarts it; sailors log in on this host, without TLS.
+    #[arg(long, value_name = "URL", value_parser = harbour_url)]
+    pub dev: Option<String>,
 
     /// Minutes from one sounding of the display to the next (ADR 36): while
     /// nothing is played, the crew draws a rectangle growing step by step
@@ -381,6 +397,7 @@ mod tests {
                 harbour: None,
                 announce: None,
                 announce_phones: None,
+                dev: None,
                 stats: Some("/var/totals".into()),
                 trace: Some("/var/trace.jsonl".into()),
                 key: Some("/etc/captain.key".into()),
@@ -410,6 +427,45 @@ mod tests {
         assert_eq!(harboured.harbour.as_deref(), Some("https://h.example"));
         assert_eq!(harboured.announce_phones, Some("fd00::5".parse().unwrap()));
         assert_eq!(harboured.announce, None);
+    }
+
+    #[test]
+    fn dev_mode_takes_local_games_and_a_harbour_for_the_phones() {
+        let config = parse(&[
+            "--dev",
+            "https://h.example",
+            "--game",
+            "mine/race",
+            "--figurehead",
+            "mine/bow",
+            "--display",
+            "drydock=127.0.0.1:1337",
+            "--announce-phones",
+            "192.168.1.5",
+        ])
+        .unwrap();
+        assert_eq!(config.dev.as_deref(), Some("https://h.example"));
+        assert_eq!(
+            config.games().unwrap().figurehead,
+            PathBuf::from("mine/bow")
+        );
+        // Sailors on this host only.
+        assert_eq!(config.listen(), "127.0.0.1:1339");
+        assert!(parse(&["--dev", "http://h.example"]).is_err());
+        assert!(
+            parse(&[
+                "--dev",
+                "https://h.example",
+                "--harbour",
+                "https://h.example"
+            ])
+            .is_err()
+        );
+        // The phones' address wants one of them.
+        assert!(parse(&["--announce-phones", "192.168.1.5"]).is_err());
+        // What only an installation's captain has.
+        assert!(parse(&["--dev", "https://h.example", "--announce", "10.0.0.1:1339"]).is_err());
+        assert!(parse(&["--dev", "https://h.example", "--cache", "/var/cache"]).is_err());
     }
 
     #[test]

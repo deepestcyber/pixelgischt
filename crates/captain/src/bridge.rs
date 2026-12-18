@@ -39,7 +39,7 @@ use pixelgischt::quarters::{Phase, Request};
 use crate::crew::{Crew, Station};
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
-use crate::quarters::{Quarters, Wanted};
+use crate::quarters::{Berth, Quarters, Wanted};
 use crate::sounding::{self, COLOURS, Plumb, Search, Sounding};
 use crate::stowage::{Loaded, Stowage};
 use crate::watch::{self, Watch};
@@ -299,10 +299,17 @@ pub struct Bridge<'a> {
     pub pace: Pace,
     /// harbour's games, loaded, if the captain has harbour (ADR 30).
     pub stowage: Option<&'a Stowage>,
+    /// In dev mode (ADR 42): reads the figurehead and the games anew from
+    /// their directories, when a lobby opens and when a phone restarts.
+    pub reread: Option<&'a Reread>,
     /// Soundings, if the captain takes them.
     pub soundings: Option<Soundings<'a>>,
     pub stop: &'a AtomicBool,
 }
+
+/// Reads the figurehead and the games on offer: why not, when one does not
+/// read.
+pub type Reread = dyn Fn() -> Result<(Option<PathBuf>, Vec<Berth>), String> + Sync;
 
 /// Runs the games the quartermaster wants, one after the other, until
 /// `stop` is set: helms from `launch`, on the crew's display, with the
@@ -581,6 +588,18 @@ fn hear(
                     Request::Open(id) => Some(id.clone()),
                     _ => None,
                 };
+                // In dev mode, the games as their files are now.
+                if let Some(reread) = bridge.reread
+                    && matches!(request, Request::Open(_) | Request::Restart)
+                {
+                    match reread() {
+                        Ok((figurehead, berths)) => {
+                            quarters.offer(figurehead, berths, now);
+                            bridge.notice.about(quarters.about());
+                        }
+                        Err(e) => eprintln!("captain: {e}; the games stay as read before"),
+                    }
+                }
                 match quarters.request(player, request, now) {
                     Ok(()) => {
                         println!("captain: player {player}: {asked}");
@@ -915,6 +934,7 @@ mod tests {
             logbook,
             pace,
             stowage: None,
+            reread: None,
             soundings: None,
             stop,
         };
@@ -1626,6 +1646,102 @@ mod tests {
     }
 
     #[test]
+    fn in_dev_mode_a_lobby_and_a_restart_read_the_game_anew() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop, logbook) = (Notice::new(), AtomicBool::new(false), Logbook::new());
+        let race = played("dev-race", 20);
+        let games = crate::config::Games {
+            figurehead: played("dev-bow", 10),
+            offered: vec![("race".into(), race.clone())],
+        };
+        let rename = |name: &str| {
+            let manifest = race.join("pixelgischt.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            let line = text.lines().next().unwrap().to_string();
+            std::fs::write(
+                &manifest,
+                text.replacen(&line, &format!("name = {name:?}"), 1),
+            )
+            .unwrap();
+        };
+        let reread = {
+            let games = games.clone();
+            move || {
+                crate::local::read(&games).map(|berths| (Some(games.figurehead.clone()), berths))
+            }
+        };
+        let mut quarters = Quarters::new(
+            Some(games.figurehead.clone()),
+            crate::local::read(&games).unwrap(),
+            Rules::default(),
+        );
+        quarters.allow_restarts();
+        let named = |notice: &Notice| notice.read().status.games[0].name.clone();
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, logbook) = (&crew, &notice, &stop, &logbook);
+            let reread: &Reread = &reread;
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays: &displays(),
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: None,
+                    reread: Some(reread),
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            assert_eq!(placed(&batches), 10);
+            assert_eq!(named(notice), "Bridge");
+            send.send(Call::Aboard {
+                player: 1,
+                display: "hall".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            // Renamed before the lobby opens: the lobby has the new name.
+            rename("Renamed");
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            send.send(request(1, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 20);
+            assert_eq!(named(notice), "Renamed");
+            // The script changed while it plays: a restart plays it as it
+            // is now.
+            let script = race.join("main.luau");
+            let text = std::fs::read_to_string(&script).unwrap();
+            std::fs::write(&script, text.replace("x = 20", "x = 30")).unwrap();
+            rename("Again");
+            send.send(request(1, Request::Restart)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 30);
+            assert_eq!(named(notice), "Again");
+            assert!(matches!(notice.read().status.phase, Phase::Running { .. }));
+            // A game that no longer reads: offered as read before, but it
+            // fails to start, and says why.
+            std::fs::write(race.join("pixelgischt.toml"), "not toml [").unwrap();
+            send.send(request(1, Request::Restart)).unwrap();
+            loop {
+                let posted = notice.wait(0, Duration::from_secs(5)).unwrap();
+                if matches!(posted.status.phase, Phase::Over { .. }) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(named(notice), "Again");
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn harbours_games_are_offered_once_loaded_and_a_lobby_loads_them_anew() {
         use crate::stowage::{self, Stowage};
         use pixelgischt::games::{Games, Listed};
@@ -1691,6 +1807,7 @@ mod tests {
                     logbook,
                     pace: quick(),
                     stowage: Some(stowed),
+                    reread: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -1995,6 +2112,7 @@ mod tests {
             logbook: &logbook,
             pace: quick(),
             stowage: None,
+            reread: None,
             soundings: Some(Soundings {
                 rules,
                 plumb,
@@ -2448,6 +2566,7 @@ mod tests {
                     logbook,
                     pace: quick(),
                     stowage: Some(stowed),
+                    reread: None,
                     soundings: None,
                     stop: halt,
                 };

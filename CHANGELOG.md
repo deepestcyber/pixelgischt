@@ -50,6 +50,11 @@ in.
 - harbour: dev routes, through which game authors play their games in
   development from their phones, with no account; off until an admin
   allows them in the office, for the whole harbour.
+- captain: dev mode, `--dev URL`, for writing games with phones: it
+  opens a dev route on that harbour and says where the phones play, reads
+  a game's directory anew each time a lobby opens, and lets a player
+  restart the game running from its files (`restart PLAYER` on the input
+  port).
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

@@ -317,7 +317,9 @@ pub fn start(
             .name("mirror".into())
             .spawn(move || mirror(&notice, &board, &stop))?;
     }
-    {
+    // A dev route takes no statistics: the captain's machine is no
+    // installation (ADR 42).
+    if !harbour.dock.dev_mode() {
         let dock = harbour.dock.clone();
         let (board, stop) = (Arc::clone(&board), Arc::clone(stop));
         thread::Builder::new()

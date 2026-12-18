@@ -206,6 +206,9 @@ pub struct Quarters {
     bringing: BTreeMap<u32, Bringing>,
     /// Games to load for players, not yet handed on.
     to_load: Vec<(u32, Reference)>,
+    /// Whether players may restart the game running (ADR 42): on a
+    /// captain in dev mode only.
+    restarts: bool,
 }
 
 impl Quarters {
@@ -226,7 +229,14 @@ impl Quarters {
             blocked: Vec::new(),
             bringing: BTreeMap::new(),
             to_load: Vec::new(),
+            restarts: false,
         }
+    }
+
+    /// Lets players restart the game running, as on a captain in dev mode
+    /// (ADR 42).
+    pub fn allow_restarts(&mut self) {
+        self.restarts = true;
     }
 
     /// Players may bring their own games, `own`, but not from `blocked`
@@ -358,9 +368,14 @@ impl Quarters {
         };
         let mut closed = false;
         match &mut self.state {
-            State::Running { game, .. } | State::Over { game, .. } => {
+            State::Running { game, settings, .. } | State::Over { game, settings, .. } => {
                 *game = match find(&self.games, *game) {
-                    Some(new) => new,
+                    Some(new) => {
+                        // For a restart or a rematch; the run goes on as
+                        // it started.
+                        keep(&self.games, *game, new, settings);
+                        new
+                    }
                     None => carry(&mut self.games, *game),
                 };
             }
@@ -493,6 +508,7 @@ impl Quarters {
             }
             Request::Leave => self.leave(player, now),
             Request::End => self.end_by_operator(now),
+            Request::Restart => self.restart(now),
             Request::Set { setting, value } => self.set(player, &setting, &value),
             Request::Bring(reference) => return self.bring(player, &reference),
         };
@@ -799,6 +815,41 @@ impl Quarters {
             }
             State::Free | State::Over { .. } => Err("no game to end".into()),
         }
+    }
+
+    /// Starts the game running or over anew, with the same players and
+    /// settings, or the figurehead while nothing is played; on a captain
+    /// in dev mode only (ADR 42).
+    fn restart(&mut self, now: Instant) -> Result<(), String> {
+        if !self.restarts {
+            return Err("only a captain in dev mode restarts games".into());
+        }
+        if let State::Over {
+            game,
+            display,
+            opener,
+            seats,
+            waiting,
+            settings,
+            ..
+        } = &self.state
+        {
+            self.state = State::Running {
+                game: *game,
+                display: display.clone(),
+                opener: *opener,
+                seats: seats.clone(),
+                waiting: waiting.clone(),
+                last: now,
+                settings: settings.clone(),
+            };
+        }
+        if let State::Running { last, .. } = &mut self.state {
+            *last = now;
+        }
+        self.run += 1;
+        self.events.clear();
+        Ok(())
     }
 
     /// Starts the lobby's game once it is full.
@@ -1754,6 +1805,112 @@ mod tests {
         q.request(1, open("race"), t).unwrap();
         q.request(9, Request::End, t).unwrap();
         assert_eq!(phase(&q), Phase::Free);
+    }
+
+    #[test]
+    fn restarts_only_in_dev_mode() {
+        let (mut q, t) = racing();
+        let before = q.wanted();
+        assert_eq!(
+            q.request(1, Request::Restart, t),
+            Err("only a captain in dev mode restarts games".into())
+        );
+        assert_eq!(q.wanted(), before);
+    }
+
+    #[test]
+    fn a_restart_runs_the_game_anew_with_its_players_and_settings() {
+        let (mut q, t) = quarters();
+        q.allow_restarts();
+        q.request(1, open("race"), t).unwrap();
+        q.request(
+            1,
+            Request::Set {
+                setting: "laps".into(),
+                value: "10".into(),
+            },
+            t,
+        )
+        .unwrap();
+        q.aboard(2, "hall", "Bo");
+        q.request(2, Request::Join, t).unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        let first = q.wanted();
+        let Wanted::Game { run, .. } = first else {
+            panic!("no game: {first:?}");
+        };
+        // Anyone on the dev route may: the author's phones.
+        q.request(2, Request::Restart, t + secs(5)).unwrap();
+        let Wanted::Game {
+            run: again,
+            dir,
+            players,
+            settings,
+        } = q.wanted()
+        else {
+            panic!("no game");
+        };
+        assert_eq!(again, run + 1);
+        assert_eq!(dir, PathBuf::from("games/race"));
+        assert_eq!(players.iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(settings.get("laps"), Some(&1));
+        // Over too: running again.
+        q.over(again, Outcome::default(), t + secs(6));
+        assert!(matches!(phase(&q), Phase::Over { .. }));
+        q.request(1, Request::Restart, t + secs(7)).unwrap();
+        assert!(matches!(phase(&q), Phase::Running { .. }));
+        assert_eq!(q.wanted().run(), again + 1);
+        // Nothing played: the figurehead anew.
+        let (mut q, t) = quarters();
+        q.allow_restarts();
+        q.request(1, Request::Restart, t).unwrap();
+        assert_eq!(
+            q.wanted(),
+            Wanted::Figurehead {
+                run: 1,
+                dir: "games/figurehead".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_game_offered_anew_with_other_settings_restarts_at_their_defaults() {
+        let (mut q, t) = quarters();
+        q.allow_restarts();
+        q.request(1, open("race"), t).unwrap();
+        q.request(
+            1,
+            Request::Set {
+                setting: "laps".into(),
+                value: "10".into(),
+            },
+            t,
+        )
+        .unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        let reoffer = |q: &mut Quarters, settings: Vec<Setting>| {
+            let mut race = berth("race", [1, 3], true);
+            race.offering.settings = settings;
+            q.offer(
+                Some("games/figurehead".into()),
+                vec![berth("duel", [2, 2], false), race],
+                t,
+            );
+            q.request(1, Request::Restart, t).unwrap();
+            match q.wanted() {
+                Wanted::Game { settings, .. } => settings,
+                other => panic!("no game: {other:?}"),
+            }
+        };
+        // The same settings: kept.
+        assert_eq!(reoffer(&mut q, laps()).get("laps"), Some(&1));
+        // Others: their defaults.
+        let mut longer = laps();
+        longer[0].choices.push(Choice {
+            value: "20".into(),
+            label: "20".into(),
+        });
+        assert_eq!(reoffer(&mut q, longer).get("laps"), Some(&0));
     }
 
     #[test]

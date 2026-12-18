@@ -16,17 +16,16 @@ use captain::crew::{Crew, Station};
 use captain::gangway::{self, CALLS, Harbour, Notice};
 use captain::input;
 use captain::key;
+use captain::local;
 use captain::logbook::Logbook;
 use captain::muster;
-use captain::position::{self, Given, Position};
-use captain::quarters::{Berth, Quarters, Rules};
+use captain::position::{self, Found, Given, Position};
+use captain::quarters::{Quarters, Rules};
 use captain::sounding;
 use captain::stats;
 use captain::stowage::{self, Stowage};
 use pixelgischt::loader::Loader;
 use pixelgischt::login::{pin, write_key, write_pin};
-use pixelgischt::manifest::Manifest;
-use pixelgischt::quarters::Offering;
 
 /// Waits between attempts to reach the display.
 const RETRY: Duration = Duration::from_secs(1);
@@ -70,6 +69,11 @@ fn main() -> anyhow::Result<()> {
     } else {
         config.displays()?
     };
+    // In dev mode, the phones play at the first display.
+    let first = list
+        .first()
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default();
     let displays = Arc::new(Displays::new(list, |display| {
         display::survey(display).map_err(|e| e.to_string())
     }));
@@ -84,33 +88,32 @@ fn main() -> anyhow::Result<()> {
     // With harbour, the games come from there, loaded from GitHub (ADR 30);
     // until they are, there are none and no figurehead.
     let stowage = Arc::new(Stowage::new());
-    let mut quarters = if config.harbour.is_some() {
-        Quarters::new(None, Vec::new(), Rules::default())
-    } else {
-        let games = config.games()?;
-        let mut berths = Vec::new();
-        for (id, dir) in games.offered {
-            let manifest =
-                Manifest::read(&dir).with_context(|| format!("reading game {}", dir.display()))?;
-            let about = manifest
-                .about(&dir)
-                .with_context(|| format!("reading game {}", dir.display()))?;
-            println!("captain: offering {id}: {}", manifest.name);
-            let settings = manifest.offered_settings();
-            berths.push(Berth {
-                offering: Offering {
-                    id,
-                    name: manifest.name,
-                    players: manifest.players,
-                    late: manifest.late,
-                    settings,
-                    source: None,
-                },
-                dir,
-                about,
-            });
+    let local = match config.harbour {
+        Some(_) => None,
+        None => Some(config.games()?),
+    };
+    let mut quarters = match &local {
+        None => Quarters::new(None, Vec::new(), Rules::default()),
+        Some(games) => {
+            let berths = local::read(games).map_err(anyhow::Error::msg)?;
+            for berth in &berths {
+                println!(
+                    "captain: offering {}: {}",
+                    berth.offering.id, berth.offering.name
+                );
+            }
+            Quarters::new(Some(games.figurehead.clone()), berths, Rules::default())
         }
-        Quarters::new(Some(games.figurehead), berths, Rules::default())
+    };
+    // In dev mode, the games are read anew as they change (ADR 42), and
+    // the phones may restart them.
+    let reread = match (&config.dev, &local) {
+        (Some(_), Some(games)) => {
+            quarters.allow_restarts();
+            let games = games.clone();
+            Some(move || local::read(&games).map(|berths| (Some(games.figurehead.clone()), berths)))
+        }
+        _ => None,
     };
     let listen = config.listen();
     let muster =
@@ -138,6 +141,8 @@ fn main() -> anyhow::Result<()> {
             .context("starting the input thread")?;
     }
     let notice = Arc::new(Notice::new());
+    // A captain in dev mode closes its dev route as it ends.
+    let mut route: Option<Dock> = None;
     if !config
         .input
         .parse::<SocketAddr>()
@@ -199,6 +204,46 @@ fn main() -> anyhow::Result<()> {
             &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
         )
         .context("starting gangway")?;
+    } else if let Some(url) = config.dev.clone() {
+        println!("captain: dev mode, the phones through a dev route on {url}");
+        let dock = Dock::dev(&url, &first, |page| {
+            // shipyard reads this line for the QR code (ADR 42).
+            println!("captain: phones play at {page}");
+        })?;
+        if let Err(e) = dock.open_route() {
+            // The dock tries again with every request.
+            eprintln!("captain: opening a dev route: {e}");
+        }
+        let position = Arc::new(Position::new());
+        {
+            let target = position::harbour_address(&url)
+                .with_context(|| format!("harbour's URL {url}: not HTTP or HTTPS"))?;
+            let (sailors, given) = (listen.clone(), config.announce_phones);
+            // Sailors on this host; phones where the route to harbour
+            // leaves it.
+            let look = move || {
+                let phones = match given {
+                    Some(phones) => phones,
+                    None => position::route_to(&target)?,
+                };
+                Ok(Found {
+                    sailors: sailors.clone(),
+                    phones,
+                })
+            };
+            let (position, dock, stop) = (Arc::clone(&position), dock.clone(), Arc::clone(&stop));
+            let listen = listen.clone();
+            thread::Builder::new()
+                .name("position".into())
+                .spawn(move || position::keep(&position, &look, &listen, &dock, &stop))
+                .context("starting the position thread")?;
+        }
+        route = Some(dock.clone());
+        let harbour = Harbour { dock, position };
+        gangway::start(
+            &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
+        )
+        .context("starting gangway")?;
     } else {
         println!("captain: no harbour; players play through the input port only");
     }
@@ -231,6 +276,11 @@ fn main() -> anyhow::Result<()> {
     {
         let (crew, stats_file) = (Arc::clone(&crew), stats_file.clone());
         ctrlc::set_handler(move || {
+            if let Some(dock) = &route
+                && let Err(e) = dock.close_route()
+            {
+                eprintln!("captain: closing the dev route: {e}");
+            }
             // The last tallies go to the file before the captain ends.
             if let Some(path) = &stats_file {
                 match stats::store_totals(&crew, path) {
@@ -266,6 +316,7 @@ fn main() -> anyhow::Result<()> {
         logbook: &logbook,
         pace: Pace::of_each_game(),
         stowage: config.harbour.is_some().then_some(&*stowage),
+        reread: reread.as_ref().map(|r| r as &bridge::Reread),
         soundings: Some(Soundings {
             rules,
             plumb: &plumb,

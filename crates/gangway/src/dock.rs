@@ -6,6 +6,11 @@
 //! harbour (ADR 30, ADR 32); the dock fetches a list when it changes and
 //! hands it to the captain.
 //! The sailors' statistics go to harbour too (ADR 21).
+//!
+//! A captain in dev mode has no installation: its dock opens a dev route
+//! instead (ADR 42), fetches the offers of the route's phones and answers
+//! them with the route's secret, and opens another route when harbour no
+//! longer has it. It fetches no lists and posts nothing else.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -118,7 +123,7 @@ pub enum DockError {
 
 /// A phone's offer, as harbour hands it out, with the display it was
 /// opened at.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 pub struct Offer {
     pub id: String,
     pub sdp: String,
@@ -139,16 +144,41 @@ pub trait Signer: Send + Sync {
     fn sign(&self, message: &[u8]) -> Vec<u8>;
 }
 
-/// Harbour, as gangway talks to it. Clones share the session.
+/// Harbour, as gangway talks to it. Clones share the session, or the
+/// route.
 #[derive(Clone)]
 pub struct Dock {
     agent: Agent,
     base: String,
-    /// harbour's host, as the login signs it.
-    host: String,
-    signer: Arc<dyn Signer>,
-    /// The session, once logged in.
-    session: Arc<Mutex<Option<String>>>,
+    access: Access,
+}
+
+/// How the dock is let in: as an installation's captain, or by a dev
+/// route.
+#[derive(Clone)]
+enum Access {
+    Key {
+        /// harbour's host, as the login signs it.
+        host: String,
+        signer: Arc<dyn Signer>,
+        /// The session, once logged in.
+        session: Arc<Mutex<Option<String>>>,
+    },
+    Route {
+        /// The display the route's phones play at, the captain's.
+        display: String,
+        /// The route, once opened.
+        route: Arc<Mutex<Option<Route>>>,
+        /// Told the page's URL of each route opened.
+        opened: Arc<dyn Fn(&str) + Send + Sync>,
+    },
+}
+
+/// A dev route, as harbour opened it (ADR 42).
+#[derive(Clone, Debug, Deserialize)]
+struct Route {
+    token: String,
+    secret: String,
 }
 
 impl Dock {
@@ -156,6 +186,37 @@ impl Dock {
     /// dock logs in with `signer` when it first needs to.
     pub fn new(base: &str, signer: Arc<dyn Signer>) -> Result<Dock, DockError> {
         let host = host_of(base).ok_or_else(|| DockError::Url(base.to_string()))?;
+        Dock::with(
+            base,
+            Access::Key {
+                host,
+                signer,
+                session: Arc::new(Mutex::new(None)),
+            },
+        )
+    }
+
+    /// The dock of a captain in dev mode (ADR 42): it opens a dev route on
+    /// harbour at `base` when it first needs one, and another when harbour
+    /// no longer has it, and tells `opened` the URL of the page of each.
+    /// Its phones play at the captain's `display`.
+    pub fn dev(
+        base: &str,
+        display: &str,
+        opened: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Result<Dock, DockError> {
+        host_of(base).ok_or_else(|| DockError::Url(base.to_string()))?;
+        Dock::with(
+            base,
+            Access::Route {
+                display: display.to_string(),
+                route: Arc::new(Mutex::new(None)),
+                opened: Arc::new(opened),
+            },
+        )
+    }
+
+    fn with(base: &str, access: Access) -> Result<Dock, DockError> {
         check_harbour_url(base).map_err(DockError::Plain)?;
         Ok(Dock {
             agent: Agent::config_builder()
@@ -164,14 +225,92 @@ impl Dock {
                 .build()
                 .into(),
             base: base.trim_end_matches('/').to_string(),
-            host,
-            signer,
-            session: Arc::new(Mutex::new(None)),
+            access,
         })
+    }
+
+    /// Whether this is the dock of a captain in dev mode.
+    pub fn dev_mode(&self) -> bool {
+        matches!(self.access, Access::Route { .. })
+    }
+
+    /// Opens a dev route: the URL of its page, for the phones. Only in dev
+    /// mode.
+    pub fn open_route(&self) -> Result<String, DockError> {
+        let Access::Route { route, opened, .. } = &self.access else {
+            return Err(DockError::Plain("not in dev mode".into()));
+        };
+        let mut response = self
+            .agent
+            .post(&format!("{}/api/dev", self.base))
+            .send("")?;
+        let opening: Route = match response.status().as_u16() {
+            200 => serde_json::from_str(&response.body_mut().read_to_string()?)?,
+            403 => {
+                return Err(DockError::Plain(
+                    "harbour allows no dev routes; an admin allows them in its office".into(),
+                ));
+            }
+            429 => {
+                return Err(DockError::Plain(
+                    "harbour has too many dev routes open, from here or in all".into(),
+                ));
+            }
+            status => return Err(DockError::Status(status)),
+        };
+        let url = format!("{}/dev/{}", self.base, opening.token);
+        *lock(route) = Some(opening);
+        opened(&url);
+        Ok(url)
+    }
+
+    /// The dev route, opened first if need be, with its display.
+    fn route(&self) -> Result<(Route, String), DockError> {
+        let Access::Route { route, display, .. } = &self.access else {
+            return Err(DockError::Plain("not in dev mode".into()));
+        };
+        if let Some(open) = lock(route).clone() {
+            return Ok((open, display.clone()));
+        }
+        self.open_route()?;
+        let open = lock(route)
+            .clone()
+            .ok_or_else(|| DockError::Plain("the dev route closed at once".into()))?;
+        Ok((open, display.clone()))
+    }
+
+    /// Forgets the dev route, which harbour no longer has.
+    fn lose_route(&self) {
+        if let Access::Route { route, .. } = &self.access {
+            *lock(route) = None;
+        }
+    }
+
+    /// Closes the dev route, if one is open, as the captain ends.
+    pub fn close_route(&self) -> Result<(), DockError> {
+        let Access::Route { route, .. } = &self.access else {
+            return Ok(());
+        };
+        let Some(open) = lock(route).take() else {
+            return Ok(());
+        };
+        self.agent
+            .delete(&format!("{}/api/dev/{}", self.base, open.token))
+            .header("Authorization", &format!("Bearer {}", open.secret))
+            .call()?;
+        Ok(())
     }
 
     /// Logs in: asks for a challenge, signs it, and gets a session.
     pub fn log_in(&self) -> Result<String, DockError> {
+        let Access::Key {
+            host,
+            signer,
+            session,
+        } = &self.access
+        else {
+            return Err(DockError::Plain("a dev route needs no login".into()));
+        };
         #[derive(Deserialize)]
         struct Challenge {
             challenge: String,
@@ -189,9 +328,9 @@ impl Dock {
         }
         let Challenge { challenge } = serde_json::from_str(&response.body_mut().read_to_string()?)?;
         let bytes = unhex(&challenge).ok_or(DockError::Challenge)?;
-        let signature = self.signer.sign(&message(&self.host, &bytes));
+        let signature = signer.sign(&message(host, &bytes));
         let body = serde_json::to_string(&serde_json::json!({
-            "key": write_key(&self.signer.public_key()),
+            "key": write_key(&signer.public_key()),
             "challenge": challenge,
             "signature": hex(&signature),
         }))?;
@@ -202,19 +341,14 @@ impl Dock {
             .send(&body)?;
         match response.status().as_u16() {
             200 => {
-                let Session { session } =
+                let Session { session: new } =
                     serde_json::from_str(&response.body_mut().read_to_string()?)?;
-                *self.lock() = Some(session.clone());
-                Ok(session)
+                *lock(session) = Some(new.clone());
+                Ok(new)
             }
             403 => Err(DockError::Refused),
             status => Err(DockError::Status(status)),
         }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
-        // A plain value: still usable after a panic elsewhere.
-        self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Makes a request with `call`, given the `Authorization` header:
@@ -224,17 +358,20 @@ impl Dock {
         &self,
         call: impl Fn(&str) -> Result<Response<Body>, ureq::Error>,
     ) -> Result<Response<Body>, DockError> {
-        let known = self.lock().clone();
-        let session = match known {
+        let Access::Key { session, .. } = &self.access else {
+            return Err(DockError::Plain("a dev route has no session".into()));
+        };
+        let known = lock(session).clone();
+        let session_now = match known {
             Some(session) => session,
             None => self.log_in()?,
         };
-        let response = call(&format!("Bearer {session}"))?;
+        let response = call(&format!("Bearer {session_now}"))?;
         if response.status() != 403 {
             return Ok(response);
         }
         // Harbour started anew, or the session ran out: once more.
-        *self.lock() = None;
+        *lock(session) = None;
         let session = self.log_in()?;
         Ok(call(&format!("Bearer {session}"))?)
     }
@@ -244,6 +381,9 @@ impl Dock {
     /// `known`, the ones the captain has. With it the versions harbour
     /// said.
     pub fn next(&self, known: &Versions) -> Result<(Option<Offer>, Versions), DockError> {
+        if self.dev_mode() {
+            return Ok((self.next_at_route()?, Versions::default()));
+        }
         let url = format!("{}/api/dock", self.base);
         let mut response = self.call(|authorization| {
             let mut request = self.agent.get(&url);
@@ -274,6 +414,31 @@ impl Dock {
                 version,
             )),
             204 => Ok((None, version)),
+            status => Err(DockError::Status(status)),
+        }
+    }
+
+    /// Waits for the next offer at the dev route; `None` when none came in
+    /// harbour's time. The offer is at the captain's display.
+    fn next_at_route(&self) -> Result<Option<Offer>, DockError> {
+        let (route, display) = self.route()?;
+        let mut response = self
+            .agent
+            .get(&format!("{}/api/dev/{}/dock", self.base, route.token))
+            .header("Authorization", &format!("Bearer {}", route.secret))
+            .call()?;
+        match response.status().as_u16() {
+            200 => {
+                let offer: Offer = serde_json::from_str(&response.body_mut().read_to_string()?)?;
+                Ok(Some(Offer { display, ..offer }))
+            }
+            204 => Ok(None),
+            404 => {
+                self.lose_route();
+                Err(DockError::Plain(
+                    "harbour no longer has the dev route; opening another".into(),
+                ))
+            }
             status => Err(DockError::Status(status)),
         }
     }
@@ -328,7 +493,19 @@ impl Dock {
     /// Posts the answer to offer `id`; false when its phone no longer waits.
     pub fn answer(&self, id: &str, sdp: &str) -> Result<bool, DockError> {
         let body = serde_json::to_string(&Answer { sdp })?;
-        let response = self.post(&format!("/api/answer/{id}"), &body)?;
+        let response = if self.dev_mode() {
+            let (route, _) = self.route()?;
+            self.agent
+                .post(&format!(
+                    "{}/api/dev/{}/answer/{id}",
+                    self.base, route.token
+                ))
+                .header("Authorization", &format!("Bearer {}", route.secret))
+                .header("Content-Type", "application/json")
+                .send(&body)?
+        } else {
+            self.post(&format!("/api/answer/{id}"), &body)?
+        };
         match response.status().as_u16() {
             200 => Ok(true),
             404 => Ok(false),
@@ -343,6 +520,10 @@ impl Dock {
         #[derive(Deserialize)]
         struct Redeemed {
             admin: String,
+        }
+        // A dev route has no installation to be an operator of.
+        if self.dev_mode() {
+            return Ok(None);
         }
         let body = serde_json::to_string(&serde_json::json!({ "ticket": ticket }))?;
         let mut response = self.post("/api/operator", &body)?;
@@ -359,6 +540,10 @@ impl Dock {
 
     /// Tells harbour where sailors reach the captain, `HOST:PORT` (ADR 29).
     pub fn announce(&self, address: &str) -> Result<(), DockError> {
+        // Sailors of a captain in dev mode run on its machine.
+        if self.dev_mode() {
+            return Ok(());
+        }
         let body = serde_json::to_string(&serde_json::json!({ "address": address }))?;
         let response = self.post("/api/crew", &body)?;
         match response.status().as_u16() {
@@ -370,6 +555,9 @@ impl Dock {
     /// Posts the sailors' statistics; false when harbour takes none, as an
     /// older one.
     pub fn stats(&self, stats: &Stats) -> Result<bool, DockError> {
+        if self.dev_mode() {
+            return Ok(false);
+        }
         let body = serde_json::to_string(stats)?;
         let response = self.post("/api/stats", &body)?;
         match response.status().as_u16() {
@@ -382,6 +570,9 @@ impl Dock {
     /// Posts the latest of what the captain measured (ADR 34); false when
     /// harbour takes none, as an older one.
     pub fn telemetry(&self, telemetry: &Telemetry) -> Result<bool, DockError> {
+        if self.dev_mode() {
+            return Ok(false);
+        }
         let body = serde_json::to_string(telemetry)?;
         let response = self.post("/api/telemetry", &body)?;
         match response.status().as_u16() {
@@ -390,6 +581,12 @@ impl Dock {
             status => Err(DockError::Status(status)),
         }
     }
+}
+
+/// The value behind `mutex`: a plain value, still usable after a panic
+/// elsewhere.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What was last posted of one kind, and whether harbour refused it.
@@ -481,11 +678,13 @@ pub fn run(
         }
         Err(e) => eprintln!("gangway: fetching the games: {e}"),
     };
+    // A captain in dev mode has its displays and games of its own.
+    let lists = !dock.dev_mode();
     while !stop.load(Ordering::Relaxed) {
-        if known.displays.is_none() {
+        if lists && known.displays.is_none() {
             fetch_displays(&mut known);
         }
-        if known.games.is_none() {
+        if lists && known.games.is_none() {
             fetch_games(&mut known);
         }
         let (offer, version) = match dock.next(&known) {

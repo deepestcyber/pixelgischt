@@ -419,7 +419,7 @@ Players' input without phones: lines of `PLAYER CONTROL VALUE` to the
 captain's port 1341, such as `echo "1 turn 1" | nc -q1 127.0.0.1 1341`.
 What phones ask for works there too: `open PLAYER GAME`, `join PLAYER`,
 `queue PLAYER OPENER`, `set PLAYER SETTING VALUE`, `start PLAYER`,
-`leave PLAYER`, `end PLAYER`, such as `open 1 pirates`,
+`leave PLAYER`, `end PLAYER`, `restart PLAYER` (in dev mode, below), such as `open 1 pirates`,
 `set 1 scale 2` and `start 1`; a player there is called `Player N`
 and is at the display the crew is at.
 
@@ -432,6 +432,19 @@ first `drydock=127.0.0.1:1337` by default; the host is an IP address, IPv6
 in brackets (`[fd00::5]:1337`), or a name. The crew draws on one at a time,
 the first at start. `display NAME` on port 1341 moves it, which ends the
 game and starts it anew there.
+
+To play with phones while writing a game, the captain takes `--dev URL`,
+a harbour whose admins allow dev routes, such as `https://pg.deepcyber.de`
+([ADR 42](../adr/0042-local-development-through-a-dev-route-on-harbour.md)).
+It opens a dev route there and says where the phones play,
+`captain: phones play at https://…/dev/TOKEN`, as above with the displays
+and games given and sailors with `--plain` on the same host; the phones
+reach the captain in the LAN at the address of the route to harbour, or
+at `--announce-phones IP`. It reads a game's directory anew each time a
+lobby opens for it, and `restart PLAYER` on port 1341 starts the game
+running anew from its files, with the same players and settings, or the
+figurehead while nothing is played. The game's Luau files are read anew
+at every start anyway.
 
 With harbour, the displays, the games and the figurehead come from there
 instead ([ADR 30](../adr/0030-games-on-offer-kept-in-harbour.md),

@@ -34,7 +34,10 @@ pub fn parse(line: &str) -> Result<Call, String> {
             .map_err(|_| format!("player {word:?} is not a number"))
     };
     let first = line.split_whitespace().next();
-    if let Some(verb @ ("open" | "join" | "start" | "leave" | "queue" | "set" | "end")) = first {
+    if let Some(
+        verb @ ("open" | "join" | "start" | "leave" | "queue" | "set" | "end" | "restart"),
+    ) = first
+    {
         words.next();
         let number = player(words.next())?;
         let request = match verb {
@@ -45,6 +48,7 @@ pub fn parse(line: &str) -> Result<Call, String> {
                 player(words.next()).map_err(|_| "expected queue PLAYER OPENER".to_string())?,
             ),
             "end" => Request::End,
+            "restart" => Request::Restart,
             "set" => match (words.next(), words.next()) {
                 (Some(setting), Some(value)) => Request::Set {
                     setting: setting.into(),
@@ -191,6 +195,7 @@ mod tests {
         assert!(parse("queue 5").is_err());
         assert!(parse("queue 5 x").is_err());
         assert_eq!(parse("end 1"), request(1, Request::End));
+        assert_eq!(parse("restart 2"), request(2, Request::Restart));
         assert!(parse("end 1 token").is_err());
         assert_eq!(
             parse("set 1 scale 2"),

@@ -241,7 +241,7 @@ does, and reads what the captain posts on gangway's board.
 | --- | --- | --- |
 | `Input` | `Input { player: u32, control: String, value: f32 }` | A player did something; the captain hands it to the game with the next tick. |
 | `Aboard` | `player: u32`, `display: String`, `name: String` | A player's phone was greeted; it was opened at this display, and the player gave this name, made fit to show (no control characters, no spaces at the ends, at most 16 characters, `Player N` for none). Again when the player gives another name. |
-| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End` the lobby or the game running, as an operator: gangway sends it only once harbour redeemed the phone's operator ticket ([ADR 28](adr/0028-harbour-as-the-administration.md)); `Set { setting, value }` a value, as the manifest writes it, for a setting of their lobby or waiting lobby (its opener only, [ADR 27](adr/0027-game-settings-chosen-in-the-lobby.md)); `Bring(reference)` a game of their own from GitHub, `owner/repo[/path][@ref]`, where the installation allows it and the source is not blocked ([ADR 40](adr/0040-players-bring-their-own-games.md)): the captain loads it apart from the game loop, one at a time per player, and then opens its lobby with the player as opener, or a waiting lobby, as `Open` would. The captain grants what it can and tells the outcome in the next `Status`. |
+| `Request` | `player: u32`, `request: Request` | A player asks for something: `Open(id)` a lobby for the game of this id at their display, or a waiting lobby in the queue while another game is open; `Join` the lobby or the game running, at its display, or wait for a seat in a full running game that takes late players ([ADR 25](adr/0025-waiting-for-a-seat-in-a-running-game.md)); `Queue(opener)` a seat in the waiting lobby of that player; `Start` the lobby's game (its opener only); `Leave` their seat or their place among those waiting; `End` the lobby or the game running, as an operator: gangway sends it only once harbour redeemed the phone's operator ticket ([ADR 28](adr/0028-harbour-as-the-administration.md)); `Set { setting, value }` a value, as the manifest writes it, for a setting of their lobby or waiting lobby (its opener only, [ADR 27](adr/0027-game-settings-chosen-in-the-lobby.md)); `Bring(reference)` a game of their own from GitHub, `owner/repo[/path][@ref]`, where the installation allows it and the source is not blocked ([ADR 40](adr/0040-players-bring-their-own-games.md)): the captain loads it apart from the game loop, one at a time per player, and then opens its lobby with the player as opener, or a waiting lobby, as `Open` would; `Restart` the game running or over anew from its files, with the same players and settings, or the figurehead while nothing is played, only on a captain in dev mode ([ADR 42](adr/0042-local-development-through-a-dev-route-on-harbour.md)), which reads the games anew for it and for each `Open`. The captain grants what it can and tells the outcome in the next `Status`. |
 
 The hails go to the game loop through a channel of at most 4096 calls,
 shared with the input port for development. Input that finds it full is
@@ -291,7 +291,7 @@ opened by the page, with JSON messages
   captain). What the player asks for goes as `{"request":{"open":"tracer"}}`,
   `{"request":"join"}`, `{"request":{"queue":7}}`, `{"request":"start"}`,
   `{"request":"leave"}`, `{"request":{"set":{"setting":"scale","value":"2"}}}`
-  or `{"request":{"bring":"anna/games/race@main"}}`
+  `{"request":{"bring":"anna/games/race@main"}}` or `{"request":"restart"}`
   (`Request` to the captain); names and requests before the welcome are
   ignored. An admin logged in to harbour ends the lobby or the game with
   `{"end":"TICKET"}`, a ticket the page got from harbour
@@ -459,6 +459,13 @@ allows them, for the whole harbour.
 | `GET /api/dev/TOKEN/dock` | 200 with `{"id":...,"sdp":...,"display":TOKEN}`; 204 when none came in 25 s, or when a newer request for the route took over; 404 for a wrong secret or a route not open. Each request keeps the route open |
 | `POST /api/dev/TOKEN/answer/ID` | 200; 404 for a wrong secret, or when the phone no longer waits or its offer went to another route |
 | `DELETE /api/dev/TOKEN` | closes the route: 200; 404 for a wrong secret or a route not open |
+
+The captain in dev mode opens its route at start, asks for offers as
+gangway does at `/api/dock`, and answers each at the captain's first
+display; it fetches no lists and posts no statistics, telemetry or
+address for sailors, and redeems no operator tickets. When harbour no
+longer has the route, it opens another and says the new page's URL; it
+closes the route as it ends on Ctrl+C.
 
 Admins work in harbour's office, the HTML pages under `/admin`, logged in
 with a session cookie; see plan

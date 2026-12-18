@@ -41,6 +41,10 @@ pub enum Request {
     /// lobby for it as `Open` would, once it is loaded; only where the
     /// installation allows it (ADR 40).
     Bring(String),
+    /// Starts the game running anew from its files as they are now, with
+    /// the same players and settings, or the figurehead while nothing is
+    /// played; only on a captain in dev mode (ADR 42).
+    Restart,
 }
 
 /// A game a player is bringing (ADR 40): loading, or why it did not load.
@@ -286,6 +290,15 @@ mod tests {
             serde_json::from_str::<Request>(r#""end""#).unwrap(),
             Request::End
         );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#""restart""#).unwrap(),
+            Request::Restart
+        );
+        // Last of the requests: those before keep their numbers on the
+        // wire.
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Request::Restart).unwrap();
+        assert_eq!(wire, [1, 0, 0, 0, 8]);
         let set = Request::Set {
             setting: "scale".into(),
             value: "2".into(),

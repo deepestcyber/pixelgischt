@@ -23,6 +23,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 drydock = { path = "../drydock" }
+# A harbour for the captain in dev mode to open its dev route on (ADR 42).
+harbour = { path = "../harbour" }
 rand.workspace = true
 sailor = { path = "../sailor" }
 

@@ -242,6 +242,7 @@ impl Captain {
                     logbook: &logbook,
                     pace,
                     stowage: None,
+                    reread: None,
                     soundings: soundings.as_ref().map(|(rules, _)| Soundings {
                         rules: *rules,
                         plumb: &plumb,
