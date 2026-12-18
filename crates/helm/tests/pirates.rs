@@ -825,34 +825,63 @@ fn a_ship_is_protected_after_setting_sail_and_its_ring_goes_with_it() {
 
 #[test]
 fn crates_drift_up_and_go_unless_power_ups_are_off() {
-    let rules = |text| berths(text, "{ 1 / 8, 1 / 2, 270 }, { 7 / 8, 1 / 2, 90 }");
     let players = [player(1, "Anna"), player(2, "Bo")];
-    let mut sea = Sea::set(&pirates("crates", rules), (1920, 1080), &players, &many());
-    // Many: the first after 3 s, the next within 3 to 9 s.
-    assert!(placed(&sea.wait(2.9), CRATE).is_empty());
-    let orders = sea.wait(13.0);
-    let placed_crates = placed(&orders, CRATE);
-    assert!((2..=5).contains(&placed_crates.len()), "{orders:?}");
-    // Each drifts 25 s, far from the ships, which are at either side.
-    for o in &orders {
-        if let Order::Place {
-            image: CRATE,
-            x,
-            frame,
-            t,
-            sprite,
-            ..
-        } = *o
-        {
-            assert!((0..4).contains(&frame));
-            assert!((300..1620).contains(&x), "{x}");
-            assert!(orders.contains(&Order::Expire {
+    // The same chance for each seed, so that a crate's place fails or
+    // holds the same way each run.
+    for seed in 1..=20 {
+        let rules = |text| {
+            let text = berths(text, "{ 1 / 8, 1 / 2, 270 }, { 7 / 8, 1 / 2, 90 }");
+            rule(text, "seed = nil,", &format!("seed = {seed},"))
+        };
+        let dir = pirates(&format!("crates-{seed}"), rules);
+        let mut sea = Sea::set(&dir, (1920, 1080), &players, &many());
+        // Many: the first after 3 s, the next within 3 to 9 s.
+        assert!(placed(&sea.wait(2.9), CRATE).is_empty());
+        let orders = sea.wait(13.0);
+        let placed_crates = placed(&orders, CRATE);
+        assert!((2..=5).contains(&placed_crates.len()), "{orders:?}");
+        // Each drifts 25 s, far from the ships, which lie still at either
+        // side: the farthest of a few places by chance, measured across
+        // the edges, as the sea wraps around.
+        let ships = [(240, 540), (1680, 540)];
+        let across = |a: i32, b: i32, size: i32| {
+            let d = (a - b).rem_euclid(size);
+            d.min(size - d)
+        };
+        for o in &orders {
+            if let Order::Place {
+                image: CRATE,
+                x,
+                y,
+                frame,
+                t,
                 sprite,
-                t: t + 25_000_000
-            }));
+                ..
+            } = *o
+            {
+                assert!((0..4).contains(&frame));
+                // The crate's centre, near enough at this scale.
+                let (cx, cy) = (x + 5, y + 5);
+                let near = ships
+                    .iter()
+                    .map(|&(sx, sy)| {
+                        let (dx, dy) = (across(cx, sx, 1920), across(cy, sy, 1080));
+                        f64::from(dx * dx + dy * dy).sqrt()
+                    })
+                    .fold(f64::MAX, f64::min);
+                assert!(
+                    near > 300.0,
+                    "seed {seed}: {cx},{cy} is {near:.0} from a ship"
+                );
+                assert!(orders.contains(&Order::Expire {
+                    sprite,
+                    t: t + 25_000_000
+                }));
+            }
         }
     }
     // Off: none.
+    let rules = |text| berths(text, "{ 1 / 8, 1 / 2, 270 }, { 7 / 8, 1 / 2, 90 }");
     let mut sea = Sea::new(&pirates("no-crates", rules), (1920, 1080));
     assert!(placed(&sea.wait(30.0), CRATE).is_empty());
 }
