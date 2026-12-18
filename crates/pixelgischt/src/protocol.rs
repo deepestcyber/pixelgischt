@@ -277,6 +277,13 @@ pub enum Order {
         height: u32,
         colour: u32,
     },
+    /// The sprite is dropped at time `t` (ADR 41): drawn once more, whole,
+    /// where it is then, and left on the display without a wake. A dark
+    /// sprite goes as with `Remove`.
+    Drop {
+        sprite: u32,
+        t: u64,
+    },
 }
 
 /// What happens when an animation reaches its last frame.
@@ -288,6 +295,9 @@ pub enum End {
     Loop,
     /// Stays on the last frame.
     Hold,
+    /// The sprite is dropped on its last frame (ADR 41), as with
+    /// [`Order::Drop`] then.
+    Drop,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -557,6 +567,7 @@ mod tests {
                 follow: Some(1),
             },
             Order::Douse { lantern: 2 },
+            Order::Drop { sprite: 1, t: 6 },
         ]
     }
 
@@ -565,7 +576,7 @@ mod tests {
         for order in every_order() {
             round_trip(order);
         }
-        for end in [End::Remove, End::Loop, End::Hold] {
+        for end in [End::Remove, End::Loop, End::Hold, End::Drop] {
             round_trip(end);
         }
         round_trip(Report::Hello {

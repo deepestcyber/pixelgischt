@@ -210,6 +210,16 @@ fn orders() -> Vec<(Order, &'static str)> {
             },
             "0a0000001201800fb008fbc8a007",
         ),
+        (Order::Drop { sprite: 1, t: 5 }, "03000000130105"),
+        (
+            Order::Animate {
+                sprite: 1,
+                t: 2,
+                fps: 8.0,
+                end: End::Drop,
+            },
+            "080000000801020000004103",
+        ),
     ]
 }
 
@@ -245,6 +255,7 @@ fn order_variant(order: &Order) -> &'static str {
         Order::Lantern { .. } => "Lantern",
         Order::Douse { .. } => "Douse",
         Order::Fill { .. } => "Fill",
+        Order::Drop { .. } => "Drop",
     }
 }
 
@@ -294,7 +305,7 @@ fn every_order_of_version_1_keeps_its_bytes() {
         [
             "Welcome", "Refused", "Pong", "Image", "Forget", "Place", "Move", "Frame", "Animate",
             "Expire", "Remove", "Tick", "Clear", "Moved", "Map", "Tile", "Lantern", "Douse",
-            "Fill"
+            "Fill", "Drop", "Animate"
         ]
     );
 }

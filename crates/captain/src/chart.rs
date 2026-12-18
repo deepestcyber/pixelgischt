@@ -18,7 +18,9 @@ struct Sprite {
     layer: u16,
     trajectory: Trajectory,
     animation: Option<(u64, f32, End)>,
-    expires: Option<u64>,
+    /// When it goes by itself, and whether it is dropped then (ADR 41)
+    /// rather than removed.
+    expires: Option<(u64, bool)>,
     dark: bool,
 }
 
@@ -126,7 +128,12 @@ impl Chart {
             }
             &Order::Expire { sprite, t } => {
                 if let Some(s) = self.sprites.get_mut(&sprite) {
-                    s.expires = Some(t);
+                    s.expires = Some((t, false));
+                }
+            }
+            &Order::Drop { sprite, t } => {
+                if let Some(s) = self.sprites.get_mut(&sprite) {
+                    s.expires = Some((t, true));
                 }
             }
             Order::Remove { sprite } => {
@@ -174,11 +181,12 @@ impl Chart {
         let frames = &self.frames;
         let mut gone = Vec::new();
         self.sprites.retain(|&id, s| {
-            let ended = s.expires.is_some_and(|t| t <= now)
+            let ended = s.expires.is_some_and(|(t, _)| t <= now)
                 || match (s.animation, frames.get(&s.image)) {
-                    (Some((t, fps, End::Remove)), Some(frames)) => {
-                        let lasts = frames.len() as f64 / f64::from(fps) * 1e6;
-                        t as f64 + lasts <= now as f64
+                    (Some((t, fps, end @ (End::Remove | End::Drop))), Some(frames)) => {
+                        (Animation { t, fps, end })
+                            .over(frames.len() as u32)
+                            .is_some_and(|over| over <= now)
                     }
                     _ => false,
                 };
@@ -244,8 +252,10 @@ impl Chart {
                 end,
             });
         }
-        if let Some(t) = s.expires {
-            orders.push(Order::Expire { sprite, t });
+        match s.expires {
+            Some((t, false)) => orders.push(Order::Expire { sprite, t }),
+            Some((t, true)) => orders.push(Order::Drop { sprite, t }),
+            None => {}
         }
         orders
     }
@@ -343,7 +353,7 @@ impl Chart {
     fn placed(&self, now: u64) -> (Vec<Placed<'_>>, Vec<Placed<'_>>) {
         let (mut whole, mut dark) = (Vec::new(), Vec::new());
         for s in self.sprites.values() {
-            if s.expires.is_some_and(|t| t <= now) {
+            if s.expires.is_some_and(|(t, _)| t <= now) {
                 continue;
             }
             let Some(frames) = self.frames.get(&s.image) else {
@@ -695,6 +705,51 @@ mod tests {
         assert_eq!(chart.replay_sprite(2), []);
     }
 
+    #[test]
+    fn dropped_sprites_are_replayed_until_they_go_and_pruned_then() {
+        let mut chart = Chart::default();
+        chart.apply(&image(1, 4));
+        for sprite in 1..=3 {
+            chart.apply(&place(sprite));
+        }
+        chart.apply(&Order::Drop {
+            sprite: 1,
+            t: 1_000,
+        });
+        // Four frames at 2 a second, dropped on the last after two seconds.
+        chart.apply(&Order::Animate {
+            sprite: 2,
+            t: 0,
+            fps: 2.0,
+            end: End::Drop,
+        });
+        // A later expiry replaces a drop.
+        chart.apply(&Order::Drop { sprite: 3, t: 5 });
+        chart.apply(&Order::Expire {
+            sprite: 3,
+            t: 1_500_000,
+        });
+        assert_eq!(
+            chart.replay_sprite(1)[1],
+            Order::Drop {
+                sprite: 1,
+                t: 1_000
+            }
+        );
+        assert_eq!(
+            chart.replay_sprite(3)[1],
+            Order::Expire {
+                sprite: 3,
+                t: 1_500_000
+            }
+        );
+        assert_eq!(chart.prune(999), Vec::<u32>::new());
+        assert_eq!(chart.prune(1_000), [1]);
+        assert_eq!(chart.prune(1_999_999), [3]);
+        assert_eq!(chart.prune(2_000_000), [2]);
+        assert!(chart.is_empty());
+    }
+
     const DISPLAY: (u32, u32) = (100, 100);
 
     /// An image `id` of `frames`, each `width` × `height`, with the
@@ -832,12 +887,35 @@ mod tests {
         ];
         assert_eq!(chart(&framed).scene(0, DISPLAY), 1);
         let expiring = [
-            image,
+            image.clone(),
             at(1, 1, 0, 0, false),
             Order::Expire { sprite: 1, t: 10 },
         ];
         let c = chart(&expiring);
         assert_eq!((c.scene(9, DISPLAY), c.scene(10, DISPLAY)), (16, 0));
+        // Dropped, it costs nothing more (ADR 41).
+        let dropped = [
+            image.clone(),
+            at(1, 1, 0, 0, false),
+            Order::Drop { sprite: 1, t: 10 },
+        ];
+        let c = chart(&dropped);
+        assert_eq!((c.scene(9, DISPLAY), c.scene(10, DISPLAY)), (16, 0));
+        let animated = [
+            image,
+            at(1, 1, 0, 0, false),
+            Order::Animate {
+                sprite: 1,
+                t: 0,
+                fps: 1.0,
+                end: End::Drop,
+            },
+        ];
+        let c = chart(&animated);
+        assert_eq!(
+            (c.scene(1_500_000, DISPLAY), c.scene(2_500_000, DISPLAY)),
+            (1, 0)
+        );
     }
 
     /// The light of a lantern of `strength` and spread 3 over the plane:

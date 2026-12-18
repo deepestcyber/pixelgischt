@@ -37,7 +37,7 @@ pub struct Animation {
 
 impl Animation {
     /// The frame at `now` of an image with `frames` frames, `None` once an
-    /// animation ending in [`End::Remove`] is over.
+    /// animation ending in [`End::Remove`] or [`End::Drop`] is over.
     pub fn frame(&self, now: u64, frames: u32) -> Option<u32> {
         let since = now.saturating_sub(self.t) as f64 / 1e6;
         let step = (since * f64::from(self.fps)).floor();
@@ -47,10 +47,37 @@ impl Animation {
             return Some(step as u32);
         }
         match self.end {
-            End::Remove => None,
+            End::Remove | End::Drop => None,
             End::Hold => Some(last),
             End::Loop => Some((step % f64::from(frames.max(1))) as u32),
         }
+    }
+
+    /// When the animation of an image with `frames` frames is past its last
+    /// frame: the first time at which [`frame`](Animation::frame) of one
+    /// ending in [`End::Remove`] gives `None`; `None` for an `fps` of 0.
+    pub fn over(&self, frames: u32) -> Option<u64> {
+        if self.fps <= 0.0 {
+            return None;
+        }
+        let gone = |now: u64| {
+            Animation {
+                end: End::Remove,
+                ..*self
+            }
+            .frame(now, frames)
+            .is_none()
+        };
+        let after = f64::from(frames.max(1)) / f64::from(self.fps) * 1e6;
+        let mut over = self.t.saturating_add(after.ceil() as u64);
+        // Floating point may land it a microsecond off either way.
+        while !gone(over) && over < u64::MAX {
+            over += 1;
+        }
+        while over > self.t && gone(over - 1) {
+            over -= 1;
+        }
+        Some(over)
     }
 }
 
@@ -104,5 +131,26 @@ mod tests {
         assert_eq!(at(End::Loop).frame(1_450_000, 3), Some(1));
         // A single frame.
         assert_eq!(at(End::Loop).frame(1_450_000, 1), Some(0));
+        // Dropped as removed: gone after the last frame.
+        assert_eq!(at(End::Drop).frame(1_250_000, 3), Some(2));
+        assert_eq!(at(End::Drop).frame(1_300_000, 3), None);
+    }
+
+    #[test]
+    fn an_animation_is_over_after_its_last_frame() {
+        let at = |fps| Animation {
+            t: 1_000_000,
+            fps,
+            end: End::Drop,
+        };
+        // Three frames at 10 a second: over 0.3 s on.
+        assert_eq!(at(10.0).over(3), Some(1_300_000));
+        // Whatever the rounding, the microsecond before still shows a frame.
+        for fps in [3.0, 7.0, 29.97, 60.0] {
+            let over = at(fps).over(5).unwrap();
+            assert_eq!(at(fps).frame(over, 5), None, "{fps}");
+            assert_eq!(at(fps).frame(over - 1, 5), Some(4), "{fps}");
+        }
+        assert_eq!(at(0.0).over(3), None);
     }
 }

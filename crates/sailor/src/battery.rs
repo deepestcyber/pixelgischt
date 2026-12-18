@@ -14,6 +14,11 @@
 //! drawn over it, so once is enough. A pixel another sprite covers is left
 //! out of the wake: that sprite sends it.
 //!
+//! A sprite **left behind** (ADR 41) leaves no wake: its pixels go out once
+//! with the next publish, in its own colours, and stay until something
+//! else is drawn over them. Where a live sprite covers them, that sprite
+//! sends the pixel, as with a wake.
+//!
 //! Where sprites overlap, only the topmost sends a pixel (ADR 12): each is
 //! rendered without what sprites of a higher [rank](Battery::rank) cover.
 //! When a sprite changes, those below it that it covered or covers now are
@@ -24,6 +29,7 @@
 //! [`light`](Battery::light).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::mem;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +89,9 @@ pub struct Battery {
     dirty: Vec<bool>,
     /// Pixels left since the last publish, with the sprite that left them.
     wake: Vec<(usize, u32, u32)>,
+    /// Pixels of sprites left behind since the last publish, in their
+    /// colours, the later over the earlier.
+    behind: HashMap<(u32, u32), Color>,
     /// What the lanterns light, and its spare.
     light: Arc<Broadside>,
     light_spare: Arc<Broadside>,
@@ -123,6 +132,7 @@ impl Battery {
             ranks: vec![0; count],
             dirty: vec![false; count],
             wake: Vec::new(),
+            behind: HashMap::new(),
             light: Arc::default(),
             light_spare: Arc::default(),
             times: RenderTimes::default(),
@@ -304,8 +314,37 @@ impl Battery {
         true
     }
 
+    /// Leaves sprite `index` behind where it is (ADR 41): all of it goes
+    /// out once with the next publish, in its own colours, and none of it
+    /// joins the wake. Returns whether it was there.
+    /// [`place`](Battery::place) brings it back.
+    ///
+    /// # Panics
+    ///
+    /// If there is no sprite `index`.
+    pub fn leave_behind(&mut self, index: usize) -> bool {
+        let Some((ox, oy)) = self.at[index].take() else {
+            return false;
+        };
+        let (width, height) = self.painter.display;
+        for (sx, sy, color) in self.images[index].drawn() {
+            let x = i64::from(ox) + i64::from(sx);
+            let y = i64::from(oy) + i64::from(sy);
+            if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y))
+                && x < width
+                && y < height
+            {
+                self.behind.insert((x, y), color);
+            }
+        }
+        self.render(index);
+        self.shade(index, area(&self.images[index], Some((ox, oy))));
+        true
+    }
+
     /// Hands the current broadsides to the fleet, with the wake since the
-    /// last publish as a salvo in the background colour.
+    /// last publish as a salvo in the background colour, and the pixels of
+    /// sprites left behind in theirs.
     pub fn publish(&mut self, fleet: &Fleet) {
         self.publish_over(fleet, |_, _| None);
     }
@@ -320,19 +359,27 @@ impl Battery {
             }
         }
         let (images, at, color) = (&self.images, &self.at, self.background);
+        let covered = |x, y| {
+            images
+                .iter()
+                .zip(at)
+                .any(|(image, &at)| covers(image, at, x, y))
+        };
+        let behind = mem::take(&mut self.behind);
         // A pixel left and covered since, by this sprite or another, is that
-        // sprite's to send.
-        let lines: Vec<(u32, u32, Color)> = self
+        // sprite's to send; one a sprite left behind covers is that one's.
+        let mut lines: Vec<(u32, u32, Color)> = self
             .wake
             .drain(..)
-            .filter(|&(_, x, y)| {
-                !images
-                    .iter()
-                    .zip(at)
-                    .any(|(image, &at)| covers(image, at, x, y))
-            })
+            .filter(|&(_, x, y)| !covered(x, y) && !behind.contains_key(&(x, y)))
             .map(|(_, x, y)| (x, y, world(x, y).unwrap_or(color)))
             .collect();
+        lines.extend(
+            behind
+                .into_iter()
+                .filter(|&((x, y), _)| !covered(x, y))
+                .map(|((x, y), color)| (x, y, color)),
+        );
         let salvo = (!lines.is_empty()).then(|| {
             let mut salvo = Broadside::new();
             salvo.render_lines(lines, &mut self.painter.rng);
@@ -740,6 +787,105 @@ pub(crate) mod tests {
         let fleet = Fleet::new(battery.broadsides());
         battery.place(0, 10, 0);
         assert_eq!(salvo(&mut battery, &fleet), [(0, 0), (1, 0)]);
+    }
+
+    /// Publishes and returns the salvos' pixels with their colours, each
+    /// sent once.
+    fn salvo_colours(battery: &mut Battery, fleet: &Fleet) -> Vec<(u32, u32, String)> {
+        let since = fleet.generation();
+        battery.publish(fleet);
+        let (_, _, salvos) = fleet.load_since(since);
+        let mut lines = Vec::new();
+        for salvo in salvos {
+            for (line, n) in pixels(&salvo) {
+                assert_eq!(n, 1, "{line:?} once");
+                lines.push(line);
+            }
+        }
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn a_sprite_left_behind_is_sent_once_in_its_colours_without_a_wake() {
+        let mut battery = battery();
+        let fleet = Fleet::new(battery.broadsides());
+        assert!(battery.leave_behind(0));
+        let colour = "123456".to_string();
+        assert_eq!(
+            salvo_colours(&mut battery, &fleet),
+            [
+                (0, 0, colour.clone()),
+                (0, 1, colour.clone()),
+                (1, 0, colour.clone()),
+                (1, 1, colour)
+            ]
+        );
+        // Not fired any more, and nothing left to send.
+        assert!(battery.broadsides()[0].is_empty());
+        assert_eq!(battery.sprite(0).1, None);
+        assert!(salvo_colours(&mut battery, &fleet).is_empty());
+        // Gone already: nothing to leave.
+        assert!(!battery.leave_behind(0));
+        // Brought back, it moves and leaves its wake as before.
+        battery.place(0, 10, 0);
+        salvo_colours(&mut battery, &fleet);
+        battery.place(0, 12, 0);
+        assert_eq!(
+            salvo(&mut battery, &fleet),
+            [(10, 0), (10, 1), (11, 0), (11, 1)]
+        );
+    }
+
+    #[test]
+    fn what_is_left_behind_stays_on_the_display_and_under_the_sprites() {
+        let red = Image::new(2, 1, vec![Some(Color::from_u32(0xff0000)); 2]).unwrap();
+        // Half off the display at the left; a sprite moving off 3,0 and 4,0;
+        // a sprite covering 9,0 and the one to leave there.
+        let mut battery = Battery::new(
+            vec![
+                (solid(4, 1), -2, 0),
+                (solid(2, 1), 3, 0),
+                (red.clone(), 4, 0),
+                (solid(1, 1), 9, 0),
+                (red, 8, 0),
+            ],
+            painter(),
+            Color::BLACK,
+        );
+        battery.rank(3, 1);
+        let fleet = Fleet::new(battery.broadsides());
+        battery.leave_behind(0);
+        battery.place(1, 3, 5);
+        battery.leave_behind(2);
+        battery.leave_behind(4);
+        let (red, solid, black) = ("ff0000", "123456", "000000");
+        let line = |x, y, c: &str| (x, y, c.to_string());
+        assert_eq!(
+            salvo_colours(&mut battery, &fleet),
+            [
+                // Only what lies on the display.
+                line(0, 0, solid),
+                line(1, 0, solid),
+                // The wake at 3,0; at 4,0 what was left behind.
+                line(3, 0, black),
+                line(4, 0, red),
+                line(5, 0, red),
+                // 9,0 stays the covering sprite's.
+                line(8, 0, red),
+            ]
+        );
+        // The covering sprite still sends 9,0.
+        assert_eq!(drawn(&battery.broadsides()[3]), [(9, 0)]);
+    }
+
+    #[test]
+    fn a_sprite_below_one_left_behind_sends_what_it_covered() {
+        let (mut battery, fleet) = overlapping();
+        assert!(!drawn(&battery.broadsides()[0]).contains(&(2, 0)));
+        battery.leave_behind(1);
+        salvo_colours(&mut battery, &fleet);
+        assert_eq!(drawn(&battery.broadsides()[0]), [(0, 0), (1, 0), (2, 0)]);
     }
 
     /// The display pixels a broadside draws.

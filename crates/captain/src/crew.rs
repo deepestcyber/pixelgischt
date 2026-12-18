@@ -303,7 +303,8 @@ impl Crew {
                 &Order::Move { sprite, .. }
                 | &Order::Frame { sprite, .. }
                 | &Order::Animate { sprite, .. }
-                | &Order::Expire { sprite, .. } => {
+                | &Order::Expire { sprite, .. }
+                | &Order::Drop { sprite, .. } => {
                     inner.holders.get(&sprite).cloned().unwrap_or_default()
                 }
                 &Order::Remove { sprite } => inner.release(sprite),
@@ -889,6 +890,18 @@ mod tests {
         // Sprites gone by expiry leave the load.
         crew.order(5, vec![Order::Expire { sprite: 1, t: 0 }], &[]);
         assert_eq!(crew.drawn_by(sailors[0].id), Vec::<u32>::new());
+        // A drop goes to the sprite's sailors only, and the sprite leaves
+        // their load once dropped (ADR 41).
+        for s in &sailors {
+            take(&s.batches);
+        }
+        crew.order(6, vec![Order::Drop { sprite: 2, t: 0 }], &[]);
+        assert_eq!(
+            take(&sailors[1].batches)[0],
+            Order::Drop { sprite: 2, t: 0 }
+        );
+        assert!(sailors[0].batches.try_recv().is_err(), "no batch at all");
+        assert_eq!(crew.drawn_by(sailors[1].id), Vec::<u32>::new());
     }
 
     #[test]

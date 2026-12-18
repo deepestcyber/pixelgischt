@@ -8,6 +8,10 @@
 //! themselves. The sailor steps once per frame it renders and after each
 //! batch.
 //!
+//! A sprite dropped (ADR 41) is drawn once more where it is at the time of
+//! the drop, with the frame it shows then, and left behind in the battery:
+//! no wake, no further rounds.
+//!
 //! Sprites drawn whole go to the battery, each in a slot of its own. Dark
 //! sprites and the map are the world: stepping renders what the lanterns
 //! light of it into the battery's light, anew when something there
@@ -18,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use pixelgischt::light::{self, Light};
 use pixelgischt::motion::Animation;
-use pixelgischt::protocol::{self, MAX_CELLS, NO_TILE, Order, SILENCE};
+use pixelgischt::protocol::{self, End, MAX_CELLS, NO_TILE, Order, SILENCE};
 use pixelgischt::{Color, Image, Trajectory};
 
 use crate::battery::Battery;
@@ -43,14 +47,23 @@ struct Sprite {
     layer: u16,
     trajectory: Trajectory,
     animation: Option<Animation>,
-    /// When it goes by itself.
-    expires: Option<u64>,
+    /// When it goes by itself, and how.
+    expires: Option<(u64, Going)>,
     /// Its battery slot, once drawn.
     slot: Option<usize>,
     /// What its slot shows: image, frame and position. `None` to draw anew.
     shown: Option<(u32, u32, i32, i32)>,
     /// Part of the world, seen where lanterns light it, not in a slot.
     dark: bool,
+}
+
+/// How a sprite goes by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Going {
+    /// Its wake is cleared.
+    Remove,
+    /// It is drawn once more and left behind (ADR 41).
+    Drop,
 }
 
 /// A lantern as the captain ordered it.
@@ -250,7 +263,12 @@ impl Orders {
             }
             Order::Expire { sprite, t } => {
                 if let Some(s) = self.sprite(sprite)? {
-                    s.expires = Some(t);
+                    s.expires = Some((t, Going::Remove));
+                }
+            }
+            Order::Drop { sprite, t } => {
+                if let Some(s) = self.sprite(sprite)? {
+                    s.expires = Some((t, Going::Drop));
                 }
             }
             Order::Remove { sprite } => {
@@ -372,21 +390,35 @@ impl Orders {
         self.gone
             .retain(|_, &mut went| now.saturating_sub(went) < REMEMBERED);
         let mut changed = false;
+        // Sprites that went, how, when and on which frame.
         let mut ended = Vec::new();
         for (&id, sprite) in &mut self.sprites {
             let frames = self.images[&sprite.image].len() as u32;
-            if let Some(animation) = sprite.animation {
-                match animation.frame(now, frames) {
-                    Some(frame) => sprite.frame = frame,
-                    None => {
-                        ended.push(id);
-                        continue;
-                    }
-                }
-            }
-            if sprite.expires.is_some_and(|t| t <= now) {
-                ended.push(id);
+            // Its animation over or its time up, whichever came first.
+            let over = sprite.animation.and_then(|animation| {
+                animation.frame(now, frames).is_none().then(|| {
+                    let going = match animation.end {
+                        End::Drop => Going::Drop,
+                        _ => Going::Remove,
+                    };
+                    (animation.over(frames).unwrap_or(now), going)
+                })
+            });
+            let expired = sprite.expires.filter(|&(t, _)| t <= now);
+            let went = match (over, expired) {
+                (Some(a), Some(b)) => Some(if b.0 < a.0 { b } else { a }),
+                (a, b) => a.or(b),
+            };
+            if let Some((at, going)) = went {
+                let last = frames.saturating_sub(1);
+                let frame = sprite
+                    .animation
+                    .map_or(sprite.frame, |a| a.frame(at, frames).unwrap_or(last));
+                ended.push((id, going, at, frame));
                 continue;
+            }
+            if let Some(animation) = sprite.animation {
+                sprite.frame = animation.frame(now, frames).expect("not over, just looked");
             }
             if sprite.dark {
                 // Sent with the light: out of its slot, if it had one.
@@ -431,8 +463,11 @@ impl Orders {
             sprite.shown = Some(wanted);
             changed = true;
         }
-        for id in ended {
-            self.take_off(id, battery);
+        for (id, going, at, frame) in ended {
+            match going {
+                Going::Remove => self.take_off(id, battery),
+                Going::Drop => self.leave_behind(id, at, frame, battery),
+            }
             self.gone.insert(id, now);
             changed = true;
         }
@@ -560,6 +595,37 @@ impl Orders {
             battery.remove(slot);
             self.free.push(slot);
         }
+    }
+
+    /// Drops sprite `id` (ADR 41): drawn where it was at `at` with `frame`,
+    /// then left behind, its slot freed. A dark sprite goes as removed.
+    fn leave_behind(&mut self, id: u32, at: u64, frame: u32, battery: &mut Battery) {
+        let sprite = &self.sprites[&id];
+        if sprite.dark {
+            self.take_off(id, battery);
+            return;
+        }
+        let sprite = self.sprites.remove(&id).expect("only known sprites go");
+        let (x, y) = sprite.trajectory.at(at);
+        let picture = &self.images[&sprite.image][frame as usize];
+        let rank = u64::from(sprite.layer) << 32 | u64::from(id);
+        let same = sprite
+            .shown
+            .is_some_and(|(image, shown, _, _)| (image, shown) == (sprite.image, frame));
+        let slot = match sprite.slot.or_else(|| self.free.pop()) {
+            Some(slot) => {
+                battery.rank(slot, rank);
+                if same {
+                    battery.place(slot, x, y);
+                } else {
+                    battery.show(slot, picture.clone(), x, y);
+                }
+                slot
+            }
+            None => battery.add_ranked(picture.clone(), x, y, rank),
+        };
+        battery.leave_behind(slot);
+        self.free.push(slot);
     }
 
     /// Sprite `id`; `None` if it went by itself a moment ago, so orders the
@@ -815,6 +881,187 @@ mod tests {
         bridge.step(300_000 + REMEMBERED);
         assert!(matches!(
             bridge.run(Order::Remove { sprite: 5 }),
+            Err(CaptainError::UnknownSprite(5))
+        ));
+    }
+
+    /// The pixels of a salvo at `y` 0, by `x`, all in the test colour.
+    fn row(salvo: &HashMap<(u32, u32), u32>) -> Vec<u32> {
+        let mut xs: Vec<u32> = salvo
+            .iter()
+            .map(|(&(x, y), &colour)| {
+                assert_eq!((y, colour), (0, 0x123456), "{x}");
+                x
+            })
+            .collect();
+        xs.sort_unstable();
+        xs
+    }
+
+    #[test]
+    fn a_dropped_sprite_is_drawn_once_more_and_left_without_a_wake() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(place(5, 1, 3, 10.0)).unwrap();
+        published(&mut bridge, &fleet, 0);
+        bridge
+            .run(Order::Drop {
+                sprite: 5,
+                t: 500_000,
+            })
+            .unwrap();
+        // Until then it moves as before, leaving its wake.
+        assert_eq!(published(&mut bridge, &fleet, 400_000).len(), 2);
+        assert_eq!(bridge.shown(FIRST).1, Some((7, 0)));
+        // Stepped after the drop: where it was at the drop, at 8, 9; 7, where
+        // it was shown last, is its wake.
+        let mut salvo = published(&mut bridge, &fleet, 900_000);
+        assert_eq!(salvo.remove(&(7, 0)), Some(0));
+        assert_eq!(row(&salvo), [8, 9]);
+        assert!(bridge.orders.is_empty());
+        assert_eq!(bridge.shown(FIRST).1, None);
+        assert!(bridge.battery.broadsides()[FIRST].is_empty());
+        // Nothing more is sent for it.
+        assert!(published(&mut bridge, &fleet, 1_000_000).is_empty());
+        // Its slot goes to the next sprite.
+        bridge.run(place(6, 1, 12, 0.0)).unwrap();
+        published(&mut bridge, &fleet, 1_000_000);
+        assert_eq!(bridge.shown(FIRST).1, Some((12, 0)));
+    }
+
+    #[test]
+    fn a_sprite_dropped_as_it_is_placed_is_drawn_once() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(3, 1)])).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(Order::Drop { sprite: 5, t: 0 }).unwrap();
+        assert_eq!(row(&published(&mut bridge, &fleet, 0)), [10, 11, 12]);
+        assert!(bridge.orders.is_empty());
+        assert!(published(&mut bridge, &fleet, 100).is_empty());
+    }
+
+    #[test]
+    fn an_animation_ending_in_a_drop_leaves_its_last_frame() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &three())).unwrap();
+        bridge.run(place(5, 1, 10, 10.0)).unwrap();
+        bridge
+            .run(Order::Animate {
+                sprite: 5,
+                t: 0,
+                fps: 10.0,
+                end: End::Drop,
+            })
+            .unwrap();
+        published(&mut bridge, &fleet, 0);
+        // Over at 0.3 s, at 13, on the frame of three pixels; stepped long
+        // after, it stays there.
+        let mut salvo = published(&mut bridge, &fleet, 2_000_000);
+        // Shown last at 10 on its first frame.
+        assert_eq!(salvo.remove(&(10, 0)), Some(0));
+        assert_eq!(row(&salvo), [13, 14, 15]);
+        assert!(bridge.orders.is_empty());
+    }
+
+    #[test]
+    fn the_earlier_of_a_drop_and_an_animations_end_counts() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &three())).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(place(6, 1, 2, 0.0)).unwrap();
+        for sprite in [5, 6] {
+            bridge
+                .run(Order::Animate {
+                    sprite,
+                    t: 0,
+                    fps: 10.0,
+                    end: End::Remove,
+                })
+                .unwrap();
+        }
+        // 5 dropped before its end, on its second frame; 6 removed at its
+        // end before the drop.
+        bridge
+            .run(Order::Drop {
+                sprite: 5,
+                t: 150_000,
+            })
+            .unwrap();
+        bridge
+            .run(Order::Drop {
+                sprite: 6,
+                t: 900_000,
+            })
+            .unwrap();
+        published(&mut bridge, &fleet, 0);
+        let salvo = published(&mut bridge, &fleet, 2_000_000);
+        // 6 leaves the wake of its first frame, shown last, in black.
+        assert_eq!(salvo[&(2, 0)], 0);
+        assert_eq!(salvo.get(&(3, 0)), None);
+        assert_eq!(salvo[&(10, 0)], 0x123456);
+        assert_eq!(salvo[&(11, 0)], 0x123456);
+        assert_eq!(salvo.len(), 3);
+    }
+
+    #[test]
+    fn a_later_expiry_or_drop_replaces_the_earlier() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(1, 1)])).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(place(6, 1, 12, 0.0)).unwrap();
+        bridge.run(Order::Drop { sprite: 5, t: 10 }).unwrap();
+        bridge.run(Order::Expire { sprite: 5, t: 10 }).unwrap();
+        bridge.run(Order::Expire { sprite: 6, t: 10 }).unwrap();
+        bridge.run(Order::Drop { sprite: 6, t: 10 }).unwrap();
+        published(&mut bridge, &fleet, 0);
+        let salvo = published(&mut bridge, &fleet, 10);
+        // 5 is removed, 6 left behind.
+        assert_eq!(salvo[&(10, 0)], 0);
+        assert_eq!(salvo[&(12, 0)], 0x123456);
+        // Placed again, nothing is due any more.
+        bridge.run(place(7, 1, 14, 0.0)).unwrap();
+        bridge.run(Order::Drop { sprite: 7, t: 20 }).unwrap();
+        bridge.run(place(7, 1, 14, 0.0)).unwrap();
+        bridge.step(30);
+        assert_eq!(bridge.orders.len(), 1);
+    }
+
+    #[test]
+    fn a_dark_sprite_dropped_goes_as_removed() {
+        let mut bridge = Bridge::new();
+        let fleet = Fleet::new(bridge.battery.broadsides());
+        bridge.run(image(1, &[solid(2, 1)])).unwrap();
+        bridge.run(dark_place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(Order::Drop { sprite: 5, t: 0 }).unwrap();
+        assert!(published(&mut bridge, &fleet, 0).is_empty());
+        assert!(bridge.orders.is_empty());
+    }
+
+    #[test]
+    fn orders_for_a_dropped_sprite_are_ignored_for_a_while() {
+        let mut bridge = Bridge::new();
+        bridge.run(image(1, &[solid(1, 1)])).unwrap();
+        bridge.run(place(5, 1, 10, 0.0)).unwrap();
+        bridge.run(Order::Drop { sprite: 5, t: 0 }).unwrap();
+        bridge.step(0);
+        for order in [
+            Order::Frame {
+                sprite: 5,
+                frame: 0,
+            },
+            Order::Drop { sprite: 5, t: 0 },
+            Order::Remove { sprite: 5 },
+        ] {
+            bridge.run(order).unwrap();
+        }
+        bridge.step(REMEMBERED);
+        assert!(matches!(
+            bridge.run(Order::Drop { sprite: 5, t: 0 }),
             Err(CaptainError::UnknownSprite(5))
         ));
     }

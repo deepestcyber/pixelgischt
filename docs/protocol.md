@@ -87,7 +87,7 @@ describes version 1, the newest; the captain's minimum is 1 too.
   time, as everything drawn depends on it.
 
 Every field is given with its Rust type, as in the enums. `End` is an enum
-of its own: `Remove`, `Loop`, `Hold`.
+of its own: `Remove`, `Loop`, `Hold`, `Drop`.
 
 ## Reports: sailor to captain
 
@@ -141,9 +141,10 @@ gets it after the images.
 | `Place` | `sprite: u32`, `image: u32`, `frame: u32`, `layer: u16`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64`, `dark: bool` | Creates the sprite, or replaces it whole if it exists. `dark` makes it part of the world, seen only where lanterns light it; otherwise it is drawn whole. |
 | `Move` | `sprite: u32`, `x: i32`, `y: i32`, `vx: f32`, `vy: f32`, `t: u64` | A new trajectory. |
 | `Frame` | `sprite: u32`, `frame: u32` | Shows another frame; ends an animation. |
-| `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over) or `Hold` (stays on the last frame). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
-| `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` replaces it; `Place` clears it. |
+| `Animate` | `sprite: u32`, `t: u64`, `fps: f32`, `end: End` | Steps through the frames from frame 0 at time `t`, `fps` frames per second; until `t` it shows frame 0. Then `end`: `Remove` (the sprite goes), `Loop` (starts over), `Hold` (stays on the last frame) or `Drop` (dropped on the last frame, as with `Drop` at the time the last frame ends). `fps` 0 stops on the frame shown; a negative `fps` is an error. A later `Animate` replaces it; `Place` clears it. |
+| `Expire` | `sprite: u32`, `t: u64` | The sprite goes by itself at time `t`, as with `Remove` then. A later `Expire` or `Drop` replaces it; `Place` clears it. |
 | `Remove` | `sprite: u32` | The sprite goes; its wake is cleared. |
+| `Drop` | `sprite: u32`, `t: u64` | The sprite is dropped at time `t` ([ADR 41](adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)): drawn once more, whole, where it is at `t` with the frame it shows then, after everything sent before, and left on the display without a wake; it is gone then, as after `Remove`. Its pixels stay until something else draws over them; where a sprite drawn whole covers them, that sprite sends them. A dark sprite goes as with `Remove`. A sprite placed and dropped in one batch is still drawn once. Whichever comes first of `t` and the end of an animation counts. A later `Expire` or `Drop` replaces it; `Place` clears it. Comes after `Fill` in the enum. |
 | `Clear` | | Every sprite goes, every image is forgotten, the map taken away and every lantern doused, as when a game ends. Comes after `Tick` in the enum. |
 
 A position may lie partly or wholly off the display. Velocities and frame
@@ -152,7 +153,7 @@ are drawn in the world's colours beneath them, the topmost dark sprite's,
 else the map's, and in black where the world has none; a dark sprite leaves
 no wake, as the light shows the world beneath it.
 Changing or removing an unknown sprite is an error, as the captain knows what
-it sent. A sprite that has expired or ended its animation with `Remove` is
+it sent. A sprite that has expired, was dropped, or ended its animation with `Remove` or `Drop` is
 gone, and the captain counts it gone as well; as the sailor's clock and the
 captain's differ a little, and orders take time on the way, orders for such
 a sprite are ignored for 3 seconds after it went, and are errors only after

@@ -24,7 +24,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | ADR 41 accepted | done |
 | 2 | `pg.crew()` | done |
-| 3 | `Drop` in the protocol and the sailor | open |
+| 3 | `Drop` in the protocol and the sailor | done |
 | 4 | Drop in the captain and the helm: `"drop"`, `pg.stamp` | open |
 | 5 | Docs, changelog, check on drydock | open |
 
@@ -72,7 +72,7 @@ it.
 
 ## 3. `Drop` in the protocol and the sailor
 
-Status: open
+Status: done
 
 Goal: a sailor draws a dropped sprite once more, whole, and forgets it
 without a wake.
@@ -92,6 +92,28 @@ without a wake.
   `Place`; `End::Drop` after the last frame; dark sprite; orders after
   the drop. `protocol.md` says it.
 
+Done: `Order::Drop { sprite, t }` and `End::Drop`, their bytes fixed in
+`protocol_v1.rs`. `Animation::over` gives when an animation is past its
+last frame. The sailor keeps one due end per sprite, `Expire` or `Drop`,
+the later order replacing the earlier; of that and an animation's end
+the earlier counts. Dropping draws the sprite where it was at the drop
+with the frame it showed then: moved there from where it was shown last
+(that move leaves its wake, as any move), then `Battery::leave_behind`
+sends its pixels once, in its colours, with the next salvo, and frees
+its slot. In a salvo a pixel left behind wins over a wake pixel there;
+pixels a sprite drawn whole covers stay that sprite's, so what is left
+behind lies under every sprite, and those below it send what it
+covered. The captain had to know the order to build, so part of part 4
+came here: the chart keeps a drop like an expiry, replays it to sailors
+that log in, prunes the sprite at the drop or at the end of an
+animation ending in `Drop`, and leaves it out of the scene; the crew
+sends `Drop` to the sprite's sailors only. Tests: battery (sent once in
+its colours, no wake, off the display, covered, the one below),
+sailor orders (drawn once more, moved before the drop, placed and
+dropped in one batch, `End::Drop`, the earlier end, later orders
+replace, dark, orders after), chart (replay, prune, scene), crew
+(routing, load), motion (`over`).
+
 ## 4. Drop in the captain and the helm: `"drop"`, `pg.stamp`
 
 Status: open
@@ -103,9 +125,7 @@ Goal: a game drops sprites.
   fields of `pg.sprite`, giving `Place` and `Drop` at the same time and
   returning nothing. After a drop the sprite is gone to the game:
   `alive()` false, `position()` nil.
-- Captain: counts a dropped sprite gone at `t`, as an expired one: out of
-  the scene, out of the spreading over the crew, out of the limit of
-  sprites at a time. Sends `Drop` to every sailor that holds the sprite.
+- Captain: done with part 3 (chart, crew).
 - Tests: helm runs of small scripts for each form, the orders they give,
   the sprite gone after; a stamp of weight below 1; the limit of sprites
   not reached by many stamps; the captain's scene without dropped
