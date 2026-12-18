@@ -13,7 +13,7 @@
 <header>Now</header>
 <dl class="facts">
 <dt>Display</dt><dd>{{ news.display }}</dd>
-<dt>Game</dt><dd>{{ news.game }}</dd>
+<dt>Game</dt><dd>{{ news.game }}{% if let Some(source) = news.source %} <small>from {{ source }}</small>{% endif %}</dd>
 <dt>Scene</dt><dd>{% if news.crew.over %}<span class="warn">{{ news.crew.scene }}</span>{% else %}{{ news.crew.scene }}{% endif %}</dd>
 <dt>Crew</dt><dd>{{ news.crew.rate }}, {{ news.crew.sailors }}</dd>
 <dt>Reach</dt><dd>{{ news.crew.reach }}</dd>

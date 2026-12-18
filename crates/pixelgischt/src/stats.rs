@@ -27,6 +27,12 @@ pub struct Stats {
     pub display: String,
     /// The game being played, by its name; none while nothing is.
     pub game: Option<String>,
+    /// Where the game being played comes from, as [`Offering::source`]
+    /// says; none for a game from a directory.
+    ///
+    /// [`Offering::source`]: crate::quarters::Offering::source
+    #[serde(default)]
+    pub source: Option<String>,
     /// The sailors logged in.
     pub sailors: Vec<Sailor>,
     /// Totals per name, the most pixels first.
@@ -175,6 +181,7 @@ mod tests {
         let stats = Stats {
             display: "hall".into(),
             game: Some("Pixel Pirates".into()),
+            source: None,
             sailors: vec![sailor("anna")],
             totals: vec![total("anna"), total("bo")],
             numbers: Numbers {

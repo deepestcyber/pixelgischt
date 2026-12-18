@@ -98,6 +98,8 @@ pub(crate) struct StatsPage {
 struct News {
     display: String,
     game: String,
+    /// Where the game comes from, if from GitHub.
+    source: Option<String>,
     /// How long it has said nothing, when that is too long.
     silence: Option<String>,
     aboard: Vec<Aboard>,
@@ -138,6 +140,7 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
     let news = latest.map(|(stats, age)| News {
         display: stats.display.clone(),
         game: stats.game.clone().unwrap_or_else(|| "nothing".into()),
+        source: stats.game.as_ref().and(stats.source.clone()),
         silence: (age >= crate::STALE.as_secs()).then(|| span(age)),
         crew: crate::telemetry::crew(&stats.numbers, age),
         aboard: stats
@@ -219,6 +222,7 @@ mod tests {
         let stats = Stats {
             display: "hall".into(),
             game: Some("<Pirates & co>".into()),
+            source: Some("anna/games/pirates@0123456".into()),
             sailors: vec![Sailor {
                 name: "anna".into(),
                 protocol: 1,
@@ -267,6 +271,10 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("<Pirates"));
+        assert!(
+            page.contains("<small>from anna/games/pirates@0123456</small>"),
+            "{page}"
+        );
         assert!(page.contains("<header>anna</header>"), "{page}");
         for fact in [
             "<dt>For</dt><dd>1 h 2 min</dd>",

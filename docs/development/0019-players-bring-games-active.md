@@ -96,7 +96,7 @@ the loader's own tests.
 
 ## 3. Every game shows its source
 
-Status: open
+Status: completed
 
 Goal: everyone sees which repository a game comes from.
 
@@ -107,6 +107,13 @@ Goal: everyone sees which repository a game comes from.
   running; harbour's public page shows it beside the game.
 - Tests: the source of a pinned, a following and a brought game; the
   status JSON; the page.
+
+Done: `Offering::source`, made by `loader::Game::source` as
+`owner/repo[/path]@abcdef0`, none for games from directories. Phones find
+it with the game's offering in `games` or `others`. `Stats` gains
+`source` (defaulting when a captain does not send it); harbour's public
+page shows "from …" beside the game. `stats::game` now also names games
+not on offer, such as brought ones, which part 2 had missed.
 
 ## 4. The phone: bring a game, see it load or why not
 

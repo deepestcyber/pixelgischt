@@ -89,6 +89,9 @@ pub struct Offering {
     pub late: bool,
     /// What the opener of its lobby chooses (ADR 27).
     pub settings: Vec<Setting>,
+    /// Where it comes from: `owner/repo[/path]@` and the first seven
+    /// characters of its commit (ADR 40); none for a game from a directory.
+    pub source: Option<String>,
 }
 
 /// Where the installation stands. Each game is at a display: its lobby
@@ -215,6 +218,7 @@ mod tests {
                     }],
                     default: 0,
                 }],
+                source: Some("anna/games/tracer@0123456".into()),
             }],
             phase: Phase::Lobby {
                 game: "tracer".into(),

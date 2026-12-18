@@ -170,6 +170,18 @@ pub struct Game {
     pub manifest: Manifest,
 }
 
+impl Game {
+    /// Where it comes from, for people: `owner/repo[/path]@` and the first
+    /// seven characters of its commit.
+    pub fn source(&self) -> String {
+        let place = Reference {
+            at: None,
+            ..self.reference.clone()
+        };
+        format!("{place}@{}", &self.commit[..self.commit.len().min(7)])
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LoaderError {
     #[error("downloading {0}: {1}")]
@@ -791,6 +803,11 @@ mod tests {
             .load(&reference("anna/games/games/race@main"))
             .unwrap();
         assert_eq!(game.commit, COMMIT);
+        // Its source names the commit loaded, not the branch.
+        assert_eq!(
+            game.source(),
+            format!("anna/games/games/race@{}", &COMMIT[..7])
+        );
         assert_eq!(game.manifest.name, "Race");
         assert_eq!(game.manifest.players, [1, 4]);
         assert_eq!(

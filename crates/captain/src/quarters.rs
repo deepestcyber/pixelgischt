@@ -1107,6 +1107,7 @@ mod tests {
                 players,
                 late,
                 settings: Vec::new(),
+                source: None,
             },
             dir: PathBuf::from(format!("games/{id}")),
             about: About::default(),

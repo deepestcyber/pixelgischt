@@ -21,6 +21,7 @@ fn stats(pixels: u64) -> Stats {
     Stats {
         display: "hall".into(),
         game: Some("Pixel Pirates".into()),
+        source: None,
         sailors: vec![],
         totals: vec![Total {
             name: "anna".into(),

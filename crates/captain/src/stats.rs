@@ -168,13 +168,21 @@ fn rate(samples: &VecDeque<(Instant, u64, u64)>) -> (u64, u64) {
     (per_second(p0, p1), per_second(b0, b1))
 }
 
-/// The game being played, by its name.
-pub fn game(status: &Status) -> Option<String> {
+/// The game being played, by its name, and where it comes from: on offer
+/// or not, such as one a player brought.
+pub fn game(status: &Status) -> Option<(String, Option<String>)> {
     let Phase::Running { game, .. } = &status.phase else {
         return None;
     };
-    let offered = status.games.iter().find(|o| o.id == *game);
-    Some(offered.map_or_else(|| game.clone(), |o| o.name.clone()))
+    let offered = status
+        .games
+        .iter()
+        .chain(&status.others)
+        .find(|o| o.id == *game);
+    Some(offered.map_or_else(
+        || (game.clone(), None),
+        |o| (o.name.clone(), o.source.clone()),
+    ))
 }
 
 /// The crew's numbers (ADR 37): the scene's pixels a round, the sum of
@@ -202,7 +210,7 @@ pub fn numbers(
 /// crew's `numbers` and the sailors `refused` for their version.
 pub fn gather(
     display: String,
-    game: Option<String>,
+    game: Option<(String, Option<String>)>,
     mut sailors: Vec<Sailor>,
     mut totals: Vec<Total>,
     numbers: Numbers,
@@ -211,9 +219,11 @@ pub fn gather(
     sailors.truncate(MAX_SAILORS);
     totals.sort_by(|a, b| b.pixels.cmp(&a.pixels).then_with(|| a.name.cmp(&b.name)));
     totals.truncate(MAX_TOTALS);
+    let (game, source) = game.map_or((None, None), |(name, source)| (Some(name), source));
     Stats {
         display,
         game,
+        source,
         sailors,
         totals,
         numbers,
@@ -386,6 +396,7 @@ mod tests {
             name: "Pixel Pirates".into(),
             players: [1, 8],
             late: true,
+            source: Some("anna/games/pirates@0123456".into()),
         };
         let mut status = Status {
             games: vec![offering],
@@ -398,9 +409,16 @@ mod tests {
             seats: Vec::new(),
             waiting: Vec::new(),
         };
-        assert_eq!(game(&status).as_deref(), Some("Pixel Pirates"));
-        status.games.clear();
-        assert_eq!(game(&status).as_deref(), Some("pirates"));
+        let pirates = (
+            "Pixel Pirates".to_string(),
+            Some("anna/games/pirates@0123456".to_string()),
+        );
+        assert_eq!(game(&status), Some(pirates.clone()));
+        // A game not on offer, such as one a player brought, is named too.
+        status.others = std::mem::take(&mut status.games);
+        assert_eq!(game(&status), Some(pirates));
+        status.others.clear();
+        assert_eq!(game(&status), Some(("pirates".to_string(), None)));
     }
 
     #[test]

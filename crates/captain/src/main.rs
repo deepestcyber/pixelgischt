@@ -104,6 +104,7 @@ fn main() -> anyhow::Result<()> {
                     players: manifest.players,
                     late: manifest.late,
                     settings,
+                    source: None,
                 },
                 dir,
                 about,

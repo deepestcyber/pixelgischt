@@ -292,6 +292,7 @@ fn bring(
 /// The game of entry `id` as the quartermaster offers it.
 fn berth(id: impl std::fmt::Display, game: Game) -> Berth {
     let settings = game.manifest.offered_settings();
+    let source = Some(game.source());
     // The loader checked the icon already.
     let about = game.manifest.about(&game.dir).unwrap_or_else(|e| {
         eprintln!("captain: game {id}: {e}");
@@ -304,6 +305,7 @@ fn berth(id: impl std::fmt::Display, game: Game) -> Berth {
             players: game.manifest.players,
             late: game.manifest.late,
             settings,
+            source,
         },
         dir: game.dir,
         about,
@@ -451,6 +453,19 @@ mod tests {
             [("7", race.as_str()), ("3", "anna/games/idle #1")]
         );
         assert_eq!(loaded.berths[0].offering.players, [1, 3]);
+        // Where each comes from: the commit loaded, pinned or following.
+        let sources: Vec<_> = loaded
+            .berths
+            .iter()
+            .map(|b| b.offering.source.as_deref())
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                Some("anna/games/race@0000000"),
+                Some("anna/games/idle@0000000")
+            ]
+        );
         // What it says of itself, from the game loaded.
         assert_eq!(loaded.berths[0].about.description, "Load 1.");
         assert_eq!(loaded.berths[0].about.authors, ["Anna"]);
@@ -608,6 +623,10 @@ mod tests {
         assert_eq!(berth.offering.id, format!("anna/games/race@{:040}", 1));
         assert!(berth.brought());
         assert_eq!(berth.offering.name, "anna/games/race@main #1");
+        assert_eq!(
+            berth.offering.source.as_deref(),
+            Some("anna/games/race@0000000")
+        );
         assert_eq!(berth.about.description, "Load 1.");
         stowage.bring(5, Reference::parse("anna/none").unwrap());
         let failed = next_brought(&stowage);
