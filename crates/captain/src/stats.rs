@@ -160,6 +160,7 @@ pub fn gather(
         totals,
         numbers,
         refused,
+        voyages: Vec::new(),
     }
 }
 
@@ -170,19 +171,25 @@ pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, sailing: &str, stop:
     while !stop.load(Ordering::Relaxed) {
         let sailors = rates.sample(&crew.roster(), Instant::now());
         let (_, totals) = crew.totals();
-        let game = game(&notice.read().status);
+        let (game, voyages) = {
+            let posted = notice.read();
+            (game(&posted.status), (*posted.voyages).clone())
+        };
         let (width, height) = crew.station().size;
         let pixels = u64::from(width) * u64::from(height);
         let numbers = numbers(crew.scene(), &sailors, logbook.sounded(), pixels);
-        let stats = gather(
-            sailing,
-            crew.station().name,
-            game,
-            sailors,
-            totals,
-            numbers,
-            crew.refused(),
-        );
+        let stats = Stats {
+            voyages,
+            ..gather(
+                sailing,
+                crew.station().name,
+                game,
+                sailors,
+                totals,
+                numbers,
+                crew.refused(),
+            )
+        };
         notice.stats(stats);
         notice.telemetry(Telemetry {
             numbers,

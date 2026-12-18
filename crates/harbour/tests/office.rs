@@ -1349,7 +1349,7 @@ fn admins_allow_dev_routes_for_the_whole_harbour() {
 fn post_stats(base: &str, token: &str, sailing: &str, version: &str) -> u16 {
     let stats = format!(
         r#"{{"sailing":"{sailing}","version":"{version}","display":"","game":null,"sailors":[],"totals":[],
-        "numbers":{{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0,"pixels":0}},"refused":[]}}"#
+        "numbers":{{"scene":0,"rate":0,"reach":null,"sounded":null,"sailors":0,"pixels":0}},"refused":[],"voyages":[]}}"#
     );
     agent()
         .post(format!("{base}/api/stats"))

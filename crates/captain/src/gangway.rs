@@ -18,7 +18,7 @@ use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
 use pixelgischt::games::Games;
 use pixelgischt::quarters::{About, Status};
-use pixelgischt::stats::{Numbers, Stats};
+use pixelgischt::stats::{Numbers, Stats, Voyage};
 use pixelgischt::telemetry::Telemetry;
 
 use crate::bridge::{Call, Displays};
@@ -54,6 +54,9 @@ pub struct Posted {
     pub stats: Arc<Stats>,
     /// The latest of what the captain measured (ADR 34).
     pub telemetry: Arc<Telemetry>,
+    /// The latest games played, for the statistics (ADR 43); nothing the
+    /// phones wait for.
+    pub voyages: Arc<Vec<Voyage>>,
 }
 
 /// The controller of the game running and what the game set on it, posted
@@ -105,6 +108,15 @@ impl Notice {
             posted.status = Arc::new(status);
             posted.version += 1;
             self.changed.notify_all();
+        }
+    }
+
+    /// Posts the latest games played, for the statistics; the phones are
+    /// not woken for them.
+    pub fn voyages(&self, voyages: Vec<Voyage>) {
+        let mut posted = self.lock();
+        if *posted.voyages != voyages {
+            posted.voyages = Arc::new(voyages);
         }
     }
 

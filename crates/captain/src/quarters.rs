@@ -15,7 +15,7 @@
 //! for, what they do and how the game ends; times come from outside, so
 //! that tests choose them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use pixelgischt::game::{Event, Input, Outcome, Player};
 use pixelgischt::loader::Reference;
 use pixelgischt::quarters::{self, About, Bringing, Offering, Phase, Request, Status, Waiting};
 use pixelgischt::settings::{self, Chosen};
+use pixelgischt::stats::{Ending, MAX_VOYAGES, Voyage};
 
 /// Lobbies waiting in the queue, at most.
 pub const MAX_QUEUE: usize = 8;
@@ -209,6 +210,12 @@ pub struct Quarters {
     /// Whether players may restart the game running (ADR 42): on a
     /// captain in dev mode only.
     restarts: bool,
+    /// The latest games played, the latest last, at most [`MAX_VOYAGES`]
+    /// (ADR 43), and the players seated in the latest so far.
+    voyages: VecDeque<Voyage>,
+    seated: BTreeSet<u32>,
+    /// Now, in seconds since the Unix epoch: the clock of the voyages.
+    clock: fn() -> u64,
 }
 
 impl Quarters {
@@ -230,6 +237,75 @@ impl Quarters {
             bringing: BTreeMap::new(),
             to_load: Vec::new(),
             restarts: false,
+            voyages: VecDeque::new(),
+            seated: BTreeSet::new(),
+            clock: crate::crew::unix_now,
+        }
+    }
+
+    /// The latest games played, the latest last (ADR 43).
+    pub fn voyages(&self) -> Vec<Voyage> {
+        self.voyages.iter().cloned().collect()
+    }
+
+    /// The game running begins a voyage, numbered by its run.
+    fn embark(&mut self) {
+        let State::Running {
+            game,
+            display,
+            seats,
+            ..
+        } = &self.state
+        else {
+            return;
+        };
+        let offering = &self.games[*game].offering;
+        let voyage = Voyage {
+            n: self.run,
+            game: offering.id.clone(),
+            name: offering.name.clone(),
+            source: offering.source.clone(),
+            display: display.clone(),
+            started: (self.clock)(),
+            ended: None,
+            ending: None,
+            most: u32::try_from(seats.len()).unwrap_or(u32::MAX),
+            players: u32::try_from(seats.len()).unwrap_or(u32::MAX),
+        };
+        self.seated = seats.iter().copied().collect();
+        self.voyages.push_back(voyage);
+        while self.voyages.len() > MAX_VOYAGES {
+            self.voyages.pop_front();
+        }
+    }
+
+    /// The voyage of the game running takes note of who is seated.
+    fn take_seats(&mut self) {
+        let State::Running { seats, .. } = &self.state else {
+            return;
+        };
+        let Some(voyage) = self.voyages.back_mut() else {
+            return;
+        };
+        if voyage.n != self.run || voyage.ending.is_some() {
+            return;
+        }
+        self.seated.extend(seats.iter().copied());
+        voyage.most = voyage
+            .most
+            .max(u32::try_from(seats.len()).unwrap_or(u32::MAX));
+        voyage.players = u32::try_from(self.seated.len()).unwrap_or(u32::MAX);
+    }
+
+    /// The voyage of the game running ends, as `ending` says; once.
+    fn land(&mut self, ending: Ending) {
+        let now = (self.clock)();
+        if let Some(voyage) = self.voyages.back_mut()
+            && voyage.n == self.run
+            && voyage.ending.is_none()
+        {
+            voyage.ended = Some(now);
+            voyage.ending = Some(ending);
         }
     }
 
@@ -522,6 +598,7 @@ impl Quarters {
         {
             self.bringing.remove(&player);
         }
+        self.take_seats();
         done
     }
 
@@ -790,6 +867,7 @@ impl Quarters {
             for &player in players {
                 self.unseat(player, now);
             }
+            self.take_seats();
         }
     }
 
@@ -824,6 +902,7 @@ impl Quarters {
         if !self.restarts {
             return Err("only a captain in dev mode restarts games".into());
         }
+        self.land(Ending::Restarted);
         if let State::Over {
             game,
             display,
@@ -849,6 +928,7 @@ impl Quarters {
         }
         self.run += 1;
         self.events.clear();
+        self.embark();
         Ok(())
     }
 
@@ -874,10 +954,18 @@ impl Quarters {
             };
             self.run += 1;
             self.events.clear();
+            self.embark();
         }
     }
 
     fn end(&mut self, outcome: Option<Outcome>, now: Instant, held: bool) {
+        if matches!(self.state, State::Running { .. }) {
+            self.land(if outcome.is_some() {
+                Ending::Over
+            } else {
+                Ending::Closed
+            });
+        }
         if let State::Running {
             game,
             display,
@@ -1036,7 +1124,10 @@ impl Quarters {
             return;
         }
         match &mut self.state {
-            State::Running { .. } => self.end(None, now, false),
+            State::Running { .. } => {
+                self.land(Ending::Failed);
+                self.end(None, now, false);
+            }
             State::Over { held, .. } => *held = false,
             // The figurehead: anew.
             _ => {}
@@ -1241,6 +1332,26 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// The voyages' clock in these tests, in seconds since the epoch.
+        static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
+    }
+
+    fn clock() -> u64 {
+        CLOCK.with(|c| c.get())
+    }
+
+    fn set_clock(at: u64) {
+        CLOCK.with(|c| c.set(at));
+    }
+
+    /// Quarters whose voyages take the time from [`CLOCK`], set to 100.
+    fn clocked(mut q: Quarters) -> Quarters {
+        set_clock(100);
+        q.clock = clock;
+        q
+    }
+
     /// Race opened by 1 and started: running at the hall.
     fn racing() -> (Quarters, Instant) {
         let (mut q, t) = quarters();
@@ -1424,6 +1535,125 @@ mod tests {
         assert!(q.take_events().is_empty());
         // The run goes on.
         assert_eq!(q.wanted().run(), 1);
+    }
+
+    #[test]
+    fn a_voyage_runs_from_the_games_start_to_its_outcome() {
+        let (q, t) = quarters();
+        let mut q = clocked(q);
+        // The figurehead and a lobby are no voyage.
+        assert!(q.voyages().is_empty());
+        q.request(1, open("race"), t).unwrap();
+        assert!(q.voyages().is_empty());
+        set_clock(110);
+        q.request(1, Request::Start, t).unwrap();
+        let started = Voyage {
+            n: 1,
+            game: "race".into(),
+            name: "RACE".into(),
+            source: None,
+            display: "hall".into(),
+            started: 110,
+            ended: None,
+            ending: None,
+            most: 1,
+            players: 1,
+        };
+        assert_eq!(q.voyages(), [started]);
+        // Players come and go: the most at once, and all who sat.
+        q.request(2, Request::Join, t).unwrap();
+        q.request(3, Request::Join, t).unwrap();
+        q.request(3, Request::Leave, t).unwrap();
+        q.request(4, Request::Join, t).unwrap();
+        q.release(1, &[2], t);
+        let voyage = &q.voyages()[0];
+        assert_eq!((voyage.most, voyage.players), (3, 4));
+        set_clock(170);
+        q.over(1, outcome(), t);
+        let voyage = &q.voyages()[0];
+        assert_eq!(
+            (voyage.ended, voyage.ending),
+            (Some(170), Some(Ending::Over))
+        );
+        // Once over, nothing changes it.
+        q.request(4, Request::Leave, t).ok();
+        set_clock(200);
+        q.failed(1, t);
+        assert_eq!(q.voyages()[0].ended, Some(170));
+        assert_eq!(q.voyages()[0].ending, Some(Ending::Over));
+    }
+
+    #[test]
+    fn a_voyage_ends_closed_when_left_idle_or_ended_and_failed_when_the_game_fails() {
+        let ending = |end: &dyn Fn(&mut Quarters, Instant)| {
+            let (q, t) = quarters();
+            let mut q = clocked(q);
+            q.request(1, open("race"), t).unwrap();
+            q.request(1, Request::Start, t).unwrap();
+            set_clock(130);
+            end(&mut q, t);
+            let voyage = q.voyages().pop().unwrap();
+            assert_eq!(voyage.ended, Some(130));
+            voyage.ending
+        };
+        let left = ending(&|q, t| q.request(1, Request::Leave, t).unwrap());
+        assert_eq!(left, Some(Ending::Closed));
+        let idle = ending(&|q, t| q.tick(t + Rules::default().idle));
+        assert_eq!(idle, Some(Ending::Closed));
+        let ended = ending(&|q, t| q.request(1, Request::End, t).unwrap());
+        assert_eq!(ended, Some(Ending::Closed));
+        let failed = ending(&|q, t| q.failed(1, t));
+        assert_eq!(failed, Some(Ending::Failed));
+    }
+
+    #[test]
+    fn a_restart_ends_the_voyage_and_begins_the_next() {
+        let (q, t) = quarters();
+        let mut q = clocked(q);
+        q.allow_restarts();
+        q.request(1, open("race"), t).unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        q.request(1, Request::Restart, t).unwrap();
+        // The game running restarted, then the one over.
+        q.over(2, outcome(), t);
+        q.request(1, Request::Restart, t).unwrap();
+        let endings: Vec<_> = q.voyages().iter().map(|v| (v.n, v.ending)).collect();
+        assert_eq!(
+            endings,
+            [
+                (1, Some(Ending::Restarted)),
+                (2, Some(Ending::Over)),
+                (3, None)
+            ],
+            "{:?}",
+            q.voyages()
+        );
+        // While nothing is played, a restart is the figurehead's: no voyage.
+        let (q, t) = quarters();
+        let mut q = clocked(q);
+        q.allow_restarts();
+        q.request(1, Request::Restart, t).unwrap();
+        assert!(q.voyages().is_empty());
+    }
+
+    #[test]
+    fn the_latest_voyages_are_kept() {
+        let (q, t) = quarters();
+        let mut q = clocked(q);
+        q.allow_restarts();
+        q.request(1, open("race"), t).unwrap();
+        q.request(1, Request::Start, t).unwrap();
+        for _ in 0..MAX_VOYAGES + 5 {
+            q.request(1, Request::Restart, t).unwrap();
+        }
+        let voyages = q.voyages();
+        assert_eq!(voyages.len(), MAX_VOYAGES);
+        assert_eq!(voyages.last().unwrap().n, q.wanted().run());
+        assert!(
+            voyages[..MAX_VOYAGES - 1]
+                .iter()
+                .all(|v| v.ending == Some(Ending::Restarted))
+        );
     }
 
     #[test]

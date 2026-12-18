@@ -144,6 +144,24 @@ const MIGRATIONS: &[&str] = &[
         highest INTEGER NOT NULL,
         PRIMARY KEY (installation, minute, display)
     ) WITHOUT ROWID;",
+    // 11: the games played (ADR 43, plan 0024 part 3), one row per
+    // voyage, by its sailing and its number in the sailing.
+    "CREATE TABLE voyages (
+        sailing TEXT NOT NULL REFERENCES sailings (id) ON DELETE CASCADE,
+        n INTEGER NOT NULL,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        game TEXT NOT NULL,
+        name TEXT NOT NULL,
+        source TEXT,
+        display TEXT NOT NULL,
+        started INTEGER NOT NULL,
+        ended INTEGER,
+        ending TEXT,
+        most INTEGER NOT NULL,
+        players INTEGER NOT NULL,
+        PRIMARY KEY (sailing, n)
+    ) WITHOUT ROWID;
+    CREATE INDEX voyages_by_installation ON voyages (installation, started);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -247,7 +265,8 @@ mod tests {
                 "sailing_counts",
                 "sailings",
                 "scenes",
-                "sessions"
+                "sessions",
+                "voyages"
             ]
         );
     }

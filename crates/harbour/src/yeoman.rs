@@ -8,10 +8,15 @@
 //! the report came in: a report repeated adds nothing, a lost one adds
 //! with the next, a harbour started again adds nothing twice, and a new
 //! sailing starts from nothing.
+//!
+//! The captain sends its latest voyages, the games played, with each
+//! report; the yeoman keeps each by its sailing and number, as last
+//! reported. A voyage without an end whose sailing went silent ends with
+//! the sailing's last report.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use pixelgischt::stats::Stats;
+use pixelgischt::stats::{Ending, Stats};
 
 use crate::db::Database;
 use crate::installations::Id;
@@ -53,6 +58,28 @@ pub struct Scene {
     pub highest: u64,
 }
 
+/// A game played, as the captain last reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Voyage {
+    pub sailing: String,
+    pub n: u64,
+    pub game: String,
+    pub name: String,
+    pub source: Option<String>,
+    pub display: String,
+    /// In seconds since the Unix epoch; no end while it runs.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// How it ended; none while it runs or when its sailing went silent.
+    pub ending: Option<Ending>,
+    pub most: u32,
+    pub players: u32,
+}
+
+/// How long a sailing reports nothing before it counts as silent, in
+/// seconds: the captain reports every 5.
+pub const SILENT: u64 = 60;
+
 /// The start of the minute of `at`, both in seconds since the Unix epoch.
 pub fn minute_of(at: u64) -> u64 {
     at - at % 60
@@ -83,6 +110,32 @@ pub fn record(db: &Database, installation: Id, stats: &Stats, now: u64) -> rusql
     let minute = int(minute_of(now));
     for total in &stats.totals {
         count(&transaction, installation, &stats.sailing, minute, total)?;
+    }
+    for voyage in &stats.voyages {
+        transaction.execute(
+            "INSERT INTO voyages (sailing, n, installation, game, name, source, display,
+                 started, ended, ending, most, players)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (sailing, n) DO UPDATE SET
+                 game = excluded.game, name = excluded.name, source = excluded.source,
+                 display = excluded.display, started = excluded.started,
+                 ended = excluded.ended, ending = excluded.ending,
+                 most = excluded.most, players = excluded.players",
+            params![
+                stats.sailing,
+                int(voyage.n),
+                installation,
+                voyage.game,
+                voyage.name,
+                voyage.source,
+                voyage.display,
+                int(voyage.started),
+                voyage.ended.map(int),
+                voyage.ending.map(Ending::name),
+                voyage.most,
+                voyage.players,
+            ],
+        )?;
     }
     if !stats.display.is_empty() {
         let scene = int(stats.numbers.scene);
@@ -229,6 +282,57 @@ pub fn scenes(db: &Database, installation: Id, from: u64, to: u64) -> rusqlite::
     rows.collect()
 }
 
+/// Installation `installation`'s voyages that started from `from` to
+/// before `to`, in seconds since the Unix epoch, the earliest first; one
+/// left open by a sailing silent at `now` ends with its last report.
+pub fn voyages(
+    db: &Database,
+    installation: Id,
+    from: u64,
+    to: u64,
+    now: u64,
+) -> rusqlite::Result<Vec<Voyage>> {
+    let connection = db.lock();
+    let mut statement = connection.prepare(
+        "SELECT v.sailing, v.n, v.game, v.name, v.source, v.display, v.started,
+             coalesce(v.ended, CASE WHEN s.last < ?4 THEN s.last END), v.ending,
+             v.most, v.players
+         FROM voyages v JOIN sailings s ON s.id = v.sailing
+         WHERE v.installation = ?1 AND v.started >= ?2 AND v.started < ?3
+         ORDER BY v.started, v.sailing, v.n",
+    )?;
+    let silent = int(now.saturating_sub(SILENT));
+    let rows = statement.query_map(params![installation, int(from), int(to), silent], |r| {
+        let ending: Option<String> = r.get(8)?;
+        Ok(Voyage {
+            sailing: r.get(0)?,
+            n: unsigned(r.get(1)?),
+            game: r.get(2)?,
+            name: r.get(3)?,
+            source: r.get(4)?,
+            display: r.get(5)?,
+            started: unsigned(r.get(6)?),
+            ended: r.get::<_, Option<i64>>(7)?.map(unsigned),
+            ending: ending.as_deref().and_then(ending_named),
+            most: r.get(9)?,
+            players: r.get(10)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// The ending of `name`, as kept.
+fn ending_named(name: &str) -> Option<Ending> {
+    [
+        Ending::Over,
+        Ending::Closed,
+        Ending::Restarted,
+        Ending::Failed,
+    ]
+    .into_iter()
+    .find(|e| e.name() == name)
+}
+
 /// A count for SQLite, which keeps signed 64 bits; what is larger is
 /// held at the largest.
 fn int(n: u64) -> i64 {
@@ -243,7 +347,7 @@ fn unsigned(n: i64) -> u64 {
 mod tests {
     use super::*;
     use crate::installations;
-    use pixelgischt::stats::{Numbers, Total};
+    use pixelgischt::stats::{Numbers, Total, Voyage as Reported};
 
     const SAILING: &str = "0123456789abcdef";
     /// A minute's start.
@@ -447,6 +551,111 @@ mod tests {
         assert_eq!(rows(&db, foyer), []);
         assert_eq!(sailings(&db, foyer, 10).unwrap(), []);
         assert_eq!(rows(&db, hall).len(), 1);
+    }
+
+    fn voyage(n: u64, started: u64, end: Option<(u64, Ending)>) -> Reported {
+        Reported {
+            n,
+            game: "anna/games/pirates@0123456".into(),
+            name: "Pixel Pirates".into(),
+            source: Some("anna/games/pirates@0123456".into()),
+            display: "wall".into(),
+            started,
+            ended: end.map(|(at, _)| at),
+            ending: end.map(|(_, ending)| ending),
+            most: 2,
+            players: 3,
+        }
+    }
+
+    fn sailed(sailing: &str, voyages: Vec<Reported>) -> Stats {
+        Stats {
+            voyages,
+            ..report(sailing, vec![], 0)
+        }
+    }
+
+    /// The voyages as (n, started, ended, ending).
+    fn kept(
+        db: &Database,
+        installation: Id,
+        now: u64,
+    ) -> Vec<(u64, u64, Option<u64>, Option<Ending>)> {
+        voyages(db, installation, 0, u64::MAX, now)
+            .unwrap()
+            .into_iter()
+            .map(|v| (v.n, v.started, v.ended, v.ending))
+            .collect()
+    }
+
+    #[test]
+    fn a_voyage_is_kept_as_last_reported_and_twice_is_once() {
+        let (db, hall, foyer) = db();
+        let running = sailed(SAILING, vec![voyage(1, T, None)]);
+        assert!(record(&db, hall, &running, T + 5).unwrap());
+        assert!(record(&db, hall, &running, T + 10).unwrap());
+        assert_eq!(kept(&db, hall, T + 10), [(1, T, None, None)]);
+        let ended = sailed(
+            SAILING,
+            vec![
+                voyage(1, T, Some((T + 50, Ending::Over))),
+                voyage(2, T + 60, Some((T + 70, Ending::Closed))),
+                voyage(3, T + 80, Some((T + 85, Ending::Restarted))),
+                voyage(4, T + 85, Some((T + 90, Ending::Failed))),
+            ],
+        );
+        assert!(record(&db, hall, &ended, T + 90).unwrap());
+        assert_eq!(
+            kept(&db, hall, T + 90),
+            [
+                (1, T, Some(T + 50), Some(Ending::Over)),
+                (2, T + 60, Some(T + 70), Some(Ending::Closed)),
+                (3, T + 80, Some(T + 85), Some(Ending::Restarted)),
+                (4, T + 85, Some(T + 90), Some(Ending::Failed)),
+            ]
+        );
+        let first = &voyages(&db, hall, 0, T + 1, T + 90).unwrap()[0];
+        assert_eq!(
+            *first,
+            Voyage {
+                sailing: SAILING.into(),
+                n: 1,
+                game: "anna/games/pirates@0123456".into(),
+                name: "Pixel Pirates".into(),
+                source: Some("anna/games/pirates@0123456".into()),
+                display: "wall".into(),
+                started: T,
+                ended: Some(T + 50),
+                ending: Some(Ending::Over),
+                most: 2,
+                players: 3,
+            }
+        );
+        // Read by when they started.
+        assert_eq!(voyages(&db, hall, T + 60, T + 81, T + 90).unwrap().len(), 2);
+        assert_eq!(kept(&db, foyer, T + 90), []);
+        // Another installation's sailing keeps none.
+        assert!(!record(&db, foyer, &ended, T + 95).unwrap());
+        assert_eq!(kept(&db, foyer, T + 95), []);
+    }
+
+    #[test]
+    fn a_voyage_of_a_sailing_gone_silent_ends_with_its_last_report() {
+        let (db, hall, _) = db();
+        let running = sailed(SAILING, vec![voyage(1, T, None)]);
+        assert!(record(&db, hall, &running, T + 30).unwrap());
+        assert_eq!(kept(&db, hall, T + 30 + SILENT), [(1, T, None, None)]);
+        assert_eq!(
+            kept(&db, hall, T + 31 + SILENT),
+            [(1, T, Some(T + 30), None)]
+        );
+        // A voyage of the captain started again runs on.
+        let again = sailed("fedcba9876543210", vec![voyage(1, T + 100, None)]);
+        assert!(record(&db, hall, &again, T + 105).unwrap());
+        assert_eq!(
+            kept(&db, hall, T + 106),
+            [(1, T, Some(T + 30), None), (1, T + 100, None, None)]
+        );
     }
 
     #[test]

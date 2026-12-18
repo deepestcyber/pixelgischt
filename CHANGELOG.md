@@ -71,6 +71,9 @@ in.
   and gang, and the scene the games asked for; nothing counts twice
   when the captain or harbour start again. The office lists each start
   of an installation's captain with its version.
+- harbour keeps each game played: which, on which display, when and how
+  long, with how many players, and whether it ended, was closed,
+  restarted or failed.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

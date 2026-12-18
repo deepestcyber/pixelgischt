@@ -29,7 +29,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | Gangs: the sailor's option, `Hello`, counted by the captain | done |
 | 2 | yeoman in harbour: sailings, minutes, the captain's counts | done |
-| 3 | Voyages: the games played, reported and kept | open |
+| 3 | Voyages: the games played, reported and kept | done |
 | 4 | Soundings: each one reported and kept | open |
 | 5 | The public page: throughput, sailors active, reach, highscore, voyages | open |
 | 6 | Expeditions and strikes in the office | open |
@@ -110,7 +110,7 @@ public page sorts the totals by pixels. Four days of 20 sailors, as
 
 ## 3. Voyages: the games played, reported and kept
 
-Status: open
+Status: done
 
 Goal: harbour knows each game played: which, where, when, how long, with
 how many, and how it ended.
@@ -124,6 +124,20 @@ how many, and how it ended.
   went silent ends with the sailing's last report.
 - Tests: a game played to its end, closed, restarted, failed; a voyage
   reported twice; a sailing gone silent.
+
+Done. The captain's quarters keep the latest 20 voyages
+(`pixelgischt::stats::Voyage`, at most `MAX_VOYAGES`): one begins when
+a game starts or restarts, numbered by its run, takes note of who sits
+as players join, leave or are let go, and ends once, as `Over` when the
+game tells its outcome, `Closed` when its players left, it lay idle or
+an operator ended it, `Restarted`, or `Failed`. The bridge posts them on
+the notice without waking the phones, and they go with each `Stats`,
+every 5 s, instead of a message of their own at start and end: a lost
+report is made good by the next. harbour keeps them in migration 11 as
+`voyages`, one row per sailing and number, as last reported;
+`yeoman::voyages` reads them by when they started and ends one left
+open by a sailing silent for `SILENT` (60 s) with its last report, its
+ending none.
 
 ## 4. Soundings: each one reported and kept
 

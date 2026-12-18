@@ -23,6 +23,9 @@ pub const MAX_SOURCE: usize = 256;
 /// Sailors refused for their version that are sent along, at most.
 pub const MAX_REFUSED: usize = 50;
 
+/// Voyages that are sent along, at most: the latest (ADR 43).
+pub const MAX_VOYAGES: usize = 20;
+
 /// The length of a sailing's id: 16 hex digits (ADR 43).
 pub const SAILING: usize = 16;
 
@@ -54,6 +57,60 @@ pub struct Stats {
     /// Sailors the captain refused for their protocol version lately
     /// (ADR 39), the latest first.
     pub refused: Vec<Refused>,
+    /// The sailing's latest games played, the latest last (ADR 43).
+    pub voyages: Vec<Voyage>,
+}
+
+/// A game played, from its start to its end (ADR 43); the figurehead is
+/// none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voyage {
+    /// Its number in the sailing.
+    pub n: u64,
+    /// The game's id, its name, and where it comes from as
+    /// [`Offering::source`] says.
+    ///
+    /// [`Offering::source`]: crate::quarters::Offering::source
+    pub game: String,
+    pub name: String,
+    pub source: Option<String>,
+    /// The display it is played on.
+    pub display: String,
+    /// When it started and ended, in seconds since the Unix epoch; no end
+    /// while it runs.
+    pub started: u64,
+    pub ended: Option<u64>,
+    /// How it ended; none while it runs.
+    pub ending: Option<Ending>,
+    /// The most players seated at once, and the players seated over all.
+    pub most: u32,
+    pub players: u32,
+}
+
+/// How a voyage ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ending {
+    /// The game said it is over.
+    Over,
+    /// Its players left it, let it lie idle, or an operator ended it.
+    Closed,
+    /// Started anew, as in dev mode (ADR 42).
+    Restarted,
+    /// The game failed, was late or went.
+    Failed,
+}
+
+impl Ending {
+    /// Its name, as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Ending::Over => "over",
+            Ending::Closed => "closed",
+            Ending::Restarted => "restarted",
+            Ending::Failed => "failed",
+        }
+    }
 }
 
 /// Why a sailor's protocol version was refused: older than the captain's
@@ -161,6 +218,25 @@ impl Stats {
         if self.refused.len() > MAX_REFUSED {
             return Err(format!("more than {MAX_REFUSED} refused sailors"));
         }
+        if self.voyages.len() > MAX_VOYAGES {
+            return Err(format!("more than {MAX_VOYAGES} voyages"));
+        }
+        for voyage in &self.voyages {
+            let labels = [&voyage.name, &voyage.display];
+            if labels.iter().any(|label| label.len() > MAX_LABEL) {
+                return Err(format!(
+                    "a voyage's game or display name over {MAX_LABEL} bytes"
+                ));
+            }
+            let sources = std::iter::once(&voyage.game).chain(&voyage.source);
+            for text in sources.chain(labels) {
+                if text.len() > MAX_SOURCE || text.chars().any(char::is_control) {
+                    return Err(format!(
+                        "a voyage's game over {MAX_SOURCE} bytes or with control characters"
+                    ));
+                }
+            }
+        }
         let displays = self.totals.iter().map(|t| &t.display);
         let labels = std::iter::once(&self.display)
             .chain(&self.game)
@@ -219,6 +295,21 @@ mod tests {
         }
     }
 
+    fn voyage(n: u64) -> Voyage {
+        Voyage {
+            n,
+            game: "anna/games/pirates@0123456".into(),
+            name: "Pixel Pirates".into(),
+            source: Some("anna/games/pirates@0123456".into()),
+            display: "hall".into(),
+            started: 10,
+            ended: Some(70),
+            ending: Some(Ending::Over),
+            most: 4,
+            players: 5,
+        }
+    }
+
     fn total(name: &str) -> Total {
         Total {
             display: "hall".into(),
@@ -251,6 +342,7 @@ mod tests {
                 pixels: 6,
             },
             refused: vec![refused("cy")],
+            voyages: vec![voyage(1)],
         };
         assert_eq!(stats.check(), Ok(()));
         let json = serde_json::to_string(&stats).unwrap();
@@ -267,12 +359,34 @@ mod tests {
                 ),
             "{json}"
         );
+        assert!(
+            json.contains(r#""ended":70,"ending":"over","most":4"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<Stats>(&json).unwrap(), stats);
         // A captain says its sailing and version.
         assert!(Stats::default().check().is_err());
         let bad = [
             Stats {
                 sailing: "0123456789ABCDEF".into(),
+                ..stats.clone()
+            },
+            Stats {
+                voyages: (0..MAX_VOYAGES as u64 + 1).map(voyage).collect(),
+                ..stats.clone()
+            },
+            Stats {
+                voyages: vec![Voyage {
+                    name: "n".repeat(MAX_LABEL + 1),
+                    ..voyage(1)
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                voyages: vec![Voyage {
+                    game: "pirates\n".into(),
+                    ..voyage(1)
+                }],
                 ..stats.clone()
             },
             Stats {

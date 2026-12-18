@@ -737,7 +737,9 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
             "last": 1_765_000_000u64
         }],
         "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null, "sailors": 2, "pixels": 2073600},
-        "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}]
+        "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}],
+        "voyages": [{"n": 1, "game": "pirates", "name": "Pixel Pirates", "source": null, "display": "hall",
+            "started": 1_765_000_000u64, "ended": null, "ending": null, "most": 2, "players": 2}]
     });
     // Only gangway may post them.
     assert_eq!(post(&url, None, &stats.to_string()).0, 403);
@@ -1088,7 +1090,8 @@ fn a_sailing_stays_with_the_installation_that_reported_it_first() {
             "last": 2
         }],
         "numbers": {"scene": 0, "rate": 0, "reach": null, "sounded": null, "sailors": 1, "pixels": 0},
-        "refused": []
+        "refused": [],
+        "voyages": []
     })
     .to_string();
     assert_eq!(post(&url, Some(&hall), &stats).0, 200);

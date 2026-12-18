@@ -670,6 +670,7 @@ fn hear(
         }
     }
     bridge.notice.status(quarters.status());
+    bridge.notice.voyages(quarters.voyages());
     shift
 }
 
@@ -1653,6 +1654,11 @@ mod tests {
                 &notice.read().status.phase,
                 Phase::Lobby { invited, .. } if *invited == [1]
             ));
+            // The game played is posted for the statistics, over.
+            let voyages = notice.read().voyages.clone();
+            assert_eq!(voyages.len(), 1, "{voyages:?}");
+            assert_eq!(voyages[0].ending, Some(pixelgischt::stats::Ending::Over));
+            assert!(voyages[0].ended.is_some());
             stop.store(true, Ordering::Relaxed);
         });
     }

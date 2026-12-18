@@ -37,6 +37,7 @@ fn stats(pixels: u64) -> Stats {
         }],
         numbers: pixelgischt::stats::Numbers::default(),
         refused: vec![],
+        voyages: vec![],
     }
 }
 
