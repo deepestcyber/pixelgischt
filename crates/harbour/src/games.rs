@@ -82,6 +82,8 @@ pub struct Entry {
     pub instructions: String,
     /// The side of its icon in pixels, if it has one.
     pub icon: Option<u32>,
+    /// Its version, if it gives one (ADR 35).
+    pub version: Option<String>,
     pub hidden: bool,
     /// When it was loaded last, in seconds since the Unix epoch.
     pub checked: i64,
@@ -214,8 +216,8 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
     let about = &checked.about;
     let inserted = connection.execute(
         "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked,
-             description, authors, instructions, icon)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11)",
+             description, authors, instructions, icon, version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             reference,
             following,
@@ -227,7 +229,8 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
             about.description,
             about.authors.join("\n"),
             about.instructions,
-            about.icon.as_deref()
+            about.icon.as_deref(),
+            about.version
         ],
     );
     match inserted {
@@ -243,7 +246,7 @@ pub fn update(db: &Database, id: i64, checked: &Checked) -> Result<(), GameError
     let about = &checked.about;
     let changed = db.lock().execute(
         "UPDATE games SET commit_id = ?2, name = ?3, fewest = ?4, most = ?5, checked = ?6,
-             description = ?7, authors = ?8, instructions = ?9, icon = ?10
+             description = ?7, authors = ?8, instructions = ?9, icon = ?10, version = ?11
          WHERE id = ?1",
         params![
             id,
@@ -255,7 +258,8 @@ pub fn update(db: &Database, id: i64, checked: &Checked) -> Result<(), GameError
             about.description,
             about.authors.join("\n"),
             about.instructions,
-            about.icon.as_deref()
+            about.icon.as_deref(),
+            about.version
         ],
     )?;
     if changed == 0 {
@@ -289,7 +293,7 @@ pub fn remove(db: &Database, id: i64) -> Result<(), GameError> {
 /// The icon's width is the 4 bytes after the PNG signature, the IHDR
 /// chunk's length and type: harbour reads its side without the rest.
 const COLUMNS: &str = "SELECT id, reference, following, commit_id, name, fewest, most, hidden, \
-     checked, description, authors, instructions, substr(icon, 17, 4) FROM games";
+     checked, description, authors, instructions, substr(icon, 17, 4), version FROM games";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
     let authors: String = r.get(10)?;
@@ -304,6 +308,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
         description: r.get(9)?,
         authors: authors.lines().map(str::to_string).collect(),
         instructions: r.get(11)?,
+        version: r.get(13)?,
         icon: width.and_then(|w| {
             <[u8; 4]>::try_from(w.as_slice())
                 .ok()
@@ -534,13 +539,16 @@ mod tests {
             authors: vec!["Anna".into(), "Bo Ström".into()],
             instructions: "Steer.\n\nFire.".into(),
             icon: Some(std::sync::Arc::new(png(16))),
-            ..About::default()
+            version: Some("1.1".into()),
+            // The changelog stays with the captain and the phones.
+            changelog: Some("# 1.1".into()),
         };
         let id = add(&db, &race, false).unwrap();
         let entry = get(&db, id).unwrap().unwrap();
         assert_eq!(entry.description, "Round the buoys.");
         assert_eq!(entry.authors, ["Anna", "Bo Ström"]);
         assert_eq!(entry.instructions, "Steer.\n\nFire.");
+        assert_eq!(entry.version.as_deref(), Some("1.1"));
         assert_eq!((entry.icon, entry.icon_shown()), (Some(16), 64));
         assert_eq!(icon(&db, id).unwrap(), Some(png(16)));
         // Loaded anew, it says what it says then: here nothing.
@@ -550,6 +558,7 @@ mod tests {
             (entry.description.as_str(), entry.authors.len(), entry.icon),
             ("", 0, None)
         );
+        assert_eq!(entry.version, None);
         assert_eq!(icon(&db, id).unwrap(), None);
         assert_eq!(icon(&db, 9999).unwrap(), None);
         // Shown at whole multiples.

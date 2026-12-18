@@ -958,11 +958,13 @@ fn race(commit: &str, name: &str) -> Vec<u8> {
                 format!(
                     "name = \"{name}\"\nentry = \"main.luau\"\nplayers = [2, 4]\n\
                      description = \"{name} round the buoys.\"\nauthors = [\"Anna\", \"Bo\"]\n\
-                     instructions = \"Steer.\\nFire.\"\nicon = \"icon.png\"\n"
+                     instructions = \"Steer.\\nFire.\"\nicon = \"icon.png\"\n\
+                     version = \"1.1\"\nchangelog = \"CHANGELOG.md\"\n"
                 )
                 .as_bytes(),
             ),
             ("race/icon.png", &icon(16)),
+            ("race/CHANGELOG.md", b"# 1.1\n- Faster."),
             ("race/main.luau", b"-- race"),
             (
                 "idle/pixelgischt.toml",
@@ -1039,11 +1041,14 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         "by Anna, Bo",
         "<summary>How to play</summary>",
         "Steer.\nFire.",
+        "<dt>Version</dt><dd>1.1</dd>",
         "width=\"64\" height=\"64\"",
         "<span class=\"icon none\">",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
     }
+    // Only the game that gives a version shows one.
+    assert_eq!(page.matches("<dt>Version</dt>").count(), 1);
     // What does not do, and says why.
     for (reference, mode, says) in [
         (

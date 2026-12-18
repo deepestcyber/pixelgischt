@@ -95,6 +95,9 @@ const MIGRATIONS: &[&str] = &[
         admin TEXT NOT NULL,
         created INTEGER NOT NULL
     );",
+    // 8: each game's version, from its manifest when it was loaded last
+    // (ADR 35, plan 0020 part 3); none when it gives none.
+    "ALTER TABLE games ADD COLUMN version TEXT;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -280,6 +283,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (String::new(), String::new(), String::new(), None));
+    }
+
+    #[test]
+    fn games_entered_before_they_had_a_version_have_none() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        migrate(&mut connection, &MIGRATIONS[..7]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked)
+                 VALUES ('anna/race', 1, 'c', 'Race', 1, 2, 0, 9)",
+                [],
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let version: Option<String> = connection
+            .query_row("SELECT version FROM games", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, None);
     }
 
     #[test]

@@ -20,7 +20,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The manifest reads `version` and `changelog` | done |
 | 2 | The phones show them | done |
-| 3 | harbour's office shows them | open |
+| 3 | harbour's office shows them | done |
 | 4 | Pirates and Tracer get a version and a changelog; docs | open |
 
 ## 1. The manifest reads `version` and `changelog`
@@ -75,7 +75,7 @@ instructions of all games went to the backlog.
 
 ## 3. harbour's office shows them
 
-Status: open
+Status: done
 
 Goal: admins see the version they offer.
 
@@ -84,6 +84,13 @@ Goal: admins see the version they offer.
 - The office's games page shows the version beside the name; the
   changelog stays with the captain and the phones.
 - Tests: the migration, the page.
+
+Done: migration 8, `games.version` (none for entries from before and
+games without one); `games::{add, update}` store it, `Entry::version`
+reads it, the office's games page shows "Version" beside the commit for
+games that give one. The changelog is not kept. The fake repository in
+`tests/office.rs` has a version and a changelog, so entering a game
+with a changelog is tried too.
 
 ## 4. Pirates and Tracer get a version and a changelog; docs
 
