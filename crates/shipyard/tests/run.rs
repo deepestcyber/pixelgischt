@@ -68,14 +68,31 @@ fn binaries() -> PathBuf {
     dir
 }
 
-/// Kills shipyard however the test ends.
+/// Stops shipyard however the test ends: Ctrl+C first, so that it stops
+/// its children too, which a kill would leave running.
 struct Kill(std::process::Child);
 
 impl Drop for Kill {
     fn drop(&mut self) {
+        let _ = interrupt(self.0.id());
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Ctrl+C to process `pid`.
+fn interrupt(pid: u32) -> std::io::Result<bool> {
+    Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .status()
+        .map(|s| s.success())
 }
 
 #[test]
@@ -141,14 +158,7 @@ fn shipyard_starts_all_prints_the_page_and_stops_all() {
     wait_for(&|l| l.contains('█'));
     wait_for(&|l| l.starts_with(" sailor-1 | sailor: following captain"));
     // Ctrl+C: all stop.
-    let pid = shipyard.0.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-INT", &pid])
-            .status()
-            .expect("kill runs")
-            .success()
-    );
+    assert!(interrupt(shipyard.0.id()).expect("kill runs"));
     let status = shipyard.0.wait().expect("shipyard ends");
     assert!(status.success(), "{status}");
     let display = SocketAddr::from(([127, 0, 0, 1], port));

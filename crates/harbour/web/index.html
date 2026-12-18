@@ -61,11 +61,14 @@
   #screen .note { color: var(--sage); font-size: 14px; }
   #screen .warn { color: var(--yellow); overflow-wrap: anywhere; }
   #screen .about { white-space: pre-wrap; overflow-wrap: anywhere; }
-  #screen button, #leave { font: 700 16px "Hack", monospace; padding: 10px 16px; border: var(--line) solid var(--primary);
+  #screen .dev { color: var(--yellow); border: var(--line) solid var(--yellow); padding: 8px; margin-bottom: 8px; }
+  #restart { display: none; }
+  body.dev #restart { display: inline-block; }
+  #screen button, #leave, #restart { font: 700 16px "Hack", monospace; padding: 10px 16px; border: var(--line) solid var(--primary);
     border-radius: 0; background: var(--primary); color: var(--dark); }
   #screen button:active { background: var(--neutral); border-color: var(--neutral); }
   #screen button:disabled { background: none; border-color: var(--forest); color: var(--forest); }
-  #screen button.quiet, #leave { background: var(--dark); color: var(--primary); }
+  #screen button.quiet, #leave, #restart { background: var(--dark); color: var(--primary); }
   #screen input { font: inherit; font-size: 18px; padding: 10px; border-radius: 0; border: var(--line) solid var(--sage);
     background: var(--dark); color: var(--neutral); width: 100%; box-sizing: border-box; }
   #screen input:focus { outline: none; border-color: var(--primary); }
@@ -109,7 +112,7 @@
 <div id="state">connecting…</div>
 <div id="pad"></div>
 <div id="turn-phone"></div>
-<div id="corner"><button id="help">How to play</button><button id="leave">Leave</button></div>
+<div id="corner"><button id="help">How to play</button><button id="restart">Restart</button><button id="leave">Leave</button></div>
 <div id="screen"></div>
 <div id="rules"></div>
 <div id="debug"></div>
@@ -834,6 +837,10 @@ async function end() {
   } catch (e) {}
 }
 $("leave").onclick = () => ask("leave");
+// On a dev route (ADR 42), the game running starts anew from its files as
+// they are now, with the same players and settings.
+$("restart").onclick = () => ask("restart");
+if (dev) document.body.classList.add("dev");
 
 // The instructions of the game running, over the controller: the game goes
 // on; the controls are covered, so nothing is held while they show.
@@ -938,7 +945,12 @@ function screen() {
     box.replaceChildren(el("h1", game(logOf).name + ": what's new"), text, back);
     return;
   }
-  if (place) parts.push(el("div", place.title, "note"));
+  if (dev) {
+    parts.push(el("div", "A game in development, on its author's machine: what you play here may change at "
+      + "any moment. Restart plays it anew from its files as they are now.", "dev"));
+  } else if (place) {
+    parts.push(el("div", place.title, "note"));
+  }
   const described = (g) => told[g.id] || { description: "", authors: [], instructions: "" };
   // A game in a list: icon, name, what it is, players.
   const entry = (g) => {
@@ -1068,6 +1080,10 @@ function screen() {
     }
     parts.push(el("h2", "Played"), people(o));
   }
+  if (dev) {
+    const label = phase.running || phase.over ? "Restart the game" : "Restart the figurehead";
+    parts.push(action(label, "restart", true, true));
+  }
   if (operator && (phase.lobby || phase.running)) {
     const b = el("button", "End (operator)", "quiet");
     b.onclick = end;
@@ -1113,7 +1129,7 @@ function screen() {
     tell({ name: given });
   };
   parts.push(field);
-  parts.push(el("h2", "Display " + display + (here(status.display) ? ", where the game is" : "")));
+  if (!dev) parts.push(el("h2", "Display " + display + (here(status.display) ? ", where the game is" : "")));
   // Typing goes on undisturbed: the field stays while the name is edited.
   if (document.activeElement && document.activeElement.tagName === "INPUT" && box.contains(document.activeElement)) {
     return;

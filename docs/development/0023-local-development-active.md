@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | Dev routes in harbour, allowed in the office | done |
 | 3 | The captain's dev mode | done |
 | 4 | shipyard, the launcher, with a QR code | done |
-| 5 | The page on a dev route: notice and restart button | open |
+| 5 | The page on a dev route: notice and restart button | done |
 | 6 | The QR code on the display while no phone is there | open |
 | 7 | Running on macOS and Windows | open |
 | 8 | Releases for macOS and Windows | open |
@@ -145,7 +145,7 @@ does.
 
 ## 5. The page on a dev route: notice and restart button
 
-Status: open
+Status: done
 
 Goal: the phone shows that it plays a game in development and can
 restart it.
@@ -153,6 +153,16 @@ restart it.
 - `web/index.html`: on `/dev/TOKEN`, a notice and a "Restart" button
   while a game runs; the request goes over gangway to the captain.
 - Tests where the page has them; a check in a browser.
+
+Done. On a dev route the page shows a notice where a display's title
+stands, and no display heading; "Restart the game" while a game runs or
+is over, "Restart the figurehead" otherwise, beside the controller, and
+"Restart" in the corner on the controller, between "How to play" and
+"Leave". Checked with headless Chromium over the DevTools protocol
+against a local harbour and shipyard: lobby, start and restart reached
+the captain, which started the game anew. The shipyard run test now
+stops shipyard with Ctrl+C when it fails, as a kill left its children
+running.
 
 ## 6. The QR code on the display while no phone is there
 

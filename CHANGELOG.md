@@ -55,6 +55,9 @@ in.
   a game's directory anew each time a lobby opens, and lets a player
   restart the game running from its files (`restart PLAYER` on the input
   port).
+- The phones' page on a dev route says that the game is in development,
+  and has a Restart button, on the controller and beside it, that plays
+  the game anew from its files.
 - shipyard: one command for writing games with phones, `shipyard
   GAME_DIR...`: starts drydock with fog, the captain in dev mode and
   sailors, prints a QR code for the phones and stops them all on Ctrl+C.

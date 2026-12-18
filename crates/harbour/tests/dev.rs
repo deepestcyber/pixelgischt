@@ -124,6 +124,13 @@ fn routes_open_only_while_an_admin_allows_them() {
         "location.pathname.startsWith(\"/dev/\")",
         "\"/api/dev/\"",
         "\"/offer\"",
+        // It says so, and restarts the game (ADR 42), on the controller
+        // and beside it.
+        "A game in development",
+        "id=\"restart\"",
+        "ask(\"restart\")",
+        "action(label, \"restart\"",
+        "body.dev #restart",
     ] {
         assert!(page.contains(part), "{part}");
     }

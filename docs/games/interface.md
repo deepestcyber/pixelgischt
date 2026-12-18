@@ -449,7 +449,8 @@ It opens a dev route there and says where the phones play,
 and games given and sailors with `--plain` on the same host; the phones
 reach the captain in the LAN at the address of the route to harbour, or
 at `--announce-phones IP`. It reads a game's directory anew each time a
-lobby opens for it, and `restart PLAYER` on port 1341 starts the game
+lobby opens for it, and the phones' Restart button, or `restart PLAYER`
+on port 1341, starts the game
 running anew from its files, with the same players and settings, or the
 figurehead while nothing is played. The game's Luau files are read anew
 at every start anyway.
