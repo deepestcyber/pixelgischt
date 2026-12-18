@@ -43,6 +43,12 @@ pub const MAX_AUTHOR: usize = 64;
 /// Most characters of the instructions.
 pub const MAX_INSTRUCTIONS: usize = 2000;
 
+/// Most characters of the version (ADR 35, as amended on 2026-12-18).
+pub const MAX_VERSION: usize = 32;
+
+/// Most bytes of the changelog.
+pub const MAX_CHANGELOG: u64 = 16 * 1024;
+
 /// The fewest and most pixels a side of the icon, and most bytes of its
 /// file.
 pub const MIN_ICON: u32 = 8;
@@ -89,6 +95,8 @@ pub enum ManifestError {
     About(String),
     #[error("icon {path}: {problem}")]
     Icon { path: String, problem: String },
+    #[error("changelog {path}: {problem}")]
+    Changelog { path: String, problem: String },
     #[error("image {name}: {width} pixels wide do not split into {frames} frames")]
     Frames {
         name: String,
@@ -132,6 +140,13 @@ pub struct Manifest {
     /// A square PNG within the game, checked by [`Manifest::icon`].
     #[serde(default)]
     pub icon: Option<String>,
+    /// The game's version as its author counts.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// A text file within the game saying what changed, checked by
+    /// [`Manifest::changelog`].
+    #[serde(default)]
+    pub changelog: Option<String>,
     /// Ticks a second, 1 to [`MAX_TICK_RATE`]; [`TICK_RATE`] when unsaid.
     #[serde(default)]
     pub tick_rate: Option<u32>,
@@ -409,6 +424,9 @@ impl Manifest {
         if let Some(icon) = &manifest.icon {
             within(dir, icon)?;
         }
+        if let Some(changelog) = &manifest.changelog {
+            within(dir, changelog)?;
+        }
         Ok(manifest)
     }
 
@@ -457,6 +475,16 @@ impl Manifest {
                 "instructions: {n} characters, more than the {MAX_INSTRUCTIONS} allowed"
             ));
         }
+        if let Some(version) = &mut self.version {
+            *version = version.trim().to_string();
+            let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+            let n = version.chars().count();
+            if n == 0 || n > MAX_VERSION || !version.chars().all(fits) {
+                return Err(format!(
+                    "version {version:?}: 1 to {MAX_VERSION} letters, digits, '.', '-' and '+'"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -467,7 +495,44 @@ impl Manifest {
             authors: self.authors.clone(),
             instructions: self.instructions.clone(),
             icon: self.icon(dir)?.map(std::sync::Arc::new),
+            version: self.version.clone(),
+            changelog: self.changelog(dir)?,
         })
+    }
+
+    /// The changelog, if the game has one: UTF-8 text of at most
+    /// [`MAX_CHANGELOG`] bytes, without control characters but line breaks
+    /// and tabs; `\r\n` become `\n`, blank ends are trimmed.
+    pub fn changelog(&self, dir: &Path) -> Result<Option<String>, ManifestError> {
+        let Some(changelog) = &self.changelog else {
+            return Ok(None);
+        };
+        let path = within(dir, changelog)?;
+        let problem = |problem: String| ManifestError::Changelog {
+            path: changelog.clone(),
+            problem,
+        };
+        let bytes = fs::read(&path).map_err(|source| ManifestError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.len() as u64 > MAX_CHANGELOG {
+            return Err(problem(format!(
+                "{} bytes, more than the {MAX_CHANGELOG} allowed",
+                bytes.len()
+            )));
+        }
+        let text = String::from_utf8(bytes).map_err(|_| problem("not UTF-8".into()))?;
+        let text = text.replace("\r\n", "\n");
+        if text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+        {
+            return Err(problem(
+                "no control characters but line breaks and tabs".into(),
+            ));
+        }
+        Ok(Some(text.trim().to_string()))
     }
 
     /// The icon's PNG file, if the game has one: square, from [`MIN_ICON`]
@@ -1040,6 +1105,8 @@ mod tests {
                 authors: vec!["a".into()],
                 instructions: "i".into(),
                 icon: Some(std::sync::Arc::new(png(8, 8))),
+                version: None,
+                changelog: None,
             }
         );
         assert_eq!(bare.about(Path::new("/nowhere")).unwrap(), About::default());
@@ -1071,6 +1138,90 @@ mod tests {
             about("authors = \"Anna\""),
             Err(ManifestError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn a_version_is_short_and_plain() {
+        assert_eq!(about("").unwrap().version, None);
+        let read = |v: &str| about(&format!("version = \"{v}\"")).map(|m| m.version);
+        assert_eq!(read(" 1.2.0 ").unwrap().as_deref(), Some("1.2.0"));
+        for fine in [
+            "1",
+            "0.3.0-beta+7",
+            "2026-12-18",
+            "v2",
+            &"9".repeat(MAX_VERSION),
+        ] {
+            assert_eq!(read(fine).unwrap().as_deref(), Some(fine), "{fine}");
+        }
+        for bad in [
+            "",
+            " ",
+            "1.0 beta",
+            "1/2",
+            "ä",
+            "1\\n2",
+            &"9".repeat(MAX_VERSION + 1),
+        ] {
+            assert!(refused(&format!("version = \"{bad}\"")), "{bad:?}");
+        }
+        assert!(matches!(about("version = 1"), Err(ManifestError::Parse(_))));
+    }
+
+    #[test]
+    fn a_changelog_is_plain_text_within_the_game() {
+        let changelog = |file: Option<&[u8]>| {
+            let mut files: Vec<(&str, &[u8])> = vec![(
+                FILE,
+                b"name = \"x\"\nentry = \"m\"\nchangelog = \"docs/CHANGELOG.md\"\n",
+            )];
+            if let Some(file) = file {
+                files.push(("docs/CHANGELOG.md", file));
+            }
+            let dir = game_dir(&files);
+            Manifest::read(&dir).unwrap().changelog(&dir)
+        };
+        assert_eq!(
+            about("").unwrap().changelog(Path::new("/nowhere")).unwrap(),
+            None
+        );
+        assert_eq!(
+            changelog(Some(b"\n# 1.1\r\n\n- Faster ships.\n\t- And balls.\n\n"))
+                .unwrap()
+                .as_deref(),
+            Some("# 1.1\n\n- Faster ships.\n\t- And balls.")
+        );
+        let full = vec![b'a'; MAX_CHANGELOG as usize];
+        assert_eq!(
+            changelog(Some(&full)).unwrap().map(|t| t.len()),
+            Some(full.len())
+        );
+        let over = vec![b'a'; MAX_CHANGELOG as usize + 1];
+        for bad in [&over[..], b"\xff\xfe", b"bell\x07", b"esc\x1b[31m"] {
+            assert!(
+                matches!(changelog(Some(bad)), Err(ManifestError::Changelog { .. })),
+                "{:?}",
+                String::from_utf8_lossy(&bad[..bad.len().min(16)])
+            );
+        }
+        // Named but missing.
+        assert!(matches!(changelog(None), Err(ManifestError::Read { .. })));
+        // Outside the game.
+        assert!(matches!(
+            about("changelog = \"../CHANGELOG.md\""),
+            Err(ManifestError::Path(_))
+        ));
+        // In what the game says of itself, with the version.
+        let dir = game_dir(&[
+            (
+                FILE,
+                b"name = \"x\"\nentry = \"m\"\nversion = \"1.1\"\nchangelog = \"C.md\"\n",
+            ),
+            ("C.md", b"# 1.1\n"),
+        ]);
+        let told = Manifest::read(&dir).unwrap().about(&dir).unwrap();
+        assert_eq!(told.version.as_deref(), Some("1.1"));
+        assert_eq!(told.changelog.as_deref(), Some("# 1.1"));
     }
 
     #[test]

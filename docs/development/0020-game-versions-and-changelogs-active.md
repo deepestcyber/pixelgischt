@@ -1,6 +1,6 @@
 # Game versions and changelogs
 
-Status: planned
+Status: active
 
 Authors show their progress: a game's manifest may give its version and
 name a changelog, and the phones and harbour's office show both
@@ -18,14 +18,14 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The manifest reads `version` and `changelog` | open |
+| 1 | The manifest reads `version` and `changelog` | done |
 | 2 | The phones show them | open |
 | 3 | harbour's office shows them | open |
 | 4 | Pirates and Tracer get a version and a changelog; docs | open |
 
 ## 1. The manifest reads `version` and `changelog`
 
-Status: open
+Status: done
 
 Goal: a game says its version and what changed, within bounds.
 
@@ -38,6 +38,16 @@ Goal: a game says its version and what changed, within bounds.
 - Tests: both given, both left out, a version too long or with other
   characters, a changelog missing, too large, not UTF-8, with control
   characters, outside the directory; the loader takes the file.
+
+Done: `Manifest::{version, changelog}` with `MAX_VERSION` (32) and
+`MAX_CHANGELOG` (16 KiB); the version is trimmed and checked with the
+other texts, the changelog read and checked by `Manifest::changelog`
+(UTF-8, no control characters but line breaks and tabs, `\r\n` made
+`\n`, blank ends trimmed; `ManifestError::Changelog`). Tabs are allowed,
+as Markdown lists use them. `About` gains `version` and `changelog`. The
+loader takes the changelog with the other files the manifest names,
+reports it missing, and checks it at load, as it checks the icon; harbour
+checks it the same way, as it loads entries with the loader.
 
 ## 2. The phones show them
 

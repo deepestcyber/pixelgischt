@@ -75,6 +75,10 @@ pub struct About {
     pub instructions: String,
     /// The icon's PNG file, if the game has one.
     pub icon: Option<std::sync::Arc<Vec<u8>>>,
+    /// Its version, and what changed, if it says (ADR 35, as amended on
+    /// 2026-12-18).
+    pub version: Option<String>,
+    pub changelog: Option<String>,
 }
 
 /// A game on offer.

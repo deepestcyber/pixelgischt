@@ -533,6 +533,7 @@ fn the_phone_gets_what_the_games_say_of_themselves_once() {
         authors: vec!["Anna".into()],
         instructions: "Tilt to steer.\nPress to fire.".into(),
         icon: Some(Arc::new(icon.clone())),
+        ..About::default()
     };
     gangway.board.about(vec![
         ("7".into(), race.clone()),

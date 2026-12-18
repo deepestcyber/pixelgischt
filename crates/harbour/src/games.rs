@@ -534,6 +534,7 @@ mod tests {
             authors: vec!["Anna".into(), "Bo Ström".into()],
             instructions: "Steer.\n\nFire.".into(),
             icon: Some(std::sync::Arc::new(png(16))),
+            ..About::default()
         };
         let id = add(&db, &race, false).unwrap();
         let entry = get(&db, id).unwrap().unwrap();

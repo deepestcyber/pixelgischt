@@ -320,10 +320,12 @@ impl Loader {
                 .chain(&manifest.icon)
                 .map(|f| normal(f))
                 .collect();
+            let changelog = manifest.changelog.as_deref().map(normal);
             let wanted = |path: &Path| {
                 path.extension().is_some_and(|e| e == "luau")
                     || images.contains(path)
                     || path == normal(&manifest.entry)
+                    || changelog.as_deref() == Some(path)
             };
             let taken = files(bytes, prefix, wanted, MAX_IMAGE_FILE.max(MAX_TEXT))
                 .map_err(|e| self.failed(reference, e))?;
@@ -346,15 +348,19 @@ impl Loader {
             for file in std::iter::once(&manifest.entry)
                 .chain(manifest.images.values().map(|i| &i.file))
                 .chain(&manifest.icon)
+                .chain(&manifest.changelog)
             {
                 if !taken.iter().any(|(path, _)| *path == normal(file)) {
                     return Err(LoaderError::Missing(name.clone(), file.clone()));
                 }
             }
-            // The icon is checked here, the images when the game loads
-            // them.
+            // The icon and the changelog are checked here, the images when
+            // the game loads them.
             manifest
                 .icon(&staging)
+                .map_err(|e| LoaderError::Manifest(name.clone(), e))?;
+            manifest
+                .changelog(&staging)
                 .map_err(|e| LoaderError::Manifest(name.clone(), e))?;
             Ok(manifest)
         })();
@@ -914,6 +920,48 @@ mod tests {
             .unwrap();
         drop(writer);
         out
+    }
+
+    #[test]
+    fn the_changelog_is_taken_and_checked() {
+        let manifest =
+            b"name = \"Log\"\nentry = \"main.luau\"\nversion = \"1.1\"\nchangelog = \"CHANGELOG.md\"\n";
+        let game = |name: &str, log: Option<&[u8]>| {
+            let mut files: Vec<(&str, &[u8])> = vec![
+                ("pixelgischt.toml", manifest),
+                ("main.luau", b""),
+                ("README.md", b"x"),
+            ];
+            if let Some(log) = log {
+                files.push(("CHANGELOG.md", log));
+            }
+            (
+                format!("/anna/{name}/archive/main.tar.gz"),
+                archive_of(Some(COMMIT), name, &files),
+            )
+        };
+        let sites = [
+            game("log", Some(b"# 1.1\n- Faster.\n")),
+            game("bell", Some(b"\x07")),
+            game("none", None),
+        ];
+        let site = Site::new(sites.iter().map(|(p, a)| (p.as_str(), a.clone())).collect());
+        let loader = Loader::with_site(cache(), &site.base);
+        let loaded = loader.load(&reference("anna/log@main")).unwrap();
+        let mut taken = walk(&loaded.dir);
+        taken.sort();
+        assert_eq!(taken, ["CHANGELOG.md", "main.luau", "pixelgischt.toml"]);
+        let about = loaded.manifest.about(&loaded.dir).unwrap();
+        assert_eq!(about.version.as_deref(), Some("1.1"));
+        assert_eq!(about.changelog.as_deref(), Some("# 1.1\n- Faster."));
+        assert!(matches!(
+            loader.load(&reference("anna/bell@main")),
+            Err(LoaderError::Manifest(_, ManifestError::Changelog { .. }))
+        ));
+        assert!(matches!(
+            loader.load(&reference("anna/none@main")),
+            Err(LoaderError::Missing(_, f)) if f == "CHANGELOG.md"
+        ));
     }
 
     #[test]
