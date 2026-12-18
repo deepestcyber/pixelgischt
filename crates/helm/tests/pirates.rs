@@ -72,12 +72,22 @@ fn close(text: String) -> String {
 
 /// The rules with only `berths`, in Luau, and the ships lying still.
 fn berths(text: String, berths: &str) -> String {
+    rule(sailing(text, berths), "speed = 40,", "speed = 0,")
+}
+
+/// The rules with only `berths`, in Luau, the ships sailing.
+fn sailing(text: String, berths: &str) -> String {
     let start = text.find("\tberths = {").unwrap();
     let end = start + text[start..].find("\n\t},\n").unwrap() + "\n\t},\n".len();
     let mut changed = text[..start].to_string();
     changed.push_str(&format!("\tberths = {{ {berths} }},\n"));
     changed.push_str(&text[end..]);
-    rule(changed, "speed = 40,", "speed = 0,")
+    changed
+}
+
+/// Small, with walls at the edges.
+fn walls() -> Chosen {
+    Chosen::from([("scale".into(), 0), ("edges".into(), 1)])
 }
 
 /// Two berths 20 pixels apart across the right edge of a 60x60 display:
@@ -548,6 +558,109 @@ fn balls_splash_on_the_display_after_crossing_an_edge() {
 }
 
 #[test]
+fn with_walls_a_ship_stops_at_the_edge_and_slides_along_it() {
+    // Anna heads south-east, 18 pixels from where her hull meets the right
+    // wall of a 200x200 display; the wind blows east.
+    let rules = |text| sailing(text, "{ 170 / 200, 1 / 2, 45 }, { 30 / 200, 1 / 4, 90 }");
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("wall", rules), (200, 200), &players, &walls());
+    let red = sea.sprite(SHIP_RED);
+    let (_, _, vx, vy) = last_move(&sea.log, red);
+    assert!(vx > 20.0 && vy > 20.0, "{vx} {vy}");
+    sea.wait(2.0);
+    // At the wall, its hull's edge on the display's: on south only.
+    let (x, y, vx, vy) = last_move(&sea.log, red);
+    assert_eq!(x, 200 - 24);
+    assert!(vx == 0.0 && vy > 20.0, "{vx} {vy}");
+    assert!(y > 100 - 12, "{y}");
+    // Sliding along it, it is not sent on again each tick.
+    let orders = sea.wait(0.5);
+    assert!(
+        !orders
+            .iter()
+            .any(|o| matches!(*o, Order::Move { sprite, .. } if sprite == red)),
+        "{orders:?}"
+    );
+    // Turned away from the wall, it sails off it again.
+    sea.tick(&[(1, "rudder", 1.0)]);
+    sea.wait(1.5);
+    let (_, _, vx, _) = last_move(&sea.log, red);
+    assert!(vx < 0.0, "{vx}");
+}
+
+#[test]
+fn with_walls_the_bar_of_a_ship_at_the_top_stays_on_the_display() {
+    // Anna heads north, the wind across.
+    let rules = |text| sailing(text, "{ 1 / 2, 1 / 2, 270 }, { 1 / 4, 3 / 4, 90 }");
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(&pirates("wall-top", rules), (200, 200), &players, &walls());
+    let (red, bar) = (sea.sprite(SHIP_RED), placed(&sea.log, BAR)[0]);
+    sea.wait(4.0);
+    let (_, y, _, vy) = last_move(&sea.log, red);
+    assert_eq!((y, vy), (3, 0.0));
+    let (_, y, _, _) = last_move(&sea.log, bar);
+    assert_eq!(y, 0);
+}
+
+#[test]
+fn with_walls_balls_fall_into_the_sea_at_the_edge() {
+    // Anna lies 20 pixels from the right wall, heading north, and fires
+    // east; Bo lies where balls coming round would hit him.
+    let rules = |text| berths(text, "{ 180 / 200, 1 / 2, 270 }, { 20 / 200, 1 / 2, 90 }");
+    let players = [player(1, "Anna"), player(2, "Bo")];
+    let mut sea = Sea::set(
+        &pirates("wall-balls", rules),
+        (200, 200),
+        &players,
+        &walls(),
+    );
+    let balls = placed(&sea.tick(&[(1, "starboard", 1.0)]), BALL);
+    assert_eq!(balls.len(), 3);
+    let orders = sea.wait(0.3);
+    // Splashes at the wall, long before the end of their range, the balls
+    // gone.
+    let splashes: Vec<(i32, i32)> = orders
+        .iter()
+        .filter_map(|o| match *o {
+            Order::Place {
+                image: SPLASH,
+                x,
+                y,
+                ..
+            } => Some((x + 6, y + 6)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(splashes.len(), 3, "{orders:?}");
+    for (x, y) in splashes {
+        assert!((195..200).contains(&x) && (0..200).contains(&y), "{x} {y}");
+    }
+    for ball in balls {
+        assert!(orders.contains(&Order::Remove { sprite: ball }), "{ball}");
+    }
+    // Nothing comes round to Bo.
+    sea.wait(2.0);
+    assert!(placed(&sea.log, BLAST).is_empty());
+}
+
+#[test]
+fn the_edges_are_chosen_in_the_lobby_wrapping_by_default() {
+    let manifest = Manifest::read(&pirates("edges", unchanged)).unwrap();
+    let edges = &manifest.offered_settings()[1];
+    assert_eq!(
+        (edges.name.as_str(), edges.label.as_str()),
+        ("edges", "Edges")
+    );
+    let choices: Vec<(&str, &str)> = edges
+        .choices
+        .iter()
+        .map(|c| (c.value.as_str(), c.label.as_str()))
+        .collect();
+    assert_eq!(choices, [("wrap", "Wrap around"), ("walls", "Walls")]);
+    assert_eq!(edges.default, 0);
+}
+
+#[test]
 fn a_sunk_ship_sails_again_when_its_player_wants() {
     let mut sea = Sea::new(&pirates("again", frail), (60, 60));
     let blue = sea.sprite(SHIP_BLUE);
@@ -842,7 +955,7 @@ fn at_scale_4_everything_on_the_display_is_four_times_as_large_and_fast() {
 fn the_size_is_chosen_in_the_lobby_medium_by_default() {
     let manifest = Manifest::read(&pirates("offered", unchanged)).unwrap();
     let offered = manifest.offered_settings();
-    assert_eq!(offered.len(), 1);
+    assert_eq!(offered.len(), 2);
     assert_eq!(offered[0].name, "scale");
     assert_eq!(offered[0].label, "Size");
     let choices: Vec<(&str, &str)> = offered[0]

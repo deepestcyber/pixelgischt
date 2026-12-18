@@ -6,8 +6,9 @@
 --
 -- A ship sails fastest with the wind across, slower before the wind, and
 -- hardly at all into it. The arrow in the top left corner, and on the phones
--- next to the player's ship, shows where the wind blows. Ships and balls
--- leaving the display come back on the other side.
+-- next to the player's ship, shows where the wind blows. As the lobby
+-- chose: ships and balls leaving the display come back on the other side,
+-- or the edges are walls, which stop ships and where balls fall into the sea.
 --
 -- A sunk ship's player chooses on the phone: "respawn" sails again,
 -- "ashore" gives up the seat, and nothing within `rules.decide` seconds goes
@@ -29,6 +30,14 @@ local BALL_SPEED = rules.ball_speed * SCALE
 local RANGE = rules.range * SCALE
 local GUN_SPACING = rules.gun_spacing * SCALE
 local HIT_RADIUS = rules.hit_radius * SCALE
+-- Whether the edges are walls; else the sea wraps around. Between walls a
+-- ship's centre keeps within these, so that its hull and the bar above it
+-- stay on the display.
+local WALLS = pg.settings.edges == "walls"
+local function bounds()
+	local half = SHIP // 2
+	return half, half + 3 * SCALE, pg.width - half, pg.height - half
+end
 
 -- The image `name` at the game's scale; on the phones, at scale 2.
 local function image(name)
@@ -98,12 +107,24 @@ local function centre(ship)
 	return x + SHIP // 2, y + SHIP // 2
 end
 
--- Sends the ship on from its centre x, y by its heading and the wind.
+-- Sends the ship on from its centre x, y by its heading and the wind. At a
+-- wall, it keeps on only along it.
 local function steer(ship, x, y)
 	local d = direction(ship.heading)
 	local angle = d / rules.directions * TAU
 	local v = SPEED * speed(angle)
 	ship.vx, ship.vy = v * math.cos(angle), v * math.sin(angle)
+	if WALLS then
+		local left, top, right, bottom = bounds()
+		x = math.clamp(x, left, right)
+		y = math.clamp(y, top, bottom)
+		if (x <= left and ship.vx < 0) or (x >= right and ship.vx > 0) then
+			ship.vx = 0
+		end
+		if (y <= top and ship.vy < 0) or (y >= bottom and ship.vy > 0) then
+			ship.vy = 0
+		end
+	end
 	ship.course = d
 	ship.knots = v
 	ship.sprite:move(x - SHIP // 2, y - SHIP // 2, ship.vx, ship.vy)
@@ -207,8 +228,8 @@ local function fire(ship, side, now)
 			vx = vx,
 			vy = vy,
 			-- Where it falls into the sea, wrapped onto the display.
-			x = (bx + vx * life) % pg.width,
-			y = (by + vy * life) % pg.height,
+			x = if WALLS then bx + vx * life else (bx + vx * life) % pg.width,
+			y = if WALLS then by + vy * life else (by + vy * life) % pg.height,
 		})
 	end
 end
@@ -258,8 +279,12 @@ local function sink(ship, now, by)
 end
 
 -- The way from a to b across one side of the display, the short way
--- round: what is off one edge comes back on the other.
+-- round: what is off one edge comes back on the other. Between walls,
+-- the straight way.
 local function across(a, b, side)
+	if WALLS then
+		return b - a
+	end
 	return (b - a + side / 2) % side - side / 2
 end
 
@@ -287,6 +312,19 @@ local function wrap(ball)
 	return x, y
 end
 
+-- Whether a ball is still within the walls; one that reached a wall falls
+-- into the sea there.
+local function wall(ball)
+	local bx, by = ball.sprite:position()
+	local x, y = bx + BALL // 2, by + BALL // 2
+	if x >= 0 and x < pg.width and y >= 0 and y < pg.height then
+		return true
+	end
+	ball.sprite:remove()
+	burst("splash", math.clamp(x, 0, pg.width - 1), math.clamp(y, 0, pg.height - 1), 12)
+	return false
+end
+
 -- Balls that hit a ship, or fall into the sea at the end of their range.
 local function fly(now)
 	local flying = {}
@@ -294,6 +332,8 @@ local function fly(now)
 		local hit = false
 		if now >= ball.ends then
 			burst("splash", ball.x, ball.y, 12)
+			hit = true
+		elseif WALLS and not wall(ball) then
 			hit = true
 		else
 			local bx, by = wrap(ball)
@@ -329,18 +369,26 @@ local function sail(ship, dt)
 		ship.heading = (ship.heading + ship.rudder * rules.turn * dt) % TAU
 	end
 	local x, y = centre(ship)
-	-- Off one edge, back on the other.
+	-- Off one edge, back on the other; or stopped at a wall.
 	local half = SHIP // 2
 	local wrapped = false
-	if x < -half then
-		x, wrapped = pg.width + half - 1, true
-	elseif x >= pg.width + half then
-		x, wrapped = -half, true
-	end
-	if y < -half then
-		y, wrapped = pg.height + half - 1, true
-	elseif y >= pg.height + half then
-		y, wrapped = -half, true
+	if WALLS then
+		local left, top, right, bottom = bounds()
+		wrapped = (x < left and ship.vx < 0)
+			or (x > right and ship.vx > 0)
+			or (y < top and ship.vy < 0)
+			or (y > bottom and ship.vy > 0)
+	else
+		if x < -half then
+			x, wrapped = pg.width + half - 1, true
+		elseif x >= pg.width + half then
+			x, wrapped = -half, true
+		end
+		if y < -half then
+			y, wrapped = pg.height + half - 1, true
+		elseif y >= pg.height + half then
+			y, wrapped = -half, true
+		end
 	end
 	local d = direction(ship.heading)
 	local changed = d ~= ship.course

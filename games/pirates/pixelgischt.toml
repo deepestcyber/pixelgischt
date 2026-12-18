@@ -19,7 +19,7 @@ Port and Starboard fire the guns on that side; they need a few seconds to reload
 
 The wind's arrow shows where it blows. You sail fastest with the wind across, slowly before it and hardly at all into it. It turns now and then.
 
-Ships and balls leaving the display come back on the other side.
+Ships and balls leaving the display come back on the other side, unless the lobby chose walls: then the edges stop ships, and balls fall into the sea there.
 
 Sunk: sail again, or go ashore to make room. Your kills count from none again."""
 
@@ -34,6 +34,15 @@ choices = [
   { value = 4, label = "Large" },
 ]
 default = 2
+
+# Chosen in the lobby too: whether the sea wraps around, so that what leaves
+# the display comes back on the other side, or its edges are walls.
+[settings.edges]
+label = "Edges"
+choices = [
+  { value = "wrap", label = "Wrap around" },
+  { value = "walls", label = "Walls" },
+]
 
 # Drawn by draw.py, each at the scales 1, 2 and 4 (NAME_1, NAME_2, NAME_4); the game
 # uses the one chosen in the lobby. Ships and the wind have one frame per

@@ -18,7 +18,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | A third size, Medium by default | done |
-| 2 | Edges: wrap around or walls | open |
+| 2 | Edges: wrap around or walls | done |
 | 3 | Ships that collide sink; protection after setting sail | open |
 | 4 | Power-ups | open |
 | 5 | A colour by chance | open |
@@ -48,7 +48,7 @@ whether that is too fast is for part 5's playing.
 
 ## 2. Edges: wrap around or walls
 
-Status: open
+Status: done
 
 Goal: the sea is a torus or a basin.
 
@@ -58,6 +58,20 @@ Goal: the sea is a torus or a basin.
   as a splash; the chart on the phones shows the walls.
 - Tests where the game has them (helm runs of the script), else a check
   on drydock.
+
+Done: setting `edges`, "Wrap around" (`wrap`, the default) or "Walls"
+(`walls`). Between walls a ship's centre keeps half a hull from each
+edge, and at the top also the height of its bar, which would otherwise
+leave the display; heading into a wall it keeps only the share of its
+speed along it, without being sent on anew each tick, and sails off when
+it turns away. A ball that reaches a wall falls into the sea there; hits
+count the straight way, not round the edges. The instructions say what
+the lobby may choose. The chart on the phones stays as it is: its border
+already reads as an edge. Tests in `crates/helm/tests/pirates.rs`: a ship
+sliding along the right wall and turning off it, the bar at the top
+wall, balls splashing at the wall and none coming round, the setting
+offered. On drydock at Large with walls, the ships stop at the top and
+bottom walls.
 
 ## 3. Ships that collide sink; protection after setting sail
 
