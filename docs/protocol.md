@@ -439,6 +439,27 @@ time a lobby opens for it ([ADR 30](adr/0030-games-on-offer-kept-in-harbour.md))
 | `POST /api/telemetry` | gangway posts the `Telemetry` it got from the captain ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)), as JSON, at most every 5 s: the game loop's last second, each connected phone's last second with its name and last report, each sailor's last watch, the crew's `numbers` as with the statistics, and the last sounding of the display ([ADR 36](adr/0036-the-captain-takes-soundings-of-the-display.md)) or `null`: `{"display":"hall","age":120,"threshold":0.35,"steps":[{"pixels":768,"share":0.97},{"pixels":2048,"share":0.2}],"reach":{"about":1500},"pixels":2073600}`, `age` in seconds as it left the captain, `pixels` the display's, shares from 0 to 1, the steps by size, `reach` `{"less":n}`, `{"about":n}`, `{"all":n}`, `"empty"` (no sailors: none taken, no steps) or `null`. 200; 400 for what does not fit (more than 64 phones or 100 sailors, improper sailor names, player names over 16 characters or with control characters, a sounding with an improper display name, more than 40 steps or a share outside 0 to 1); 403 without a session. harbour keeps only the latest per installation, in memory, and shows it to admins on `/admin/installations/{name}/telemetry`; there is no public read |
 | `GET /stats` | the public page with the statistics; it reloads every 10 s and says so when they are a minute old |
 
+A captain in dev mode, on a game author's own machine, opens a dev route
+instead of logging in ([ADR 42](adr/0042-local-development-through-a-dev-route-on-harbour.md)):
+harbour keeps it in memory only, with no installation, display or key
+behind it. The phones open the page at `/dev/TOKEN`; it posts its offers
+to the route, and the captain fetches them and answers with
+`Authorization: Bearer SECRET`, the secret it got when it opened the
+route. A route is gone once its captain has not asked for offers for a
+minute, when the captain closes it, when harbour starts again, or when an
+admin forbids dev routes in the office; they are forbidden until an admin
+allows them, for the whole harbour.
+
+| Request | Answers |
+| --- | --- |
+| `POST /api/dev` | opens a route: 200 with `{"token":...,"secret":...,"idle":60}`, the token 16 hex digits for the phones, the secret 64 for the captain, `idle` the seconds after which the route is gone without a request for offers; 403 while dev routes are not allowed; 429 when 4 routes from the address or 64 in all are open |
+| `GET /dev/TOKEN` | the page, which finds the route by its path; 404 for a route not open |
+| `GET /api/dev/TOKEN` | `{"name":TOKEN,"title":...,"description":"","dev":true}`, for the page, in the shape of a display's; 404 for a route not open |
+| `POST /api/dev/TOKEN/offer` | as `POST /api/offer/DISPLAY`, but 503 when 8 offers already wait for the route; 429 also after 60 offers to the route within a minute, from all addresses; 404 when the route is not open or closes while the phone waits |
+| `GET /api/dev/TOKEN/dock` | 200 with `{"id":...,"sdp":...,"display":TOKEN}`; 204 when none came in 25 s, or when a newer request for the route took over; 404 for a wrong secret or a route not open. Each request keeps the route open |
+| `POST /api/dev/TOKEN/answer/ID` | 200; 404 for a wrong secret, or when the phone no longer waits or its offer went to another route |
+| `DELETE /api/dev/TOKEN` | closes the route: 200; 404 for a wrong secret or a route not open |
+
 Admins work in harbour's office, the HTML pages under `/admin`, logged in
 with a session cookie; see plan
 [0008](development/0008-harbour-administration-active.md), part 3. For the

@@ -124,6 +124,12 @@
 // buttons as [presses, held], axes as values. Specified in docs/protocol.md.
 const VERSION = 1;
 const display = location.pathname.split("/")[2] || "";
+// On a dev route (ADR 42), /dev/TOKEN, the page talks to a captain in dev
+// mode on a game author's machine instead of a display's.
+const dev = location.pathname.startsWith("/dev/");
+const route = dev
+  ? { offer: "/api/dev/" + encodeURIComponent(display) + "/offer", about: "/api/dev/" + encodeURIComponent(display) }
+  : { offer: "/api/offer/" + encodeURIComponent(display), about: "/api/display/" + encodeURIComponent(display) };
 const $ = (id) => document.getElementById(id);
 const say = (text) => { $("state").textContent = text; };
 
@@ -711,7 +717,7 @@ async function connect() {
   const sdp = pc.localDescription.sdp.split("\r\n")
     .filter((l) => !(l.startsWith("a=candidate:") && l.includes(".local")))
     .join("\r\n");
-  const res = await fetch("/api/offer/" + encodeURIComponent(display), {
+  const res = await fetch(route.offer, {
     method: "POST", body: JSON.stringify({ sdp }),
   });
   if (!res.ok) {
@@ -811,7 +817,8 @@ const ask = (request) => tell({ request });
 // game (ADR 28): for each end the page gets a ticket from harbour, which
 // gangway has harbour redeem.
 let operator = false;
-fetch("/admin/me")
+// A dev route has no installation to end things for.
+if (!dev) fetch("/admin/me")
   .then((r) => r.ok)
   .then((admin) => {
     operator = admin;
@@ -1175,7 +1182,7 @@ function send(input) {
 // This display's title and description, shown as text.
 async function about() {
   try {
-    const r = await fetch("/api/display/" + encodeURIComponent(display));
+    const r = await fetch(route.about);
     if (!r.ok) return;
     place = await r.json();
     document.title = place.title;

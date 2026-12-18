@@ -962,6 +962,7 @@ fn a_request_may_take_so_long_in_all() {
         answer: Duration::from_secs(5),
         dock: Duration::from_secs(5),
         request: Duration::from_millis(500),
+        ..Timing::default()
     };
     let (base, session) = start_with(timing, Limits::default(), false);
     // A client that sends its body slowly, or not at all.

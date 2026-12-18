@@ -19,6 +19,7 @@
 pub mod admins;
 pub mod config;
 pub mod db;
+pub mod dev;
 pub mod displays;
 pub mod games;
 pub mod http;
@@ -86,6 +87,9 @@ pub struct Timing {
     /// A request in all, its body and its wait included; past that it
     /// gets 408. Longer than the other two.
     pub request: Duration,
+    /// A dev route without a request for offers from its captain, until it
+    /// is gone (ADR 42); longer than `dock`.
+    pub dev_idle: Duration,
 }
 
 impl Default for Timing {
@@ -94,6 +98,7 @@ impl Default for Timing {
             answer: Duration::from_secs(15),
             dock: Duration::from_secs(25),
             request: Duration::from_secs(60),
+            dev_idle: Duration::from_secs(60),
         }
     }
 }
@@ -111,6 +116,14 @@ pub struct Limits {
     pub offers: usize,
     /// Requests at once, all together.
     pub requests: usize,
+    /// Dev routes open at once, all together (ADR 42).
+    pub dev_routes: usize,
+    /// Dev routes open at once from one address.
+    pub dev_per_address: usize,
+    /// Offers waiting for a dev route's captain: a developer's few phones.
+    pub dev_pending: usize,
+    /// Offers to one dev route in [`OFFER_WINDOW`], from all addresses.
+    pub dev_offers: usize,
 }
 
 impl Default for Limits {
@@ -119,6 +132,10 @@ impl Default for Limits {
             pending: 32,
             offers: 128,
             requests: 256,
+            dev_routes: 64,
+            dev_per_address: 4,
+            dev_pending: 8,
+            dev_offers: 60,
         }
     }
 }
@@ -191,6 +208,8 @@ struct Logbook {
     login: login::Login,
     /// Where each installation's captain takes sailors, as it said last.
     crews: HashMap<Id, String>,
+    /// The dev routes (ADR 42).
+    dev: dev::Routes,
 }
 
 impl Logbook {
@@ -238,6 +257,7 @@ impl Harbour {
     pub fn new(settings: Settings, db: Database) -> Result<Arc<Harbour>, displays::DisplayError> {
         let state = Logbook {
             displays: displays::homes(&db)?,
+            dev: dev::load(&db).map_err(db::DbError::from)?,
             ..Logbook::default()
         };
         Ok(Arc::new(Harbour {
@@ -346,6 +366,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/operator", post(operator))
         .route("/stats", get(stats_page))
         .merge(pages::routes())
+        .merge(dev::routes())
 }
 
 /// The list of displays, with their titles.

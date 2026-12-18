@@ -23,6 +23,18 @@
 </details>
 <h2>Games</h2>
 <p><a href="/admin/games" role="button" class="secondary">Games on offer</a></p>
+<article class="card">
+<header>Dev routes</header>
+{%- if dev %}
+<p>Game authors may play their games in development from their phones through this harbour, with <code>shipyard</code> on their own machine. {% match dev_open %}{% when 0 %}None open now{% when 1 %}1 open now{% when n %}{{ n }} open now{% endmatch %}.</p>
+{%- else %}
+<p>Game authors cannot play their games in development through this harbour.</p>
+{%- endif %}
+<form method="post" action="/admin/dev">
+<input type="hidden" name="dev" value="{% if dev %}no{% else %}yes{% endif %}">
+<button class="secondary">{% if dev %}Forbid them{% else %}Allow them{% endif %}</button>
+</form>
+</article>
 <h2>You and the others</h2>
 <nav class="links">
 <a href="/admin/admins" role="button" class="secondary">Admins</a>

@@ -154,6 +154,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             post(set_figurehead),
         )
         .route("/admin/installations/{name}/own", post(set_own))
+        .route("/admin/dev", post(set_dev))
         .route("/admin/games", get(games_page).post(add_game))
         .route("/admin/games/{id}/load", post(load_game))
         .route("/admin/games/{id}/icon", get(game_icon))
@@ -786,6 +787,29 @@ async fn set_own(
     .await
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DevForm {
+    /// `yes` to allow dev routes; anything else forbids them.
+    dev: String,
+}
+
+/// Allows dev routes on this harbour (ADR 42), or forbids them and closes
+/// those open.
+async fn set_dev(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<DevForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match harbour.allow_dev_routes(form.dev == "yes") {
+            Ok(()) => Reply::see_other("/admin"),
+            Err(e) => trouble(e),
+        }
+    })
+    .await
+}
+
 async fn admins_page(State(harbour): State<Arc<Harbour>>, session: Session) -> Reply {
     as_admin(&harbour, session, |harbour, admin| {
         admins_list(harbour, admin, 200, "", "")
@@ -1000,6 +1024,9 @@ struct HomePage<'a> {
     installations: Vec<InstallationCard>,
     /// The name of a new installation, as entered.
     name: &'a str,
+    /// Whether dev routes are allowed, and how many are open (ADR 42).
+    dev: bool,
+    dev_open: usize,
 }
 
 /// The front page: the installations, the way to the admins and to the
@@ -1023,6 +1050,7 @@ fn home_page(harbour: &Harbour, admin: &Admin, status: u16, message: &str, name:
             displays: shown.iter().filter(|d| d.installation == *id).count(),
         })
         .collect();
+    let (dev, dev_open) = harbour.dev_routes();
     Reply::page(
         status,
         &HomePage {
@@ -1031,6 +1059,8 @@ fn home_page(harbour: &Harbour, admin: &Admin, status: u16, message: &str, name:
             admin: &admin.name,
             installations,
             name,
+            dev,
+            dev_open,
         },
     )
 }

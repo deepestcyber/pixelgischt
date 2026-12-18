@@ -1308,3 +1308,38 @@ fn admins_allow_own_games_and_block_sources() {
     assert_eq!(post(&own_url, Some(&session), "own=no").status, 303);
     assert_eq!(listed(&base, &token)["own"], false);
 }
+
+#[test]
+fn admins_allow_dev_routes_for_the_whole_harbour() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let dev_url = format!("{base}/admin/dev");
+    let open = || agent().post(&format!("{base}/api/dev")).send("").unwrap();
+    // Nobody but admins.
+    assert_eq!(post(&dev_url, None, "dev=yes").status, 403);
+    // Off at first.
+    let page = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(
+        page.contains("cannot play their games in development"),
+        "{page}"
+    );
+    assert_eq!(open().status().as_u16(), 403);
+    let allowed = post(&dev_url, Some(&session), "dev=yes");
+    assert_eq!(allowed.status, 303);
+    assert_eq!(allowed.location.as_deref(), Some("/admin"));
+    let mut opened = open();
+    assert_eq!(opened.status().as_u16(), 200);
+    let token =
+        serde_json::from_str::<serde_json::Value>(&opened.body_mut().read_to_string().unwrap())
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let page = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(page.contains("1 open now"), "{page}");
+    assert!(page.contains("Forbid them"), "{page}");
+    // Forbidden again: the open route closes.
+    assert_eq!(post(&dev_url, Some(&session), "dev=no").status, 303);
+    assert_eq!(get(&format!("{base}/dev/{token}"), None).status, 404);
+    assert_eq!(open().status().as_u16(), 403);
+}

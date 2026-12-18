@@ -21,7 +21,17 @@ the internet it sits behind a reverse proxy, which does three things for it:
   does not, and needs `request_buffers`.
 
 A captain's `GET /api/dock` waits up to 25 s for an offer, so the proxy's
-read timeout has to be longer than that; nginx's default of 60 s is.
+read timeout has to be longer than that; nginx's default of 60 s is. The
+same holds for a dev route's `GET /api/dev/TOKEN/dock`.
+
+Dev routes ([ADR 42](adr/0042-local-development-through-a-dev-route-on-harbour.md))
+let game authors play their games in development from their phones
+through harbour, with no account. They are off until an admin allows them
+on the office's front page; forbidding them closes those open. While they
+are allowed, anyone may open a route, within the limits of the
+[protocol](protocol.md): routes per address and in all, offers waiting per
+route, and the offers per address that hold for displays too, counted
+from `X-Forwarded-For` behind the proxy like those.
 
 ## nginx
 

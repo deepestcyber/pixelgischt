@@ -19,7 +19,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | ADR 42 accepted | done |
-| 2 | Dev routes in harbour, allowed in the office | open |
+| 2 | Dev routes in harbour, allowed in the office | done |
 | 3 | The captain's dev mode | open |
 | 4 | shipyard, the launcher, with a QR code | open |
 | 5 | The page on a dev route: notice and restart button | open |
@@ -38,7 +38,7 @@ Done: accepted on 2026-12-18 as written; the launcher's name stays
 
 ## 2. Dev routes in harbour, allowed in the office
 
-Status: open
+Status: done
 
 Goal: harbour opens, serves and closes dev routes, while an admin allows
 them.
@@ -58,6 +58,18 @@ them.
 - Tests: allowed and not, opening, serving, offer and answer through,
   the secret checked, the lifetime, each limit, switching off closes.
   `protocol.md` and `harbour.md` say it.
+
+Done in `crates/harbour/src/dev.rs`. The switch is a row of a new table
+`options` (migration 9), on the office's front page. The routes are
+`POST /api/dev`, `GET /dev/TOKEN`, `GET /api/dev/TOKEN` (the page's
+description of the route), `POST /api/dev/TOKEN/offer`,
+`GET /api/dev/TOKEN/dock`, `POST /api/dev/TOKEN/answer/ID` and
+`DELETE /api/dev/TOKEN`, the last three with the secret as bearer. Limits
+(in `Limits`): 64 routes, 4 per address, 8 offers waiting and 60 offers a
+minute per route, besides the 128 a minute per address of the displays;
+`Timing::dev_idle` is the minute. The page posts to the route and asks
+the route for its description when its path starts with `/dev/`, and asks
+for no operator ticket there; its notice and restart button are part 5.
 
 ## 3. The captain's dev mode
 

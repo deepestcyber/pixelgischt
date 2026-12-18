@@ -47,6 +47,9 @@ in.
 - Games drop sprites: `s:expire(seconds, "drop")`, `s:animate(fps,
   "drop")` and `pg.stamp{ ... }` leave a sprite on the display, drawn
   once and never wiped, until the fog or another sprite takes it.
+- harbour: dev routes, through which game authors play their games in
+  development from their phones, with no account; off until an admin
+  allows them in the office, for the whole harbour.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

@@ -98,6 +98,12 @@ const MIGRATIONS: &[&str] = &[
     // 8: each game's version, from its manifest when it was loaded last
     // (ADR 35, plan 0020 part 3); none when it gives none.
     "ALTER TABLE games ADD COLUMN version TEXT;",
+    // 9: options of the whole harbour, by name, such as whether dev routes
+    // are allowed (ADR 42, plan 0023 part 2).
+    "CREATE TABLE options (
+        name TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +202,7 @@ mod tests {
                 "displays",
                 "games",
                 "installations",
+                "options",
                 "sessions"
             ]
         );
