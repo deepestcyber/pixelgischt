@@ -21,7 +21,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | The manifest reads `version` and `changelog` | done |
 | 2 | The phones show them | done |
 | 3 | harbour's office shows them | done |
-| 4 | Pirates and Tracer get a version and a changelog; docs | open |
+| 4 | Pirates and Tracer get a version and a changelog; docs | done |
 
 ## 1. The manifest reads `version` and `changelog`
 
@@ -94,10 +94,17 @@ with a changelog is tried too.
 
 ## 4. Pirates and Tracer get a version and a changelog; docs
 
-Status: open
+Status: done
 
 Goal: the shipped games show how it is done.
 
 - `version` and `CHANGELOG.md` for the shipped games.
 - `docs/games/interface.md` ("Files", "Limits"), `docs/protocol.md`
   (`About`), CHANGELOG under `Added`.
+
+Done: Tracer, Pixel Pirates and Irrpixel are at `0.1.0`, each with a
+`CHANGELOG.md` saying what it has; a test checks that each shipped game's
+changelog has a section for its version. `interface.md` has both fields
+and their limits, `protocol.md` the fields of `About`, the changelog
+asked for and its answer. The page was checked by the tests and
+`node --check`, not yet in a browser.

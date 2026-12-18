@@ -8,6 +8,8 @@ late = true
 # test pattern is its icon too.
 description = "A test pattern crosses the display and bounces off its edges. Any player can send it back the way it came."
 authors = ["kratenko"]
+version = "0.1.0"
+changelog = "CHANGELOG.md"
 icon = "pattern.png"
 instructions = """
 Tap anywhere on your phone: the pattern turns round.

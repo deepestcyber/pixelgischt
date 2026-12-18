@@ -35,6 +35,9 @@ in.
   admin allows it for the installation; admins block owners or single
   repositories in the office. Every game from GitHub shows where it
   comes from, on the phones and on harbour's public page.
+- A game's manifest may give its version and name a changelog; the
+  phones show the version and, behind "What's new", the changelog, and
+  harbour's office shows the version. The shipped games have both.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

@@ -9,6 +9,8 @@ players = [1, 1]
 # icon is drawn by draw.py.
 description = "Find the way out of a dark maze, new every game. You see only around you and your torches, and the fog takes what you saw."
 authors = ["kratenko"]
+version = "0.1.0"
+changelog = "CHANGELOG.md"
 icon = "icon.png"
 instructions = """
 Walk with the eight arrows, held.

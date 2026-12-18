@@ -17,6 +17,8 @@ players = [1, 8]
 late = true
 description = "A test pattern crosses the display; every press sends it back."
 authors = ["Anna", "Bo"]
+version = "1.2.0"
+changelog = "CHANGELOG.md"
 instructions = """
 Press anywhere to turn the pattern round.
 
@@ -53,10 +55,18 @@ frames = 4
 - `icon`: a PNG within the game, square, 8 to 64 pixels a side, at most
   16 KiB. It is shown scaled up by whole multiples without smoothing, so
   pixel art stays sharp.
+- `version`: the game's version as you count, such as `1.2.0`: 1 to 32
+  letters, digits, `.`, `-` and `+`. The phones show it on the game's
+  page, harbour's office beside the commit.
+- `changelog`: a text file within the game saying what changed, such as
+  `CHANGELOG.md`: UTF-8, at most 16 KiB, no control characters but line
+  breaks and tabs. The phones show it as it is written, behind "What's
+  new" on the game's page, and fetch it only then.
 
   Text is plain: no markup, no links, no control characters but the line
-  breaks of the instructions; spaces at the ends are trimmed. All four may
-  be left out.
+  breaks of the instructions and the changelog, and the changelog's tabs;
+  spaces at the ends are trimmed. Markdown in a changelog shows as
+  written. All six may be left out.
 - `images`: each by the name the script uses. `file` is a PNG; with
   `frames` greater than 1 the PNG holds the frames side by side, all of the
   same width. Fully transparent pixels are not drawn. With `phone = true`
@@ -369,6 +379,7 @@ figurehead starts anew.
 | Description, instructions | 280, 2000 characters |
 | Authors | 8, each 64 characters |
 | Icon | 8 to 64 pixels a side, square, 16 KiB |
+| Version, changelog | 32 characters, 16 KiB |
 
 An error raised in the script fails the game too.
 

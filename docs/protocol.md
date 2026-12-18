@@ -255,7 +255,7 @@ which gangway turns the phones' state into input; then
 | `Controller` | `controller: Controller`, `pictures: Vec<Picture>` | The controller of the game running ([game interface](games/interface.md#the-controller)), with the images the phones may show (`name`, `frames`, the PNG file's bytes): at start, and again whenever a game starts. |
 | `Rig` | `Rig` | What the game set on the controllers, all of it: the layout for everyone and for single players, the settings for everyone and for single players. After each `Controller`, and whenever it changes. |
 | `Status` | `Status { display, games, phase, queue, others, bringing, own }` | The state of play (plan 0005 part 4): the display the crew draws on, the games on offer (`id`, `name`, `players: [fewest, most]`, `late`, `settings`: each `{ name, label, choices: [{ value, label }], default }`, the default an index into the choices, `source`: `owner/repo[/path]@` and the first seven characters of the commit loaded, or none for a game from a directory), the phase: `Free`; `Lobby { game, display, opener, seats, invited, settings }`, `invited` the last game's players for whom seats are kept, `settings` the index of the choice of each setting by its name; `Running { game, display, seats, waiting }`, `waiting` those waiting for a seat, first first; `Over { game, display, seats, outcome }`; and the lobbies waiting for the next game, `Waiting { game, display, opener, seats, settings }`. `others`: the games not on offer that the lobby, the game or the queue plays, as the games on offer are written: those players brought, whose id is their reference at its commit (the only ids with a `/`), and those gone from the offer. `bringing`: the games players are bringing, `{ player, reference, failed }`, `failed` none while it loads, else why it was refused or did not load, kept until the player does something else. `own`: whether players may bring games. Seats as `{ number, name }` in the order they came. At start, and whenever it changes. |
-| `About` | `Vec<(String, About)>` | What each game says of itself ([ADR 35](adr/0035-games-describe-themselves-in-their-manifest.md)), by its id: `description`, `authors`, `instructions` and the icon's PNG file, if any, from the manifest of the game the captain loaded. The games on offer and one that runs but is no longer offered. At start, and whenever the games on offer change. |
+| `About` | `Vec<(String, About)>` | What each game says of itself ([ADR 35](adr/0035-games-describe-themselves-in-their-manifest.md)), by its id: `description`, `authors`, `instructions`, the icon's PNG file, the `version` and the `changelog`, each if any, from the manifest of the game the captain loaded. The games on offer and one that runs but is no longer offered. At start, and whenever the games on offer change. |
 | `Stats` | `Stats { display, game, source, sailors, totals }` | The sailors' statistics ([ADR 21](adr/0021-sailor-statistics-self-reported-summed-by-the-captain.md)), which gangway passes to harbour: the display's name, the name of the game running (none while nothing runs) and its source, as in `Status`, per sailor logged in `{ name, since, pixels_per_second, bytes_per_second, sprites }`, `since` in seconds since the Unix epoch and the rates over the last 10 seconds, and the totals per name over all stays `{ name, pixels, bytes, first, last }`, the most pixels first. At most 100 sailors and 200 totals. Once there are any, and every 2 seconds while they change. |
 
 gangway holds at most 64 phones; further offers get no answer. A phone
@@ -298,7 +298,10 @@ opened by the page, with JSON messages
   (`POST /api/operator`) and only then sends `End` to the captain; only a
   ticket of harbour's form, 64 lower-case hex digits, goes there, and at
   most 5 a connection. A plain
-  `{"request":"end"}` is ignored. Once welcomed, the page reports what it
+  `{"request":"end"}` is ignored. The page asks for a game's changelog
+  with `{"changelog":"7"}`, when the player wants to read it; gangway
+  answers `{"changelog":{"game":"7","text":"..."}}`, or nothing for a game
+  without one. Once welcomed, the page reports what it
   measured about itself every 2 seconds
   ([ADR 34](adr/0034-input-telemetry-along-the-whole-path.md)):
   `{"report":{"frames":59.8,"sent":58.5,"buffered":0,"rtt":12.5,"hidden":false}}`,
@@ -322,10 +325,11 @@ opened by the page, with JSON messages
     page shows the controller only to a player seated in the game running;
     everyone else sees the games, the lobby, the game being played or its
     end.
-  - `{"about":[{"game":"7","description":"...","authors":["Anna"],"instructions":"...","icon":{"size":1234}}]}`:
+  - `{"about":[{"game":"7","description":"...","authors":["Anna"],"instructions":"...","icon":{"size":1234},"version":"1.2.0","changelog":true}]}`:
     what each game says of itself, from the captain's `About`, after the
     welcome and when it changes, not with each `status` or `game`;
-    `icon` is `null` for a game without one. Each icon follows in binary
+    `icon` and `version` are `null` for a game without one; `changelog`
+    says only whether it has one, which comes when asked for. Each icon follows in binary
     messages like a picture's, named `icon:` and the game's id; no
     picture's name has a colon. Icons still waiting when it changes are
     not sent.

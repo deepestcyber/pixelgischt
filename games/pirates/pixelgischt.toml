@@ -9,6 +9,8 @@ late = true
 # icon is drawn by draw.py.
 description = "Up to eight sailing ships fight in the fog of the display. Sail with the wind, fire broadsides, sink the others. Come and go at any time."
 authors = ["kratenko"]
+version = "0.1.0"
+changelog = "CHANGELOG.md"
 icon = "icon.png"
 instructions = """
 Steer by turning your phone like a wheel, or with the rudder buttons if it has no motion sensor.

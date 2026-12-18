@@ -1235,6 +1235,10 @@ mod tests {
             assert!(!about.instructions.is_empty(), "{game}");
             assert!(!about.instructions.starts_with('\n'), "{game}");
             assert!(about.icon.is_some(), "{game}");
+            // Each says its version and what changed in it.
+            let version = about.version.expect("a version");
+            let changelog = about.changelog.expect("a changelog");
+            assert!(changelog.contains(&format!("## {version}")), "{game}");
         }
     }
 
