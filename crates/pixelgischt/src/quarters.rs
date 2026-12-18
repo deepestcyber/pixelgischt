@@ -144,6 +144,8 @@ pub struct Status {
     pub others: Vec<Offering>,
     /// The games players are bringing.
     pub bringing: Vec<Bringing>,
+    /// Whether players may bring their own games here (ADR 40).
+    pub own: bool,
 }
 
 impl Default for Status {
@@ -155,6 +157,7 @@ impl Default for Status {
             queue: Vec::new(),
             others: Vec::new(),
             bringing: Vec::new(),
+            own: false,
         }
     }
 }
@@ -241,6 +244,7 @@ mod tests {
                 reference: "anna/games/race@main".into(),
                 failed: Some("not found".into()),
             }],
+            own: true,
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &status).unwrap();

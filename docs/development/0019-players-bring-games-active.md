@@ -117,7 +117,7 @@ not on offer, such as brought ones, which part 2 had missed.
 
 ## 4. The phone: bring a game, see it load or why not
 
-Status: open
+Status: completed
 
 Goal: bringing a game is a field and a button.
 
@@ -127,6 +127,17 @@ Goal: bringing a game is a field and a button.
 - The lobby and the game running show their source.
 - Tests: the messages to and from the phone; the page's script checked
   as far as the tests reach it.
+
+Done: `Status` gains `own`, so phones know whether to offer the field.
+Below the games on offer, and below those to queue for, a field and
+"Bring"; while it loads "Loading …"; a reason in yellow when it did not
+load, the reference kept in the field. Refusals the quartermaster makes
+at once (not allowed, improper, blocked) land in `bringing` too, so the
+phone shows them. Games not on offer (`others`) are found for the lobby,
+the game running, the queue and the instructions; every game in a list
+and on its page says "from <source>". The tests check the messages, the
+status JSON and that the page holds the parts; the script passes
+`node --check`. It was not run in a browser yet: that is part 5's check.
 
 ## 5. Docs, changelog and a check on the real display
 

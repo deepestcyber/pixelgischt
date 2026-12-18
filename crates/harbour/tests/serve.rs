@@ -122,6 +122,13 @@ fn serves_the_page_and_the_titles_of_the_displays_entered() {
         "const ICON = \"icon:\"",
         "id=\"help\"",
         "id=\"rules\"",
+        // Games players bring (ADR 40): the request, where they load, the
+        // games played that are not on offer, where each comes from.
+        "ask({ bring: reference })",
+        "status.bringing",
+        "status.own",
+        "status.others",
+        "g.source",
     ] {
         assert!(page.contains(part), "{part}");
     }

@@ -2401,7 +2401,12 @@ mod tests {
             send.send(request(1, Request::Bring("anna/games/race".into())))
                 .unwrap();
             thread::sleep(Duration::from_millis(200));
-            assert!(notice.read().status.bringing.is_empty());
+            // The player reads why.
+            let told = notice.read().status.bringing.clone();
+            assert_eq!(
+                told[0].failed.as_deref(),
+                Some("players bring no games of their own here")
+            );
             stowage.list(Games {
                 version: "1".into(),
                 own: true,

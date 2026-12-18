@@ -521,10 +521,25 @@ impl Quarters {
         if self.placed(player) {
             return Err("seated already".into());
         }
+        // Why not, for the player to read too.
+        let refused = |q: &mut Quarters, why: String| {
+            q.bringing.insert(
+                player,
+                Bringing {
+                    player,
+                    reference: text.trim().to_string(),
+                    failed: Some(why.clone()),
+                },
+            );
+            Err(why)
+        };
         if let Some(why) = refusal(self.own, &self.blocked, text) {
-            return Err(why);
+            return refused(self, why);
         }
-        let reference = Reference::parse(text.trim())?;
+        let reference = match Reference::parse(text.trim()) {
+            Ok(reference) => reference,
+            Err(why) => return refused(self, why),
+        };
         self.bringing.insert(
             player,
             Bringing {
@@ -1073,6 +1088,7 @@ impl Quarters {
                 .map(|b| b.offering.clone())
                 .collect(),
             bringing: self.bringing.values().cloned().collect(),
+            own: self.own,
         }
     }
 }
@@ -2035,6 +2051,7 @@ mod tests {
     #[test]
     fn games_are_brought_only_where_allowed_and_not_from_what_is_blocked() {
         let (mut q, t) = quarters();
+        assert!(!q.status().own);
         assert_eq!(
             q.request(1, bring("anna/games/race"), t),
             Err("players bring no games of their own here".into())
@@ -2049,8 +2066,19 @@ mod tests {
             assert!(refused.contains(says), "{refused}");
         }
         assert!(q.take_loads().is_empty());
+        // The player reads why, with what they gave.
+        let told = &q.status().bringing[0];
+        assert_eq!(told.reference, "anna/..");
+        assert!(
+            told.failed
+                .as_deref()
+                .unwrap()
+                .contains("not a repository name")
+        );
+        assert!(q.status().own);
         q.request(1, bring("cy/racing"), t).unwrap();
         assert_eq!(q.take_loads().len(), 1);
+        assert_eq!(q.status().bringing[0].failed, None);
     }
 
     #[test]

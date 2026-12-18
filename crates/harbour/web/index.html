@@ -59,6 +59,7 @@
     border-bottom: var(--line) solid var(--forest); }
   #screen .row span { flex: 1; }
   #screen .note { color: var(--sage); font-size: 14px; }
+  #screen .warn { color: var(--yellow); overflow-wrap: anywhere; }
   #screen .about { white-space: pre-wrap; overflow-wrap: anywhere; }
   #screen button, #leave { font: 700 16px "Hack", monospace; padding: 10px 16px; border: var(--line) solid var(--primary);
     border-radius: 0; background: var(--primary); color: var(--dark); }
@@ -828,7 +829,7 @@ function rules() {
   if (!instructions || !playing()) reading = false;
   $("rules").style.display = reading ? "block" : "none";
   if (!reading) return;
-  const g = status.games.find((g) => g.id === running.game);
+  const g = status.games.concat(status.others).find((g) => g.id === running.game);
   const back = el("button", "Back to the game");
   back.onclick = () => { reading = false; rules(); };
   $("rules").replaceChildren(el("h1", g ? g.name : "How to play"), el("div", instructions, "about"), back);
@@ -886,6 +887,10 @@ function people(phase, opener) {
   return box;
 }
 
+// The reference typed for a game to bring (ADR 40), kept while the screen
+// is drawn anew.
+let bringing = "";
+
 // What the player sees when not at the controller: the games on offer, the
 // lobby, the game others play, its end.
 function screen() {
@@ -895,7 +900,8 @@ function screen() {
   $("corner").style.display = show ? "none" : "flex";
   if (!show) return;
   const phase = status.phase;
-  const games = Object.fromEntries(status.games.map((g) => [g.id, g]));
+  // On offer, or played without being on offer, such as games brought.
+  const games = Object.fromEntries(status.games.concat(status.others).map((g) => [g.id, g]));
   const game = (id) => games[id] || { name: id, players: [1, 1], late: false };
   const range = (g) => g.players[0] === g.players[1] ? g.players[0] + " players"
     : g.players[0] + "–" + g.players[1] + " players";
@@ -915,6 +921,7 @@ function screen() {
     const text = el("div", g.name);
     if (described(g).description) text.append(el("div", described(g).description, "note"));
     text.append(el("div", range(g), "note"));
+    if (g.source) text.append(el("div", "from " + g.source, "note"));
     what.append(icon(g.id, 64), text);
     return what;
   };
@@ -926,6 +933,7 @@ function screen() {
     const d = described(g);
     if (d.description) out.push(el("div", d.description, "about"));
     if (d.authors.length) out.push(el("div", "by " + d.authors.join(", "), "note"));
+    if (g.source) out.push(el("div", "from " + g.source, "note"));
     return out;
   };
   const howTo = (g) => {
@@ -940,9 +948,38 @@ function screen() {
     }
     if (!status.games.length) parts.push(el("div", "No games on offer.", "note"));
   };
+  // A game of the player's own, from GitHub (ADR 40): loading, why it did
+  // not load, a field for it.
+  const bring = () => {
+    const mine = status.bringing.find((b) => b.player === player);
+    if (mine && !mine.failed) {
+      parts.push(el("div", "Loading " + mine.reference + "…", "note"));
+      return;
+    }
+    if (!status.own) return;
+    parts.push(el("div", "Or bring one from GitHub: owner/repo, a directory in it, @ a branch, tag or commit.", "note"));
+    if (mine) parts.push(el("div", mine.reference + " did not load: " + mine.failed, "warn"));
+    const row = el("div", undefined, "row");
+    const field = el("input");
+    field.placeholder = "owner/repo/path@main";
+    field.autocapitalize = "none";
+    field.spellcheck = false;
+    field.value = bringing || (mine ? mine.reference : "");
+    field.oninput = () => { bringing = field.value; };
+    const go = el("button", "Bring");
+    go.onclick = () => {
+      const reference = field.value.trim();
+      if (!reference) return;
+      bringing = "";
+      ask({ bring: reference });
+    };
+    row.append(field, go);
+    parts.push(row);
+  };
   if (phase === "free") {
     parts.push(el("h1", "Pick a game"));
     offer("Open", (g) => ({ open: g.id }));
+    bring();
   } else if (phase.lobby) {
     const l = phase.lobby, g = { id: l.game, ...game(l.game) };
     parts.push(...heading(g, g.name), el("div", range(g) + ", gathering " + at(l.display), "note"));
@@ -1022,6 +1059,7 @@ function screen() {
     if (!placed && status.queue.length < 8) {
       parts.push(el("div", "Open one for after this game, here:", "note"));
       offer("Queue", (g) => ({ open: g.id }));
+      bring();
     } else if (!status.queue.length) {
       parts.push(el("div", "Nobody waits.", "note"));
     }
