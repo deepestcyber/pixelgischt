@@ -22,7 +22,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Ships that collide sink; protection after setting sail | done |
 | 4 | Power-ups | done |
 | 5 | A colour by chance | done |
-| 6 | Instructions, version, check on drydock | open |
+| 6 | Instructions, version, check on drydock | in progress |
 
 ## 1. A third size, Medium by default
 
@@ -161,7 +161,7 @@ twelve games not all alike, so the helm's Luau does not seed alike.
 
 ## 6. Instructions, version, check on drydock
 
-Status: open
+Status: in progress
 
 Goal: players know the new rules, and it plays well.
 
@@ -170,3 +170,17 @@ Goal: players know the new rules, and it plays well.
 - A `version` and `CHANGELOG.md` entry, if plan 0020 is done by then.
 - Play it on drydock with fog at every size and setting; tune the
   numbers in `rules.luau`.
+
+So far: the instructions name the lobby's choices, the colour by
+chance, the edges, the power-ups, ramming and the protection. Version
+0.2.0 with its entry in `games/pirates/CHANGELOG.md`, and the root
+changelog's line on the games says what Pixel Pirates offers. Played on
+drydock with fog 3 and four sailors, four players steering and firing
+at random through the input port, a minute each: Small with wrap and
+few, Medium with walls and many, Large with wrap and many. Everything
+showed and nothing failed; at Large ships sank, took crates and rammed.
+At Small on 1920x1080 random steering met nobody in a minute, which
+says little about real players.
+
+Open: playing it with people on phones, and tuning `rules.luau` from
+that (crate numbers, repair, the radius for ramming, the protection).

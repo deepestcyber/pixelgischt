@@ -30,7 +30,9 @@ in.
 - harbour: serves the phones' web app, the installations' public pages
   and statistics, and the office where admins keep installations,
   displays and the games on offer, which the captain loads from GitHub.
-- Games: Tracer, Pixel Pirates and Irrpixel.
+- Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
+  three sizes, with edges that wrap around or walls, ramming and crates
+  with power-ups, all chosen in the lobby.
 - Players bring their own games from GitHub on the phone, where an
   admin allows it for the installation; admins block owners or single
   repositories in the office. Every game from GitHub shows where it

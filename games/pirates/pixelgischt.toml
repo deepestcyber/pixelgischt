@@ -9,10 +9,12 @@ late = true
 # icon is drawn by draw.py.
 description = "Up to eight sailing ships fight in the fog of the display. Sail with the wind, fire broadsides, sink the others. Come and go at any time."
 authors = ["kratenko"]
-version = "0.1.0"
+version = "0.2.0"
 changelog = "CHANGELOG.md"
 icon = "icon.png"
 instructions = """
+The lobby chooses the size of everything on the display, whether its edges wrap around or are walls, and how many power-ups drift up. You get a colour by chance and keep it for the game.
+
 Steer by turning your phone like a wheel, or with the rudder buttons if it has no motion sensor.
 
 Port and Starboard fire the guns on that side; they need a few seconds to reload.
