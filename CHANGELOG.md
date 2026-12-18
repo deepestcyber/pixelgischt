@@ -31,6 +31,10 @@ in.
   and statistics, and the office where admins keep installations,
   displays and the games on offer, which the captain loads from GitHub.
 - Games: Tracer, Pixel Pirates and Irrpixel.
+- Players bring their own games from GitHub on the phone, where an
+  admin allows it for the installation; admins block owners or single
+  repositories in the office. Every game from GitHub shows where it
+  comes from, on the phones and on harbour's public page.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

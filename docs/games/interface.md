@@ -454,5 +454,24 @@ The captain waits for a display: in the office, add `drydock` at
 `/admin/games`, such as `deepestcyber/pixelgischt/games/tracer@main`, and
 pick a figurehead on the installation's page.
 
+Players may also bring a game of their own, where an admin allows it on
+the installation's page in the office
+([ADR 40](../adr/0040-players-bring-their-own-games.md)). On the phone,
+below the games on offer, they enter its GitHub reference,
+`owner/repo[/path][@ref]`, such as `anna/games/race@main`, and tap
+"Bring". The captain loads it as it loads harbour's games, with the same
+limits, and opens its lobby with them as its opener, or queues it while
+another game is open; when it does not load, the phone says why. A game
+brought is played at the commit it loaded and is never on offer: once its
+lobby, game or place in the queue is over, it is gone. Admins block
+owners or single repositories at `/admin/games#blocked`. Every game from
+GitHub shows where it comes from, on the phones and on harbour's public
+page, as `owner/repo[/path]@` and the first seven characters of its
+commit.
+
+To try a game of your own before anyone enters it: push it to a public
+repository, allow own games for your installation, and bring it from the
+phone.
+
 A phone needs harbour over HTTPS, so for phones harbour runs on a server
 behind a reverse proxy (`nixosModules.harbour` in `flake.nix`).

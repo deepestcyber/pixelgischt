@@ -17,6 +17,9 @@ pub const MAX_TOTALS: usize = 200;
 /// The longest name of a display or a game that is sent along, in bytes.
 pub const MAX_LABEL: usize = 64;
 
+/// The longest source of a game that is sent along, in bytes.
+pub const MAX_SOURCE: usize = 256;
+
 /// Sailors refused for their version that are sent along, at most.
 pub const MAX_REFUSED: usize = 50;
 
@@ -127,6 +130,13 @@ impl Stats {
         if labels.into_iter().any(|label| label.len() > MAX_LABEL) {
             return Err(format!("a display or game name over {MAX_LABEL} bytes"));
         }
+        if let Some(source) = &self.source
+            && (source.len() > MAX_SOURCE || source.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "a source over {MAX_SOURCE} bytes or with control characters"
+            ));
+        }
         let names = self.sailors.iter().map(|s| &s.name);
         let names = names.chain(self.totals.iter().map(|t| &t.name));
         for name in names.chain(self.refused.iter().map(|r| &r.name)) {
@@ -181,7 +191,7 @@ mod tests {
         let stats = Stats {
             display: "hall".into(),
             game: Some("Pixel Pirates".into()),
-            source: None,
+            source: Some("anna/games/pirates@0123456".into()),
             sailors: vec![sailor("anna")],
             totals: vec![total("anna"), total("bo")],
             numbers: Numbers {
@@ -230,6 +240,14 @@ mod tests {
             },
             Stats {
                 game: Some("g".repeat(MAX_LABEL + 1)),
+                ..stats.clone()
+            },
+            Stats {
+                source: Some("s".repeat(MAX_SOURCE + 1)),
+                ..stats.clone()
+            },
+            Stats {
+                source: Some("anna/games\n@0123456".into()),
                 ..stats.clone()
             },
             Stats {

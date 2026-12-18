@@ -22,10 +22,10 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | harbour: the setting and the blocked sources | done |
-| 2 | The captain loads a game brought and opens its lobby | open |
-| 3 | Every game shows its source | open |
-| 4 | The phone: bring a game, see it load or why not | open |
-| 5 | Docs, changelog and a check on the real display | open |
+| 2 | The captain loads a game brought and opens its lobby | done |
+| 3 | Every game shows its source | done |
+| 4 | The phone: bring a game, see it load or why not | done |
+| 5 | Docs, changelog and a check on the real display | in progress |
 
 ## 1. harbour: the setting and the blocked sources
 
@@ -56,7 +56,7 @@ on the installation's page (`POST /admin/installations/{name}/own`),
 
 ## 2. The captain loads a game brought and opens its lobby
 
-Status: completed
+Status: done
 
 Goal: a player's reference becomes a lobby, without holding up the game
 loop.
@@ -90,13 +90,17 @@ list carries `own` and `blocked` to the quartermaster (`Quarters::allow`);
 a source blocked while its game loads fails it. `Status` gains `others`
 (the games played but not on offer, so phones can name them) and
 `bringing` (who is bringing what, and why it failed). A failure stays in
-`bringing` until the player does something else. The tests use stand-ins
+`bringing` until the player does something else. `own` and `blocked`
+default to none allowed and nothing blocked (`#[serde(default)]`) when a
+harbour from before sends a list without them. The tests use stand-ins
 for the loader, as the stowage's tests did; `Loader::with_site` stays for
-the loader's own tests.
+the loader's own tests. A manifest that does not do has no test of its
+own: the loader reports it as a reason, which takes the same way as a
+game not found.
 
 ## 3. Every game shows its source
 
-Status: completed
+Status: done
 
 Goal: everyone sees which repository a game comes from.
 
@@ -117,7 +121,7 @@ not on offer, such as brought ones, which part 2 had missed.
 
 ## 4. The phone: bring a game, see it load or why not
 
-Status: completed
+Status: done
 
 Goal: bringing a game is a field and a button.
 
@@ -141,7 +145,7 @@ status JSON and that the page holds the parts; the script passes
 
 ## 5. Docs, changelog and a check on the real display
 
-Status: open
+Status: in progress
 
 Goal: authors know how to bring a game, operators how to allow and block.
 
@@ -152,3 +156,12 @@ Goal: authors know how to bring a game, operators how to allow and block.
 - CHANGELOG under `Added`.
 - Check on pg.deepcyber.de with drydock: bring a game from a repository,
   block it, see the next attempt refused.
+
+Done so far: `interface.md` (bringing a game, trying one's own),
+`protocol.md` (`Bring`, `Status` with `others`, `bringing`, `own` and
+`source`, `Stats.source`, `/api/games` with `own` and `blocked`), the
+CHANGELOG line. The office explains the setting and the blocked sources
+on its pages, so `harbour.md`, which is about the reverse proxy, stays as
+it is. harbour checks a statistics' `source` (at most 256 bytes, no
+control characters). Open: the check on pg.deepcyber.de, which needs
+this pushed and deployed.
