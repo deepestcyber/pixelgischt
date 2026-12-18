@@ -1,0 +1,75 @@
+# Game versions and changelogs
+
+Status: planned
+
+Authors show their progress: a game's manifest may give its version and
+name a changelog, and the phones and harbour's office show both
+([ADR 35](../adr/0035-games-describe-themselves-in-their-manifest.md), as
+amended on 2026-12-18).
+
+Background: `pixelgischt::manifest` (`Manifest`, `About`,
+`Manifest::about`), the `About` message from the captain to the phones
+(`docs/protocol.md`, "Gangway and captain"), harbour's games table and
+office games page (`crates/harbour/src/games.rs`, `db.rs`,
+`templates/office/games.html`), the phone page
+`crates/harbour/web/index.html` (`abouts`, `heading`).
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | The manifest reads `version` and `changelog` | open |
+| 2 | The phones show them | open |
+| 3 | harbour's office shows them | open |
+| 4 | Pirates and Tracer get a version and a changelog; docs | open |
+
+## 1. The manifest reads `version` and `changelog`
+
+Status: open
+
+Goal: a game says its version and what changed, within bounds.
+
+- `version`: optional, at most 32 characters of letters, digits, `.`,
+  `-` and `+`.
+- `changelog`: optional, a file in the game's directory, at most 16 KiB,
+  UTF-8, plain text with line breaks, no other control characters; read
+  only when the manifest names it, by the loader too.
+- `About` gains `version` and `changelog`, read from the game loaded.
+- Tests: both given, both left out, a version too long or with other
+  characters, a changelog missing, too large, not UTF-8, with control
+  characters, outside the directory; the loader takes the file.
+
+## 2. The phones show them
+
+Status: open
+
+Goal: players see which version they play and what changed.
+
+- The `About` message carries both.
+- The game's page (lobby, game running): "v1.2.0" under the name; a
+  button "What's new" opens the changelog as text, with its line breaks,
+  over the screen, as the instructions do on the controller.
+- Tests: the message as JSON; the page holds the parts; the script
+  passes `node --check`.
+
+## 3. harbour's office shows them
+
+Status: open
+
+Goal: admins see the version they offer.
+
+- A migration: `games.version`; harbour reads it when an entry is
+  entered or checked, as it reads the description.
+- The office's games page shows the version beside the name; the
+  changelog stays with the captain and the phones.
+- Tests: the migration, the page.
+
+## 4. Pirates and Tracer get a version and a changelog; docs
+
+Status: open
+
+Goal: the shipped games show how it is done.
+
+- `version` and `CHANGELOG.md` for the shipped games.
+- `docs/games/interface.md` ("Files", "Limits"), `docs/protocol.md`
+  (`About`), CHANGELOG under `Added`.

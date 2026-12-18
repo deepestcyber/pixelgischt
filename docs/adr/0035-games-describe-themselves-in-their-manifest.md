@@ -42,13 +42,22 @@ than what the captain plays.
 
   A manifest that breaks a bound is refused, as any broken manifest is:
   harbour refuses the entry, the captain leaves the game out.
+- **And two more, so that authors can show their progress**
+  (2026-12-18):
+  - `version`: the game's version as its author counts, such as
+    `1.2.0`, at most 32 characters of letters, digits, `.`, `-` and `+`;
+    no scheme is enforced;
+  - `changelog`: a text file in the game's directory, such as
+    `CHANGELOG.md`, at most 16 KiB of plain text with line breaks. Only
+    a file the manifest names is read, as with every other file.
 - **The captain tells the phones**, as it tells them the controller: it
   reads the fields from the game it loaded, so that what the players read
-  belongs to the commit they play. All four go to each phone once when it
+  belongs to the commit they play. All of them go to each phone once when it
   is welcomed and again when the games on offer change, apart from the
   state of play, which is sent on every change and stays as it is.
 - **The phones show them**: the icon, name, description and players in
-  the list of games; also the authors and the instructions in the lobby;
+  the list of games; also the authors and the instructions in the lobby,
+  and the version and, behind a button, the changelog (2026-12-18);
   and, while a player plays, the instructions of the game running behind
   a button on the controller, over the controls and without ending the
   game.
@@ -56,7 +65,7 @@ than what the captain plays.
   or checked, and shows them on the office's games page, so that admins
   see what they offer.
 - Text is plain: no markup, no links. Pages show it as text, with its line
-  breaks.
+  breaks. A changelog written in Markdown shows as it is written.
 
 ## Consequences
 
@@ -68,8 +77,11 @@ than what the captain plays.
   the players with the next lobby; the office shows the change after the
   next check.
 - The messages to the phones grow by the texts and icons, the icons at
-  most 16 KiB each, once per phone and change of the offer; the state of
-  play sent on each change does not grow.
+  most 16 KiB each, the changelogs at most 16 KiB each, once per phone and
+  change of the offer; the state of play sent on each change does not
+  grow.
+- Players and admins see which version of a game they play, and what
+  changed in it, without leaving the display.
 - The game interface, the protocol between gangway and the phones and
   harbour's database change; the shipped games get descriptions,
   instructions and icons.
