@@ -1,0 +1,149 @@
+# Local development
+
+Status: active
+
+One command starts a game in development on the author's own machine,
+Linux, macOS or Windows, and prints a URL and a QR code to play it from a
+phone in the same network, over a dev route on our harbour
+([ADR 42](../adr/0042-local-development-through-a-dev-route-on-harbour.md)).
+
+Background: `docs/games/interface.md` ("Running a game"),
+`docs/protocol.md` (harbour's routes, gangway and phones),
+`docs/harbour.md`, ADRs 18, 28, 31, 32, 38; `crates/harbour` (routes,
+office, `web/index.html`), `crates/gangway/src/dock.rs`,
+`crates/captain/src/main.rs` and `config.rs`, `crates/drydock`,
+`crates/sailor`, `flake.nix`, the release workflow and `tools/release/`.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | ADR 42 accepted | done |
+| 2 | Dev routes in harbour, allowed in the office | open |
+| 3 | The captain's dev mode | open |
+| 4 | shipyard, the launcher, with a QR code | open |
+| 5 | The page on a dev route: notice and restart button | open |
+| 6 | Running on macOS and Windows | open |
+| 7 | Releases for macOS and Windows | open |
+| 8 | Docs, changelog, a check with real phones | open |
+
+## 1. ADR 42 accepted
+
+Status: done
+
+Goal: the user accepts ADR 42, or it is changed until they do.
+
+Done: accepted on 2026-12-18 as written; the launcher's name stays
+`shipyard`.
+
+## 2. Dev routes in harbour, allowed in the office
+
+Status: open
+
+Goal: harbour opens, serves and closes dev routes, while an admin allows
+them.
+
+- Office: a switch "Dev routes" for the whole harbour, off by default,
+  kept in the database; switching it off closes the routes open.
+- `POST /api/dev`: opens a route, 403 while not allowed, 429 over the
+  limits; answers with the token for the phones and a secret for the
+  captain. In memory only.
+- `GET /dev/TOKEN`: the phones' page, as `/d/DISPLAY`, told that it is
+  on a dev route. Offers to `/api/offer/dev/TOKEN` (or similar), the
+  captain's long poll and answers with its secret, as `/api/dock` and
+  `/api/answer` do for installations.
+- Gone a minute after the captain's last poll; limits: routes per
+  address and in all, waiting offers and offers a minute per route,
+  sizes as for displays.
+- Tests: allowed and not, opening, serving, offer and answer through,
+  the secret checked, the lifetime, each limit, switching off closes.
+  `protocol.md` and `harbour.md` say it.
+
+## 3. The captain's dev mode
+
+Status: open
+
+Goal: a captain runs local games with phones through a dev route.
+
+- `--dev HARBOUR_URL` (name to be settled): opens a route there, keeps
+  polling it, takes `--game`, `--figurehead` and `--display` as without
+  harbour, sailors over the loopback address without TLS, phones'
+  address from `--announce-phones` or found.
+- A game's directory read anew each time a lobby opens (check what is
+  read only at start today: name, players, settings) and when the
+  restart comes from the page.
+- The restart: a request from a phone on a dev route ends the game
+  running and starts it anew from its files, with the same players and
+  settings.
+- Tests: the dev route opened and polled against a test harbour, local
+  games offered, a changed game seen at the next lobby and at a restart,
+  the restart refused outside dev mode.
+
+## 4. shipyard, the launcher, with a QR code
+
+Status: open
+
+Goal: one command starts everything.
+
+- New binary `shipyard GAME_DIR...` with options for the harbour
+  (ours by default), the fog, the display's size and the number of
+  sailors (2).
+- Starts drydock (window, or headless), the captain in dev mode and the
+  sailors as child processes from beside its own executable, waits for
+  each to be up, finds the LAN address, prints the URL and a QR code
+  (`qrcodegen`, approved), passes the children's output through with a
+  prefix, and stops them all on Ctrl+C or when one ends.
+- Tests: the QR code, the LAN address, the arguments each child gets,
+  stopping; a run against a test harbour.
+
+## 5. The page on a dev route: notice and restart button
+
+Status: open
+
+Goal: the phone shows that it plays a game in development and can
+restart it.
+
+- `web/index.html`: on `/dev/TOKEN`, a notice and a "Restart" button
+  while a game runs; the request goes over gangway to the captain.
+- Tests where the page has them; a check in a browser.
+
+## 6. Running on macOS and Windows
+
+Status: open
+
+Goal: shipyard, drydock, captain, helm, sailor and spyglass build and
+run there.
+
+- The captain's key: `crates/captain/src/key.rs` sets Unix file modes;
+  a way for the others.
+- drydock's window: `minifb` is limited to X11; the backend of each
+  platform there.
+- The C parts: Luau (mlua), AWS-LC (rustls, the WebRTC stack): their
+  compilers on each platform.
+- Paths, the helm beside the captain's executable (`.exe`), signals and
+  Ctrl+C, the cache directory.
+- CI: build and test on macOS and Windows runners.
+
+## 7. Releases for macOS and Windows
+
+Status: open
+
+Goal: the release has an archive for each.
+
+- The release workflow builds macOS (aarch64, perhaps x86_64) and
+  Windows (x86_64) on their runners, with the games, the changelog and a
+  README for unsigned binaries; `tools/release/` and `release.md`
+  follow.
+- Tests of the release tools where they change.
+
+## 8. Docs, changelog, a check with real phones
+
+Status: open
+
+Goal: game authors find and use it.
+
+- `docs/games/interface.md` ("Running a game") starts with shipyard;
+  the README of the archives too.
+- `CHANGELOG.md` lines in the parts that bring something noticeable.
+- A check with an iPhone and an Android phone: tilt, lobby, restart,
+  on Linux and, where at hand, macOS and Windows.
