@@ -11,28 +11,33 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{Change, Controller, Item, Picture};
 use crate::protocol::Order;
 use crate::settings::Chosen;
+use crate::stats::Numbers;
 
 /// From captain to helm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     /// The first message: the display's size, the captain's time `t` at
-    /// which the game starts, the players seated in it, and the settings
-    /// chosen in its lobby (ADR 27), those not given at their defaults.
+    /// which the game starts, the players seated in it, the settings
+    /// chosen in its lobby (ADR 27), those not given at their defaults,
+    /// and the crew's numbers (ADR 41).
     Start {
         width: u32,
         height: u32,
         t: u64,
         players: Vec<Player>,
         settings: Chosen,
+        crew: Numbers,
     },
     /// Tick `n` at time `t`, with the players who joined or left, the
-    /// input since the last, and how many players wait for a seat.
+    /// input since the last, how many players wait for a seat, and the
+    /// crew's numbers as the captain last counted them (ADR 41).
     Tick {
         n: u64,
         t: u64,
         events: Vec<Event>,
         input: Vec<Input>,
         waiting: u32,
+        crew: Numbers,
     },
 }
 
@@ -117,6 +122,7 @@ mod tests {
                     name: "Anna".into(),
                 }],
                 settings: Chosen::from([("scale".into(), 1)]),
+                crew: Numbers::default(),
             },
             Command::Tick {
                 n: 3,
@@ -134,6 +140,14 @@ mod tests {
                     value: 1.0,
                 }],
                 waiting: 2,
+                crew: Numbers {
+                    scene: 4000,
+                    rate: 900_000,
+                    reach: Some(crate::telemetry::Reach::About(30_000)),
+                    sounded: Some(12),
+                    sailors: 3,
+                    pixels: 2_073_600,
+                },
             },
         ];
         let answers = [

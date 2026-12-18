@@ -202,8 +202,16 @@ impl Sea {
 
     /// The game with `players` seated and `settings` chosen in its lobby.
     fn set(dir: &Path, size: (u32, u32), players: &[Player], settings: &Chosen) -> Sea {
-        let (mut game, name, orders) =
-            Game::load(dir, size, START, players, settings, Budget::default()).unwrap();
+        let (mut game, name, orders) = Game::load(
+            dir,
+            size,
+            START,
+            players,
+            settings,
+            Default::default(),
+            Budget::default(),
+        )
+        .unwrap();
         assert_eq!(name, "Pixel Pirates");
         let mut rig = Rig::default();
         for change in game.changes() {

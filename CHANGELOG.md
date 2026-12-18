@@ -40,6 +40,10 @@ in.
 - A game's manifest may give its version and name a changelog; the
   phones show the version and, behind "What's new", the changelog, and
   harbour's office shows the version. The shipped games have both.
+- Games read the crew's numbers with `pg.crew()`: the pixels their
+  scene asks for, the pixels a second the crew sends, how many sailors
+  there are and the reach of the last sounding, so they can fit what
+  they draw to the crew.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

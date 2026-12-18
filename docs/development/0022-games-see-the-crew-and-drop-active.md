@@ -23,7 +23,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | ADR 41 accepted | done |
-| 2 | `pg.crew()` | open |
+| 2 | `pg.crew()` | done |
 | 3 | `Drop` in the protocol and the sailor | open |
 | 4 | Drop in the captain and the helm: `"drop"`, `pg.stamp` | open |
 | 5 | Docs, changelog, check on drydock | open |
@@ -39,7 +39,7 @@ Done: accepted on 2026-12-18 as written.
 
 ## 2. `pg.crew()`
 
-Status: open
+Status: done
 
 Goal: a game reads the crew's numbers.
 
@@ -51,10 +51,24 @@ Goal: a game reads the crew's numbers.
   - `reach`: `{ pixels = N, kind = "about" | "less" | "all" }`, `nil`
     before the first sounding and when none was taken for want of sailors;
   - `sounded`: seconds since that sounding, `nil` with it.
-  - The same table within a call; a new one when the numbers changed.
+  - The same numbers within a call; new ones when the captain counted
+    anew.
 - Tests: the helm gives a game the numbers of `Start` and of each tick;
   `reach` of each kind and `nil`; the captain passes on what it counted
   (a game sees `sailors` rise when a sailor logs in).
+
+Done: `Command::Start` and `Command::Tick` carry `crew: Numbers`; the
+captain takes them from the latest telemetry in `Notice`, which the
+stats thread renews every `TALLY_INTERVAL`, 2 seconds; ADR 37 and
+ADR 41 said about once a second and now say 2 seconds. `Game::load` takes them
+for `start`, `Game::set_crew` for the ticks; `pg.crew()` builds a fresh
+table from them on each call. `Reach::Empty`, a sounding without
+sailors, gives no `reach` and no `sounded`. Tests: the helm's game sees
+each kind of reach and none, from its start on; the helm's run passes
+the numbers of `Start` and `Tick` to the game; the captain's bridge
+hands the game what was counted before its start and while it runs.
+`interface.md`, `concept.md` ("No back channel") and the changelog say
+it.
 
 ## 3. `Drop` in the protocol and the sailor
 
@@ -103,10 +117,11 @@ Status: open
 
 Goal: game authors can use both.
 
-- `docs/games/interface.md`: `pg.crew()` in the table of `pg`, `"drop"`
-  for `animate` and `expire`, `pg.stamp`, a note on how stamps stay and
-  when wakes or the fog take them.
-- `CHANGELOG.md`, under `Unreleased`, `Added`: both, for game authors.
+- `docs/games/interface.md`: `"drop"` for `animate` and `expire`,
+  `pg.stamp`, a note on how stamps stay and when wakes or the fog take
+  them (`pg.crew()` came with part 2).
+- `CHANGELOG.md`, under `Unreleased`, `Added`: the drop, for game
+  authors (`pg.crew()` came with part 2).
 - On drydock with fog: a small test script that stamps a trail and
   prints `pg.crew()`; the trail stays where there is no fog and fades
   where there is; a screenshot.

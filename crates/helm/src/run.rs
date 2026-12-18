@@ -36,12 +36,13 @@ pub fn run(
         t,
         players,
         settings,
+        crew,
     }) = read_frame(input)?
     else {
         return Err(HelmError::NoStart);
     };
     let (mut game, name, orders) =
-        match Game::load(dir, (width, height), t, &players, &settings, budget) {
+        match Game::load(dir, (width, height), t, &players, &settings, crew, budget) {
             Ok(loaded) => loaded,
             Err(e) => return fail(out, e.to_string()),
         };
@@ -66,7 +67,12 @@ pub fn run(
                 events,
                 input,
                 waiting,
-            } => match game.set_waiting(waiting).tick(t, &events, &input) {
+                crew,
+            } => match game
+                .set_waiting(waiting)
+                .set_crew(crew)
+                .tick(t, &events, &input)
+            {
                 Ok(orders) => {
                     let weights = game.weights();
                     let changes = game.changes();
@@ -114,6 +120,7 @@ mod tests {
     use pixelgischt::game::Input;
     use pixelgischt::manifest::FILE;
     use pixelgischt::settings::Chosen;
+    use pixelgischt::stats::Numbers;
 
     fn commands(commands: &[Command]) -> Vec<u8> {
         let mut wire = Vec::new();
@@ -144,6 +151,17 @@ mod tests {
         t: 0,
         players: vec![],
         settings: Chosen::new(),
+        crew: NONE,
+    };
+
+    /// No numbers yet, as before the stats come.
+    const NONE: Numbers = Numbers {
+        scene: 0,
+        rate: 0,
+        reach: None,
+        sounded: None,
+        sailors: 0,
+        pixels: 0,
     };
 
     fn tick(n: u64, input: Vec<Input>) -> Command {
@@ -153,6 +171,7 @@ mod tests {
             events: vec![],
             input,
             waiting: 0,
+            crew: NONE,
         }
     }
 
@@ -212,6 +231,7 @@ mod tests {
                 name: "Anna".into(),
             }],
             settings: Chosen::new(),
+            crew: NONE,
         };
         let waiting = Command::Tick {
             n: 2,
@@ -219,11 +239,52 @@ mod tests {
             events: vec![],
             input: vec![],
             waiting: 2,
+            crew: NONE,
         };
         let wire = commands(&[start, tick(1, vec![]), waiting]);
         let mut out = Vec::new();
         run(&dir, &mut &wire[..], &mut out, Budget::default()).unwrap();
         let leaving: Vec<Vec<u32>> = answers(&out)
+            .into_iter()
+            .filter_map(|a| match a {
+                Answer::Orders { leaving, .. } => Some(leaving),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(leaving, [vec![], vec![1]]);
+    }
+
+    #[test]
+    fn the_crews_numbers_go_in_with_the_start_and_each_tick() {
+        let dir = dir("assert(pg.crew().sailors == 2)\n\
+             return { tick = function() \
+             if pg.crew().sailors == 5 then pg.player(1):leave() end end }");
+        let crew = |sailors| Numbers { sailors, ..NONE };
+        let start = Command::Start {
+            width: 10,
+            height: 10,
+            t: 0,
+            players: vec![pixelgischt::game::Player {
+                number: 1,
+                name: "Anna".into(),
+            }],
+            settings: Chosen::new(),
+            crew: crew(2),
+        };
+        let more = Command::Tick {
+            n: 2,
+            t: 2000,
+            events: vec![],
+            input: vec![],
+            waiting: 0,
+            crew: crew(5),
+        };
+        let wire = commands(&[start, tick(1, vec![]), more]);
+        let mut out = Vec::new();
+        run(&dir, &mut &wire[..], &mut out, Budget::default()).unwrap();
+        let answers = answers(&out);
+        assert!(matches!(answers[0], Answer::Ready { .. }), "{answers:?}");
+        let leaving: Vec<Vec<u32>> = answers
             .into_iter()
             .filter_map(|a| match a {
                 Answer::Orders { leaving, .. } => Some(leaving),
@@ -266,6 +327,7 @@ mod tests {
             t: 0,
             players: vec![],
             settings: Chosen::from([("scale".into(), choice)]),
+            crew: NONE,
         };
         let mut out = Vec::new();
         run(

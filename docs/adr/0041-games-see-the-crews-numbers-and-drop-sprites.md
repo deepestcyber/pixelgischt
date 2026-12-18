@@ -28,7 +28,7 @@ three sailors on a busy display, a game with many sprites flickers and
 fades; with thirty, it shows far less than it could. The players see it,
 but only the game can change how much it draws: fewer balls, larger
 ships, a smaller scale, more weight on what matters. The numbers are
-there, once a second, in the captain.
+there, every 2 seconds, in the captain.
 
 Second, every sprite that goes takes its pixels with it: `Remove`
 clears its wake, and a sprite that stays costs the crew every round.
@@ -43,7 +43,7 @@ them away.
 - **Games read the crew's numbers.** `pg.crew()` gives the numbers of
   ADR 37 as the captain last counted them: `scene`, `rate`, `reach`,
   `sounded` and `sailors`. The captain passes them to the helm with each
-  tick; they change about once a second and stay the same within one
+  tick; they change every 2 seconds and stay the same within one
   call. The reach comes with how sure it is (about, less than, all of the
   display) and is none before the first sounding.
 - **Games may react to the fog.** The reach is measured, not reported, so

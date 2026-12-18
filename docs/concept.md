@@ -33,12 +33,15 @@ prioritise where it writes its sprites: the more sprites, the less visible each 
 
 ### No back channel
 
-A game does not know how well its sprites can be seen on the display.
+A game does not read the display.
 
 This is a design decision. PF can read pixels back (`PX <x> <y>` without a colour returns the
-current colour), but no game ever learns what is on the display, and nothing read changes how a
-game is drawn. The blindness is part of the game: game design and engine work with it, not
-around it ([ADR 5](adr/0005-no-back-channel-from-the-display.md)).
+current colour), but no game ever learns what is on the display, and nothing read while a game
+plays changes how it is drawn. The fog is part of the game: game design and engine work with it,
+not around it ([ADR 5](adr/0005-no-back-channel-from-the-display.md)). A game may ask for the
+crew's numbers, though: how many pixels its scene asks for, how many the crew sends, how many
+sailors there are, and the reach of the last sounding, from before it started; it may fit its
+scene to them ([ADR 41](adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)).
 
 Only the captain reads, and only to measure, never during a game
 ([ADR 36](adr/0036-the-captain-takes-soundings-of-the-display.md)). While nothing is played it

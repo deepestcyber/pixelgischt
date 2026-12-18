@@ -89,6 +89,7 @@ impl Maze {
             START,
             &[player],
             &Default::default(),
+            Default::default(),
             Budget::default(),
         )
         .unwrap();

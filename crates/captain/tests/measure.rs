@@ -167,6 +167,7 @@ fn traffic_in_a_battle() {
                 crew.now(),
                 &[],
                 &Default::default(),
+                Default::default(),
                 Budget::default(),
             )
             .unwrap();

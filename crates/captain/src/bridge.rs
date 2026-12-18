@@ -728,6 +728,7 @@ fn sail(
         t: crew.now(),
         players,
         settings,
+        crew: notice.numbers(),
     };
     let Answer::Ready {
         name,
@@ -783,6 +784,7 @@ fn sail(
             events,
             input,
             waiting: quarters.waiting(),
+            crew: notice.numbers(),
         };
         let asked = Instant::now();
         let answer = ask(to, &tick, pace.answer)?;
@@ -825,6 +827,8 @@ mod tests {
     use crate::crew::Papers;
     use crate::quarters::{Berth, Rules};
     use pixelgischt::quarters::{About, Offering, Phase, Status};
+    use pixelgischt::stats::Numbers;
+    use pixelgischt::telemetry::Telemetry;
     use std::sync::Arc;
 
     /// Stops the bridge when dropped: also when a test fails, so that its
@@ -1016,6 +1020,69 @@ mod tests {
         assert!((3..=7).contains(&ticks), "{ticks} ticks in a second");
         // gangway hears the rate with the game.
         assert_eq!(notice.read().rate, 5);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_game_sees_the_crews_numbers_as_the_captain_counted_them() {
+        let dir = game(
+            "numbers",
+            r#"
+            local dot
+            return {
+                start = function()
+                    dot = pg.sprite{image = "dot", x = pg.crew().sailors}
+                end,
+                tick = function()
+                    local x = dot:position()
+                    if x ~= pg.crew().sailors then dot:move(pg.crew().sailors, 0) end
+                end,
+            }
+            "#,
+        );
+        let crew = Arc::new(Crew::new(Instant::now(), hall()));
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (_send, calls) = mpsc::channel();
+        let (notice, stop) = (Arc::new(Notice::new()), Arc::new(AtomicBool::new(false)));
+        let counted = |sailors| Telemetry {
+            numbers: Numbers {
+                sailors,
+                ..Numbers::default()
+            },
+            ..Telemetry::default()
+        };
+        // Counted before the game starts: its start sees them.
+        notice.telemetry(counted(2));
+        let handle = {
+            let (crew, notice, stop) = (Arc::clone(&crew), Arc::clone(&notice), Arc::clone(&stop));
+            thread::spawn(move || {
+                bridge_on(
+                    &displays(),
+                    &helms,
+                    &crew,
+                    &calls,
+                    &notice,
+                    quick(),
+                    &stop,
+                    &mut alone(dir),
+                );
+            })
+        };
+        let placed = next(&batches);
+        assert!(
+            placed
+                .iter()
+                .any(|o| matches!(o, Order::Place { x: 2, .. })),
+            "{placed:?}"
+        );
+        // Counted anew while it runs: the next tick sees them.
+        notice.telemetry(counted(4));
+        let moved = next(&batches);
+        assert!(
+            matches!(moved[..], [Order::Move { x: 4, .. }, Order::Tick { .. }]),
+            "the game moves its dot to the new count: {moved:?}"
+        );
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
     }

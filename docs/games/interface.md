@@ -238,6 +238,7 @@ them. Changes made in one call reach the display together.
 | `pg.settings.NAME` | The value chosen for each [setting](#settings), the same for the whole game. |
 | `pg.images.NAME` | `{ width, height, frames }` of each image of the manifest; `width` is one frame's. |
 | `pg.time()` | Seconds since the game started. Stays the same within one call. |
+| `pg.crew()` | The crew's numbers as the captain last counted them, renewed every 2 seconds, the same within one call ([ADR 41](../adr/0041-games-see-the-crews-numbers-and-drop-sprites.md)): `scene`, the pixels a round of the scene sends; `rate`, the pixels a second all sailors send; `sailors`, how many are logged in; `reach`, `{ pixels, kind }`, how many pixels the crew kept recognisable at the last sounding, `kind` `"about"`, `"less"` (fewer than `pixels`) or `"all"` (the whole display), `nil` before the first sounding or when no sailor was there for it; `sounded`, the seconds since that sounding, `nil` with `reach`. Soundings are taken only while nothing is played, so the reach is from before the game started. |
 | `pg.sprite{ ... }` | Puts a sprite on the display and returns it. |
 | `pg.map{ ... }` | Lays the map and returns it (see [The world](#the-world)). |
 | `pg.lantern{ ... }` | Lights a lantern and returns it (see [The world](#the-world)). |

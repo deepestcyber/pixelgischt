@@ -31,7 +31,7 @@ playing, who could bring a sailor or keep a game small.
 
 ## Decision
 
-- **The captain keeps the crew's numbers**, about once a second:
+- **The captain keeps the crew's numbers**, every 2 seconds:
   - **scene**: the pixels a round of the scene sends: the opaque pixels of
     every sprite drawn whole, once each, as far as they lie on the
     display, plus the lit world, each pixel of the display weighted by the
@@ -58,7 +58,7 @@ playing, who could bring a sailor or keep a game small.
   the installation holds. It tells nothing a look at the display does not.
 - The captain counts the scene from what it already keeps of it; the
   world's part is an estimate from the lanterns, not what sailors send.
-- One more message from gangway to the phones, small and once a second;
+- One more message from gangway to the phones, small and every 2 seconds;
   the protocol between captain and sailors stays as it is.
 - The reach is as old as the last sounding, up to its interval; the line
   says how old.

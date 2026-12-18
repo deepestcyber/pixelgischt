@@ -21,6 +21,8 @@ use pixelgischt::controller::{
 use pixelgischt::game::{Event, Input, Outcome, Player as Seat, Weights};
 use pixelgischt::protocol::{End, MAX_CELLS, Order};
 use pixelgischt::settings::Chosen;
+use pixelgischt::stats::Numbers;
+use pixelgischt::telemetry::Reach;
 
 use crate::deck::{Deck, Light, Limits, Picture, Spec};
 use pixelgischt::manifest::{self, Manifest, ManifestError, SettingValue};
@@ -206,6 +208,8 @@ struct Panel {
     players: BTreeMap<u32, String>,
     /// How many players wait for a seat (ADR 25).
     waiting: u32,
+    /// The crew's numbers as the captain last counted them (ADR 41).
+    crew: Numbers,
     /// The players the game lets go in the current call.
     leaving: Vec<u32>,
     /// How the game ended, once the script said so.
@@ -530,14 +534,16 @@ pub struct Game {
 
 impl Game {
     /// Loads the game in `dir` for a display of `size`, starting at `t` on
-    /// the captain's clock with `players` seated, and runs its `start`.
-    /// Returns the game and its first orders, images first.
+    /// the captain's clock with `players` seated and the `crew`'s numbers,
+    /// and runs its `start`. Returns the game and its first orders, images
+    /// first.
     pub fn load(
         dir: &Path,
         size: (u32, u32),
         t: u64,
         players: &[Seat],
         settings: &Chosen,
+        crew: Numbers,
         budget: Budget,
     ) -> Result<(Game, String, Vec<Order>), GameError> {
         let manifest = Manifest::read(dir)?;
@@ -567,6 +573,7 @@ impl Game {
             cooldowns: 0,
             players: players.iter().map(|p| (p.number, p.name.clone())).collect(),
             waiting: 0,
+            crew,
             leaving: Vec::new(),
             over: None,
         }));
@@ -666,6 +673,12 @@ impl Game {
         self
     }
 
+    /// The crew's numbers, for `pg.crew()` from the next tick on.
+    pub fn set_crew(&mut self, crew: Numbers) -> &mut Game {
+        self.panel.borrow_mut().crew = crew;
+        self
+    }
+
     /// The players the last tick let go.
     pub fn leaving(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.panel.borrow_mut().leaving)
@@ -760,6 +773,29 @@ fn seat(lua: &Lua, number: u32, name: &str) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("number", number)?;
     t.set("name", name)?;
+    Ok(t)
+}
+
+/// The table `pg.crew()` gives: the crew's numbers, the reach `nil`
+/// before the first sounding and when none was taken (ADR 41).
+fn crew(lua: &Lua, numbers: &Numbers) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("scene", numbers.scene)?;
+    t.set("rate", numbers.rate)?;
+    t.set("sailors", numbers.sailors)?;
+    let reach = match numbers.reach {
+        Some(Reach::Less(pixels)) => Some(("less", pixels)),
+        Some(Reach::About(pixels)) => Some(("about", pixels)),
+        Some(Reach::All(pixels)) => Some(("all", pixels)),
+        Some(Reach::Empty) | None => None,
+    };
+    if let Some((kind, pixels)) = reach {
+        let r = lua.create_table()?;
+        r.set("pixels", pixels)?;
+        r.set("kind", kind)?;
+        t.set("reach", r)?;
+        t.set("sounded", numbers.sounded)?;
+    }
     Ok(t)
 }
 
@@ -905,6 +941,11 @@ fn interface(
     )?;
     let p = Rc::clone(panel);
     pg.set(
+        "crew",
+        lua.create_function(move |lua, ()| crew(lua, &p.borrow().crew))?,
+    )?;
+    let p = Rc::clone(panel);
+    pg.set(
         "over",
         lua.create_function(move |_, value: Value| p.borrow_mut().over(value))?,
     )?;
@@ -995,13 +1036,30 @@ mod tests {
             return { tick = function() end }";
         let dir = game_dir(&[(FILE, manifest), ("main.luau", script)]);
         let chosen = Chosen::from([("scale".into(), 1)]);
-        Game::load(&dir, (64, 48), START, &[], &chosen, quick()).unwrap();
+        Game::load(
+            &dir,
+            (64, 48),
+            START,
+            &[],
+            &chosen,
+            Numbers::default(),
+            quick(),
+        )
+        .unwrap();
         // What the game does not have is refused.
         for wrong in [("speed", 0), ("scale", 2)] {
             let chosen = Chosen::from([(wrong.0.into(), wrong.1)]);
-            let error = Game::load(&dir, (64, 48), START, &[], &chosen, quick())
-                .err()
-                .unwrap();
+            let error = Game::load(
+                &dir,
+                (64, 48),
+                START,
+                &[],
+                &chosen,
+                Numbers::default(),
+                quick(),
+            )
+            .err()
+            .unwrap();
             assert!(
                 matches!(error, GameError::Manifest(ManifestError::Settings(_))),
                 "{error}"
@@ -1018,6 +1076,7 @@ mod tests {
             START,
             &[],
             &Chosen::new(),
+            Numbers::default(),
             quick(),
         )
     }
@@ -1325,7 +1384,16 @@ mod tests {
             "#,
             &[("lib/helper.luau", b"print('loaded') return { answer = 42 }")],
         );
-        Game::load(&dir, (64, 48), START, &[], &Chosen::new(), quick()).unwrap();
+        Game::load(
+            &dir,
+            (64, 48),
+            START,
+            &[],
+            &Chosen::new(),
+            Numbers::default(),
+            quick(),
+        )
+        .unwrap();
     }
 
     /// A game with a controller of two layouts and the phone image `ship`.
@@ -1377,7 +1445,15 @@ area = [50, 50, 50, 50]
             ("main.luau", script.as_bytes()),
             ("ship.png", &image),
         ]);
-        Game::load(&dir, (64, 48), START, players, &Chosen::new(), quick())
+        Game::load(
+            &dir,
+            (64, 48),
+            START,
+            players,
+            &Chosen::new(),
+            Numbers::default(),
+            quick(),
+        )
     }
 
     fn number(v: f32) -> Setting {
@@ -1618,6 +1694,71 @@ area = [50, 50, 50, 50]
             .to_string();
         assert!(
             failed.contains("start 1=Anna; join 2 Bo 1=Anna,2=Bo; leave 2 nil"),
+            "{failed}"
+        );
+    }
+
+    #[test]
+    fn the_game_sees_the_crews_numbers_from_its_start_on() {
+        let script = r#"
+            local seen = {}
+            local function look()
+                local c = pg.crew()
+                local reach = c.reach and (c.reach.kind .. " " .. c.reach.pixels) or "none"
+                table.insert(seen, c.scene .. " " .. c.rate .. " " .. c.sailors .. " "
+                    .. reach .. " " .. tostring(c.sounded))
+            end
+            look()
+            return { tick = function()
+                look()
+                -- The same within a call.
+                assert(pg.crew().rate == pg.crew().rate)
+                if #seen == 6 then error(table.concat(seen, "; ")) end
+            end }
+            "#;
+        let numbers = |rate, reach, sounded| Numbers {
+            scene: 4000,
+            rate,
+            reach,
+            sounded,
+            sailors: 3,
+            pixels: 64 * 48,
+        };
+        let (mut game, _, _) = Game::load(
+            &game(script, &[]),
+            (64, 48),
+            START,
+            &[],
+            &Chosen::new(),
+            numbers(10, None, None),
+            quick(),
+        )
+        .unwrap();
+        // Until told otherwise, the numbers stay.
+        game.tick(START, &[], &[]).unwrap();
+        for (i, (reach, sounded)) in [
+            (Some(Reach::About(1200)), Some(7)),
+            (Some(Reach::Less(100)), Some(8)),
+            (Some(Reach::All(3072)), Some(9)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            game.set_crew(numbers(20 + i as u64, reach, sounded))
+                .tick(START + 1 + i as u64, &[], &[])
+                .unwrap();
+        }
+        // A sounding without sailors measured nothing: no reach.
+        let failed = game
+            .set_crew(numbers(30, Some(Reach::Empty), Some(1)))
+            .tick(START + 9, &[], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failed.contains(
+                "4000 10 3 none nil; 4000 10 3 none nil; 4000 20 3 about 1200 7; \
+                 4000 21 3 less 100 8; 4000 22 3 all 3072 9; 4000 30 3 none nil"
+            ),
             "{failed}"
         );
     }

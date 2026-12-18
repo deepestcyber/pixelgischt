@@ -18,7 +18,7 @@ use pixelgischt::controller::{Change, Controller, Picture, Rig};
 use pixelgischt::display::Listing;
 use pixelgischt::games::Games;
 use pixelgischt::quarters::{About, Status};
-use pixelgischt::stats::Stats;
+use pixelgischt::stats::{Numbers, Stats};
 use pixelgischt::telemetry::Telemetry;
 
 use crate::bridge::{Call, Displays};
@@ -136,6 +136,12 @@ impl Notice {
             posted.version += 1;
             self.changed.notify_all();
         }
+    }
+
+    /// The crew's numbers of the latest telemetry (ADR 37), for the game
+    /// (ADR 41).
+    pub fn numbers(&self) -> Numbers {
+        self.lock().telemetry.numbers
     }
 
     /// What is posted.
