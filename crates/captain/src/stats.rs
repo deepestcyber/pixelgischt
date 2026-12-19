@@ -161,6 +161,7 @@ pub fn gather(
         numbers,
         refused,
         voyages: Vec::new(),
+        soundings: Vec::new(),
     }
 }
 
@@ -180,6 +181,7 @@ pub fn run(crew: &Crew, notice: &Notice, logbook: &Logbook, sailing: &str, stop:
         let numbers = numbers(crew.scene(), &sailors, logbook.sounded(), pixels);
         let stats = Stats {
             voyages,
+            soundings: logbook.soundings(),
             ..gather(
                 sailing,
                 crew.station().name,

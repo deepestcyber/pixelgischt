@@ -30,7 +30,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | Gangs: the sailor's option, `Hello`, counted by the captain | done |
 | 2 | yeoman in harbour: sailings, minutes, the captain's counts | done |
 | 3 | Voyages: the games played, reported and kept | done |
-| 4 | Soundings: each one reported and kept | open |
+| 4 | Soundings: each one reported and kept | done |
 | 5 | The public page: throughput, sailors active, reach, highscore, voyages | open |
 | 6 | Expeditions and strikes in the office | open |
 | 7 | Docs, changelog, a check with many sailors on drydock | open |
@@ -141,7 +141,7 @@ ending none.
 
 ## 4. Soundings: each one reported and kept
 
-Status: open
+Status: done
 
 Goal: harbour keeps every sounding of the display (ADR 36), so that the
 reach can be drawn over time beside what the crew sent; added on
@@ -157,6 +157,18 @@ reach can be drawn over time beside what the crew sent; added on
   twice kept once.
 - Tests: a sounding kept with its steps, rate and sailors; reported
   twice; one without steps (no sailors); two displays.
+
+Done. The logbook numbers each sounding in the sailing and keeps the
+latest 20 as `pixelgischt::stats::Sounded` (at most `MAX_SOUNDINGS`),
+with the time it was taken; they go with each `Stats`, as the voyages
+do, rather than once each: harbour keeps the first it gets and ignores
+it sent again. The bridge measures the crew's rate as the pixels its
+sailors counted from the sounding's start to its end, over the time it
+took, and the sailors logged in at its start; a sounding without sailors
+has neither. The check of a sounding is shared with the telemetry's
+(`telemetry::check_sounding`). harbour keeps them in migration 12 as
+`soundings`, the steps and the reach as JSON, and `yeoman::soundings`
+reads them by when they were taken.
 
 ## 5. The public page: throughput, sailors active, reach, highscore, voyages
 

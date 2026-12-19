@@ -162,6 +162,24 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (sailing, n)
     ) WITHOUT ROWID;
     CREATE INDEX voyages_by_installation ON voyages (installation, started);",
+    // 12: the soundings of the displays (ADR 36, ADR 43, plan 0024 part
+    // 4), one row each, by its sailing and its number in the sailing; the
+    // steps as JSON, as they are only ever read with their sounding.
+    "CREATE TABLE soundings (
+        sailing TEXT NOT NULL REFERENCES sailings (id) ON DELETE CASCADE,
+        n INTEGER NOT NULL,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        display TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        threshold REAL NOT NULL,
+        steps TEXT NOT NULL,
+        reach TEXT,
+        pixels INTEGER NOT NULL,
+        rate INTEGER NOT NULL,
+        sailors INTEGER NOT NULL,
+        PRIMARY KEY (sailing, n)
+    ) WITHOUT ROWID;
+    CREATE INDEX soundings_by_installation ON soundings (installation, at);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -266,6 +284,7 @@ mod tests {
                 "sailings",
                 "scenes",
                 "sessions",
+                "soundings",
                 "voyages"
             ]
         );

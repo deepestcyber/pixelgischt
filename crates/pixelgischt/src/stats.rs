@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::{check_gang, check_sailor_name, check_software};
-use crate::telemetry::Reach;
+use crate::telemetry::{Reach, Step, check_sounding};
 
 /// Sailors logged in that are sent along, at most.
 pub const MAX_SAILORS: usize = 100;
@@ -25,6 +25,9 @@ pub const MAX_REFUSED: usize = 50;
 
 /// Voyages that are sent along, at most: the latest (ADR 43).
 pub const MAX_VOYAGES: usize = 20;
+
+/// Soundings that are sent along, at most: the latest (ADR 43).
+pub const MAX_SOUNDINGS: usize = 20;
 
 /// The length of a sailing's id: 16 hex digits (ADR 43).
 pub const SAILING: usize = 16;
@@ -59,6 +62,32 @@ pub struct Stats {
     pub refused: Vec<Refused>,
     /// The sailing's latest games played, the latest last (ADR 43).
     pub voyages: Vec<Voyage>,
+    /// The sailing's latest soundings of the display, the latest last
+    /// (ADR 36, ADR 43).
+    pub soundings: Vec<Sounded>,
+}
+
+/// A sounding of the display as taken (ADR 36), with what the crew sent
+/// while it was taken (ADR 43).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sounded {
+    /// Its number in the sailing.
+    pub n: u64,
+    /// When it was taken, in seconds since the Unix epoch.
+    pub at: u64,
+    /// The display, the threshold, the steps, the reach and the display's
+    /// pixels, as in [`telemetry::Sounding`].
+    ///
+    /// [`telemetry::Sounding`]: crate::telemetry::Sounding
+    pub display: String,
+    pub threshold: f32,
+    pub steps: Vec<Step>,
+    pub reach: Option<Reach>,
+    pub pixels: u64,
+    /// The pixels the crew sent a second while it was taken, and the
+    /// sailors logged in then; none without sailors.
+    pub rate: u64,
+    pub sailors: u32,
 }
 
 /// A game played, from its start to its end (ADR 43); the figurehead is
@@ -221,6 +250,12 @@ impl Stats {
         if self.voyages.len() > MAX_VOYAGES {
             return Err(format!("more than {MAX_VOYAGES} voyages"));
         }
+        if self.soundings.len() > MAX_SOUNDINGS {
+            return Err(format!("more than {MAX_SOUNDINGS} soundings"));
+        }
+        for sounded in &self.soundings {
+            check_sounding(&sounded.display, sounded.threshold, &sounded.steps)?;
+        }
         for voyage in &self.voyages {
             let labels = [&voyage.name, &voyage.display];
             if labels.iter().any(|label| label.len() > MAX_LABEL) {
@@ -295,6 +330,29 @@ mod tests {
         }
     }
 
+    fn sounded(n: u64) -> Sounded {
+        Sounded {
+            n,
+            at: 100,
+            display: "hall".into(),
+            threshold: 0.5,
+            steps: vec![
+                Step {
+                    pixels: 256,
+                    share: 0.75,
+                },
+                Step {
+                    pixels: 1024,
+                    share: 0.25,
+                },
+            ],
+            reach: Some(Reach::About(512)),
+            pixels: 2_073_600,
+            rate: 80_000,
+            sailors: 2,
+        }
+    }
+
     fn voyage(n: u64) -> Voyage {
         Voyage {
             n,
@@ -343,6 +401,7 @@ mod tests {
             },
             refused: vec![refused("cy")],
             voyages: vec![voyage(1)],
+            soundings: vec![sounded(1)],
         };
         assert_eq!(stats.check(), Ok(()));
         let json = serde_json::to_string(&stats).unwrap();
@@ -363,6 +422,10 @@ mod tests {
             json.contains(r#""ended":70,"ending":"over","most":4"#),
             "{json}"
         );
+        assert!(
+            json.contains(r#""reach":{"about":512},"pixels":2073600,"rate":80000"#),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<Stats>(&json).unwrap(), stats);
         // A captain says its sailing and version.
         assert!(Stats::default().check().is_err());
@@ -373,6 +436,24 @@ mod tests {
             },
             Stats {
                 voyages: (0..MAX_VOYAGES as u64 + 1).map(voyage).collect(),
+                ..stats.clone()
+            },
+            Stats {
+                soundings: (0..MAX_SOUNDINGS as u64 + 1).map(sounded).collect(),
+                ..stats.clone()
+            },
+            Stats {
+                soundings: vec![Sounded {
+                    threshold: 1.5,
+                    ..sounded(1)
+                }],
+                ..stats.clone()
+            },
+            Stats {
+                soundings: vec![Sounded {
+                    display: "<b>".into(),
+                    ..sounded(1)
+                }],
                 ..stats.clone()
             },
             Stats {

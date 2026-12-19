@@ -16,7 +16,7 @@
 //!
 //! How to read it: `docs/trace.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gangway::meter;
 use pixelgischt::protocol::Watch;
 use pixelgischt::quarters;
-use pixelgischt::stats::Numbers;
+use pixelgischt::stats::{MAX_SOUNDINGS, Numbers, Sounded};
 use pixelgischt::telemetry::{MAX_PHONES, Phone, PhoneReport, Sailor, Spread, Telemetry};
 use serde::Serialize;
 
@@ -52,6 +52,9 @@ pub struct Logbook {
     phones: Mutex<BTreeMap<u32, (Phone, Instant)>>,
     /// The last sounding, and when it was taken.
     sounding: Mutex<Option<(Sounding, Instant)>>,
+    /// The soundings taken, and the latest of them for harbour, the
+    /// latest last (ADR 43).
+    soundings: Mutex<(u64, VecDeque<Sounded>)>,
     trace: Option<Mutex<Trace>>,
 }
 
@@ -89,6 +92,7 @@ impl Logbook {
             latest: Mutex::default(),
             phones: Mutex::default(),
             sounding: Mutex::default(),
+            soundings: Mutex::default(),
             trace: Some(Mutex::new(Trace {
                 file,
                 path: path.to_path_buf(),
@@ -173,10 +177,34 @@ impl Logbook {
         self.trace("sailor", Some(name), watch);
     }
 
-    /// A sounding of the display, taken now.
-    pub fn sounding(&self, sounding: &Sounding) {
-        self.trace("sounding", None, &sounding.telemetry(0));
+    /// A sounding of the display, taken now, while the crew of `sailors`
+    /// sent `rate` pixels a second.
+    pub fn sounding(&self, sounding: &Sounding, rate: u64, sailors: u32) {
+        let told = sounding.telemetry(0);
+        self.trace("sounding", None, &told);
         *lock(&self.sounding) = Some((sounding.clone(), Instant::now()));
+        let mut soundings = lock(&self.soundings);
+        soundings.0 += 1;
+        let sounded = Sounded {
+            n: soundings.0,
+            at: crate::crew::unix_now(),
+            display: told.display,
+            threshold: told.threshold,
+            steps: told.steps,
+            reach: told.reach,
+            pixels: told.pixels,
+            rate,
+            sailors,
+        };
+        soundings.1.push_back(sounded);
+        while soundings.1.len() > MAX_SOUNDINGS {
+            soundings.1.pop_front();
+        }
+    }
+
+    /// The latest soundings taken, the latest last, for harbour.
+    pub fn soundings(&self) -> Vec<Sounded> {
+        lock(&self.soundings).1.iter().cloned().collect()
     }
 
     /// The reach of the last sounding and the seconds since it was taken;
@@ -394,7 +422,7 @@ mod tests {
         let path = trace_file("sounding");
         let logbook = Logbook::tracing(&path).unwrap();
         let start = Instant::now();
-        logbook.sounding(&sounding());
+        logbook.sounding(&sounding(), 50_000, 2);
         let lines = lines(&path);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["kind"], "sounding");
@@ -406,10 +434,14 @@ mod tests {
         let told = logbook.telemetry_at(Vec::new(), later).sounding.unwrap();
         assert_eq!(told, sounding().telemetry(told.age));
         assert!((89..=90).contains(&told.age), "{told:?}");
-        logbook.sounding(&Sounding {
-            display: "foyer".into(),
-            ..sounding()
-        });
+        logbook.sounding(
+            &Sounding {
+                display: "foyer".into(),
+                ..sounding()
+            },
+            0,
+            0,
+        );
         let told = logbook.telemetry(Vec::new()).sounding.unwrap();
         assert_eq!((told.display.as_str(), told.age), ("foyer", 0));
         assert_eq!(
@@ -417,6 +449,30 @@ mod tests {
             Some((Some(crate::sounding::Reach::About(400)), 0))
         );
         assert_eq!(Logbook::new().sounded(), None);
+    }
+
+    #[test]
+    fn the_latest_soundings_are_kept_for_harbour_numbered_with_the_crews_rate() {
+        let logbook = Logbook::new();
+        assert!(logbook.soundings().is_empty());
+        let before = crate::crew::unix_now();
+        logbook.sounding(&sounding(), 50_000, 2);
+        let kept = logbook.soundings();
+        assert_eq!(kept.len(), 1);
+        let first = &kept[0];
+        assert_eq!((first.n, first.rate, first.sailors), (1, 50_000, 2));
+        assert!((before..=before + 1).contains(&first.at), "{first:?}");
+        assert_eq!(first.display, "hall");
+        assert_eq!(first.steps, sounding().telemetry(0).steps);
+        assert_eq!(first.reach, Some(crate::sounding::Reach::About(400)));
+        assert_eq!((first.threshold, first.pixels), (0.35, 1600));
+        for _ in 0..MAX_SOUNDINGS + 2 {
+            logbook.sounding(&sounding(), 0, 0);
+        }
+        let kept = logbook.soundings();
+        assert_eq!(kept.len(), MAX_SOUNDINGS);
+        assert_eq!(kept[0].n, 4);
+        assert_eq!(kept.last().unwrap().n, MAX_SOUNDINGS as u64 + 3);
     }
 
     #[test]

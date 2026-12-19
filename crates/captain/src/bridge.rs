@@ -398,15 +398,14 @@ fn sound(
 ) -> Option<Station> {
     let station = bridge.crew.station();
     let rules = soundings.rules;
-    if bridge.crew.sailors() == 0 {
+    let sailors = u32::try_from(bridge.crew.sailors()).unwrap_or(u32::MAX);
+    if sailors == 0 {
         let pixels = pixels(&station);
-        tell(
-            bridge,
-            soundings,
-            Sounding::empty(station.name, rules.threshold, pixels),
-        );
+        let sounding = Sounding::empty(station.name, rules.threshold, pixels);
+        tell(bridge, soundings, sounding, Crewed::default());
         return None;
     }
+    let began = (sent(bridge.crew), Instant::now());
     let mut lead = match (soundings.plumb)(&station) {
         Ok(lead) => lead,
         Err(e) => {
@@ -458,8 +457,35 @@ fn sound(
         reach: sounding::reach(&steps, rules.threshold),
         steps,
     };
-    tell(bridge, soundings, sounding);
+    let crewed = Crewed {
+        rate: rate(sent(bridge.crew).saturating_sub(began.0), began.1.elapsed()),
+        sailors,
+    };
+    tell(bridge, soundings, sounding, crewed);
     None
+}
+
+/// What the crew did while a sounding was taken: the pixels it sent a
+/// second and its sailors.
+#[derive(Clone, Copy, Debug, Default)]
+struct Crewed {
+    rate: u64,
+    sailors: u32,
+}
+
+/// The pixels the crew sent since the captain started, as its sailors
+/// counted them.
+fn sent(crew: &Crew) -> u64 {
+    crew.totals().1.iter().map(|t| t.pixels).sum()
+}
+
+/// `pixels` sent over `taken`, a second; none over no time.
+fn rate(pixels: u64, taken: Duration) -> u64 {
+    let millis = taken.as_millis();
+    if millis == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(pixels) * 1000 / millis).unwrap_or(u64::MAX)
 }
 
 /// The pixels of `station`'s display.
@@ -468,9 +494,11 @@ fn pixels(station: &Station) -> u64 {
 }
 
 /// Logs a sounding taken and hands it on.
-fn tell(bridge: &Bridge, soundings: &Soundings, sounding: Sounding) {
+fn tell(bridge: &Bridge, soundings: &Soundings, sounding: Sounding, crewed: Crewed) {
     println!("captain: {sounding}");
-    bridge.logbook.sounding(&sounding);
+    bridge
+        .logbook
+        .sounding(&sounding, crewed.rate, crewed.sailors);
     (soundings.sounded)(&sounding);
 }
 
@@ -2185,16 +2213,33 @@ mod tests {
         plumb: &Plumb,
         taken: &Mutex<Vec<Sounding>>,
     ) {
+        let logbook = Logbook::new();
+        bridge_sounding_logged(
+            crew, calls, notice, stop, quarters, rules, plumb, taken, &logbook,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)] // As bridge_sounding, with the logbook.
+    fn bridge_sounding_logged(
+        crew: &Crew,
+        calls: &Receiver<Call>,
+        notice: &Notice,
+        stop: &AtomicBool,
+        quarters: &mut Quarters,
+        rules: sounding::Rules,
+        plumb: &Plumb,
+        taken: &Mutex<Vec<Sounding>>,
+        logbook: &Logbook,
+    ) {
         let sounded = |s: &Sounding| taken.lock().unwrap().push(s.clone());
         let displays = displays();
-        let logbook = Logbook::new();
         let bridge = Bridge {
             launch: &helms,
             crew,
             displays: &displays,
             calls,
             notice,
-            logbook: &logbook,
+            logbook,
             pace: quick(),
             stowage: None,
             reread: None,
@@ -2235,7 +2280,9 @@ mod tests {
     #[test]
     fn a_sounding_comes_first_in_place_of_the_figurehead() {
         let crew = Crew::new(Instant::now(), hall());
-        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let joined = crew.join(1, "deck", Papers::ours());
+        let (batches, deck) = (joined.batches, joined.id);
+        let logbook = Logbook::new();
         let (_send, calls) = mpsc::channel();
         let (notice, stop, taken) = (
             Notice::new(),
@@ -2246,10 +2293,11 @@ mod tests {
         let mut quarters = alone(played("sound-figurehead", 10));
         thread::scope(|scope| {
             let _halt = Halt(&stop);
-            let (crew, notice, halt, taken, plumb) = (&crew, &notice, &stop, &taken, &plumb);
+            let (crew, notice, halt, taken, plumb, logbook) =
+                (&crew, &notice, &stop, &taken, &plumb, &logbook);
             scope.spawn(move || {
                 let rules = quickly(Duration::from_secs(60));
-                bridge_sounding(
+                bridge_sounding_logged(
                     crew,
                     &calls,
                     notice,
@@ -2258,6 +2306,7 @@ mod tests {
                     rules,
                     plumb,
                     taken,
+                    logbook,
                 );
             });
             // The first step: the middle size, in the first colour.
@@ -2276,6 +2325,8 @@ mod tests {
                 .filter(|o| matches!(o, Order::Place { .. }))
                 .count();
             assert_eq!(sprites, 1);
+            // What the sailor sends meanwhile is the crew's rate.
+            crew.tally(deck, 1_000_000, 20_000_000);
             // The search: 768 above the threshold, 2048 too (0.49), 4608
             // under (0.22).
             until_taken(taken, |t| t.len() == 1);
@@ -2287,10 +2338,24 @@ mod tests {
                 matches!(sounding.reach, Some(sounding::Reach::About(n)) if n > 2048 && n < 4608),
                 "{sounding}"
             );
+            let kept = logbook.soundings();
+            assert_eq!(kept.len(), 1);
+            assert_eq!((kept[0].n, kept[0].sailors), (1, 1));
+            // A million pixels over the sounding's few tenths of a second.
+            assert!(kept[0].rate > 1_000_000, "{:?}", kept[0]);
+            assert_eq!(kept[0].steps.len(), 3);
             // Then the figurehead.
             placed_at(&batches, 10);
             assert_eq!(taken.lock().unwrap().len(), 1);
         });
+    }
+
+    #[test]
+    fn the_rate_is_the_pixels_over_the_time_taken() {
+        assert_eq!(rate(1000, Duration::from_millis(500)), 2000);
+        assert_eq!(rate(1000, Duration::from_secs(4)), 250);
+        assert_eq!(rate(1000, Duration::ZERO), 0);
+        assert_eq!(rate(u64::MAX, Duration::from_millis(1)), u64::MAX);
     }
 
     #[test]

@@ -12,11 +12,12 @@
 //! The captain sends its latest voyages, the games played, with each
 //! report; the yeoman keeps each by its sailing and number, as last
 //! reported. A voyage without an end whose sailing went silent ends with
-//! the sailing's last report.
+//! the sailing's last report. Its latest soundings come along too; each
+//! is kept once.
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use pixelgischt::stats::{Ending, Stats};
+use pixelgischt::stats::{Ending, Sounded, Stats};
 
 use crate::db::Database;
 use crate::installations::Id;
@@ -110,6 +111,29 @@ pub fn record(db: &Database, installation: Id, stats: &Stats, now: u64) -> rusql
     let minute = int(minute_of(now));
     for total in &stats.totals {
         count(&transaction, installation, &stats.sailing, minute, total)?;
+    }
+    for sounded in &stats.soundings {
+        transaction.execute(
+            "INSERT INTO soundings (sailing, n, installation, display, at, threshold, steps,
+                 reach, pixels, rate, sailors)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (sailing, n) DO NOTHING",
+            params![
+                stats.sailing,
+                int(sounded.n),
+                installation,
+                sounded.display,
+                int(sounded.at),
+                f64::from(sounded.threshold),
+                serde_json::to_string(&sounded.steps).expect("steps are JSON"),
+                sounded
+                    .reach
+                    .map(|reach| serde_json::to_string(&reach).expect("a reach is JSON")),
+                int(sounded.pixels),
+                int(sounded.rate),
+                sounded.sailors,
+            ],
+        )?;
     }
     for voyage in &stats.voyages {
         transaction.execute(
@@ -316,6 +340,41 @@ pub fn voyages(
             ending: ending.as_deref().and_then(ending_named),
             most: r.get(9)?,
             players: r.get(10)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Installation `installation`'s soundings taken from `from` to before
+/// `to`, in seconds since the Unix epoch, the earliest first. The sailing's
+/// number of each is in `n`; one whose steps or reach cannot be read, as
+/// written by no harbour, has none.
+pub fn soundings(
+    db: &Database,
+    installation: Id,
+    from: u64,
+    to: u64,
+) -> rusqlite::Result<Vec<Sounded>> {
+    let connection = db.lock();
+    let mut statement = connection.prepare(
+        "SELECT n, at, display, threshold, steps, reach, pixels, rate, sailors
+         FROM soundings
+         WHERE installation = ?1 AND at >= ?2 AND at < ?3
+         ORDER BY at, sailing, n",
+    )?;
+    let rows = statement.query_map(params![installation, int(from), int(to)], |r| {
+        let steps: String = r.get(4)?;
+        let reach: Option<String> = r.get(5)?;
+        Ok(Sounded {
+            n: unsigned(r.get(0)?),
+            at: unsigned(r.get(1)?),
+            display: r.get(2)?,
+            threshold: r.get::<_, f64>(3)? as f32,
+            steps: serde_json::from_str(&steps).unwrap_or_default(),
+            reach: reach.and_then(|reach| serde_json::from_str(&reach).ok()),
+            pixels: unsigned(r.get(6)?),
+            rate: unsigned(r.get(7)?),
+            sailors: r.get(8)?,
         })
     })?;
     rows.collect()
@@ -656,6 +715,78 @@ mod tests {
             kept(&db, hall, T + 106),
             [(1, T, Some(T + 30), None), (1, T + 100, None, None)]
         );
+    }
+
+    fn sounding(n: u64, at: u64, display: &str, sailors: u32) -> Sounded {
+        use pixelgischt::telemetry::{Reach, Step};
+        let steps = if sailors == 0 {
+            vec![]
+        } else {
+            vec![
+                Step {
+                    pixels: 768,
+                    share: 0.75,
+                },
+                Step {
+                    pixels: 2048,
+                    share: 0.25,
+                },
+            ]
+        };
+        Sounded {
+            n,
+            at,
+            display: display.into(),
+            threshold: 0.35,
+            reach: (sailors > 0).then_some(Reach::About(1500)),
+            steps,
+            pixels: 2_073_600,
+            rate: u64::from(sailors) * 40_000,
+            sailors,
+        }
+    }
+
+    fn sounded(sailing: &str, soundings: Vec<Sounded>) -> Stats {
+        Stats {
+            soundings,
+            ..report(sailing, vec![], 0)
+        }
+    }
+
+    #[test]
+    fn each_sounding_is_kept_once_with_its_steps_rate_and_sailors() {
+        let (db, hall, foyer) = db();
+        let first = sounding(1, T, "wall", 2);
+        assert!(record(&db, hall, &sounded(SAILING, vec![first.clone()]), T + 5).unwrap());
+        // Sent along again, and once more changed: kept as it came first.
+        let second = sounding(2, T + 60, "floor", 0);
+        let again = sounded(
+            SAILING,
+            vec![
+                Sounded {
+                    rate: 1,
+                    ..first.clone()
+                },
+                second.clone(),
+            ],
+        );
+        assert!(record(&db, hall, &again, T + 65).unwrap());
+        assert!(record(&db, hall, &again, T + 70).unwrap());
+        assert_eq!(
+            soundings(&db, hall, 0, u64::MAX).unwrap(),
+            [first.clone(), second.clone()]
+        );
+        // Read by when they were taken; each display apart is the caller's.
+        assert_eq!(soundings(&db, hall, T + 1, T + 61).unwrap(), [second]);
+        // Another sailing numbers its own.
+        let other = sounding(1, T + 120, "wall", 1);
+        let sailing = "fedcba9876543210";
+        assert!(record(&db, hall, &sounded(sailing, vec![other.clone()]), T + 125).unwrap());
+        assert_eq!(soundings(&db, hall, T + 100, u64::MAX).unwrap(), [other]);
+        assert_eq!(soundings(&db, foyer, 0, u64::MAX).unwrap(), []);
+        // Another installation's sailing keeps none.
+        assert!(!record(&db, foyer, &sounded(SAILING, vec![first]), T + 130).unwrap());
+        assert_eq!(soundings(&db, foyer, 0, u64::MAX).unwrap(), []);
     }
 
     #[test]

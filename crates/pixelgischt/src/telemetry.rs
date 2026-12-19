@@ -180,17 +180,32 @@ impl Telemetry {
             check_software(&sailor.software)?;
         }
         if let Some(sounding) = &self.sounding {
-            check_name(&sounding.display)?;
-            if sounding.steps.len() > MAX_STEPS {
-                return Err(format!("a sounding of more than {MAX_STEPS} steps"));
-            }
-            let share = |s: f32| (0.0..=1.0).contains(&s);
-            if !share(sounding.threshold) || !sounding.steps.iter().all(|s| share(s.share)) {
-                return Err("a share of a sounding outside 0 to 1".into());
-            }
+            sounding.check()?;
         }
         Ok(())
     }
+}
+
+impl Sounding {
+    /// Checks what comes from elsewhere: a proper display name, no more
+    /// than [`MAX_STEPS`], shares from 0 to 1.
+    pub fn check(&self) -> Result<(), String> {
+        check_sounding(&self.display, self.threshold, &self.steps)
+    }
+}
+
+/// Checks a sounding of `display` at `threshold` with its `steps`, as
+/// [`Sounding::check`] does.
+pub fn check_sounding(display: &str, threshold: f32, steps: &[Step]) -> Result<(), String> {
+    check_name(display)?;
+    if steps.len() > MAX_STEPS {
+        return Err(format!("a sounding of more than {MAX_STEPS} steps"));
+    }
+    let share = |s: f32| (0.0..=1.0).contains(&s);
+    if !share(threshold) || !steps.iter().all(|s| share(s.share)) {
+        return Err("a share of a sounding outside 0 to 1".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -74,6 +74,8 @@ in.
 - harbour keeps each game played: which, on which display, when and how
   long, with how many players, and whether it ended, was closed,
   restarted or failed.
+- harbour keeps every sounding of a display, with the pixels the crew
+  sent a second and the sailors logged in while it was taken.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

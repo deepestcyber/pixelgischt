@@ -303,6 +303,7 @@ mod tests {
                 },
             ],
             voyages: Vec::new(),
+            soundings: Vec::new(),
         };
         let page = render(Some((Arc::new(stats.clone()), 5)), 1000 + 3725);
         assert!(
