@@ -101,6 +101,15 @@ fn json(text: &str) -> Value {
     serde_json::from_str(text).expect("JSON")
 }
 
+/// Waits up to 10 seconds, long even for a busy machine, until `done`.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn quick() -> Timing {
     Timing {
         answer: Duration::from_secs(5),
@@ -378,7 +387,11 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
     let started = std::time::Instant::now();
     let ((status, _), now) = dock_versions(&base, &session, &format!("?games={old}"));
     assert_eq!((status, now.as_str()), (204, version.as_str()));
-    assert!(started.elapsed() < Duration::from_millis(200));
+    assert!(
+        started.elapsed() < timing.dock / 2,
+        "{:?}",
+        started.elapsed()
+    );
     let started = std::time::Instant::now();
     let ((status, _), _) = dock_versions(&base, &session, &format!("?games={version}"));
     assert_eq!(status, 204);
@@ -520,7 +533,7 @@ fn too_many_waiting_phones_are_turned_away() {
         pending: 3,
         ..Limits::default()
     };
-    let (base, session) = start_with(
+    let (base, session, harbour) = start_harbour_with(
         Timing {
             answer: Duration::from_secs(20),
             dock: Duration::from_millis(300),
@@ -536,8 +549,8 @@ fn too_many_waiting_phones_are_turned_away() {
             thread::spawn(move || post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#))
         })
         .collect();
-    // Time for all of them to queue; one more is refused at once.
-    thread::sleep(Duration::from_secs(1));
+    // Once all of them are queued, one more is refused at once.
+    until("all queued", || harbour.offers_waiting() == pending);
     assert_eq!(
         post(&format!("{base}/api/offer/foyer"), None, r#"{"sdp":"x"}"#).0,
         503
@@ -684,12 +697,14 @@ fn too_many_requests_at_once_are_turned_away() {
         requests: 2,
         ..Limits::default()
     };
+    // The phones wait long enough for the checks below, also on a busy
+    // machine.
     let timing = Timing {
-        answer: Duration::from_secs(2),
+        answer: Duration::from_secs(5),
         dock: Duration::from_secs(2),
         ..Timing::default()
     };
-    let (base, session) = start_with(timing, limits, false);
+    let (base, session, harbour) = start_harbour_with(timing, limits, false);
     // Two phones wait for their answers.
     let waiting: Vec<_> = (0..2)
         .map(|_| {
@@ -697,7 +712,7 @@ fn too_many_requests_at_once_are_turned_away() {
             thread::spawn(move || post(&format!("{base}/api/offer/hall"), None, r#"{"sdp":"x"}"#))
         })
         .collect();
-    thread::sleep(Duration::from_millis(500));
+    until("both phones wait", || harbour.offers_waiting() == 2);
     assert_eq!(get(&format!("{base}/d/hall"), None).0, 503);
     // Gangway is turned away too; the phones give up in time.
     assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 503);
@@ -1056,7 +1071,7 @@ fn a_request_may_take_so_long_in_all() {
 
 #[test]
 fn a_phone_that_goes_takes_its_offer_along() {
-    let (base, session) = start(quick());
+    let (base, session, harbour) = start_harbour(quick());
     let body = r#"{"sdp":"gone"}"#;
     let phone = raw(
         &base,
@@ -1065,10 +1080,10 @@ fn a_phone_that_goes_takes_its_offer_along() {
             body.len()
         ),
     );
-    // The offer is queued; then the phone goes.
-    thread::sleep(Duration::from_millis(300));
+    // The offer is queued; then the phone goes, and its offer with it.
+    until("the offer queued", || harbour.offers_waiting() == 1);
     drop(phone);
-    thread::sleep(Duration::from_millis(300));
+    until("the offer gone", || harbour.offers_waiting() == 0);
     // The captain gets no offer.
     assert_eq!(get(&format!("{base}{DOCK}"), Some(&session)).0, 204);
 }

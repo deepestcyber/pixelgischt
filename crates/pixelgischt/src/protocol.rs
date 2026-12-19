@@ -382,6 +382,17 @@ pub fn read_raw_within(
     while filled < header.len() {
         match input.read(&mut header[filled..]) {
             Ok(0) if filled == 0 => return Ok(None),
+            // Windows tells a peer that closed with data unread so, where
+            // Linux reads the end: between frames, the same.
+            Err(e)
+                if filled == 0
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+            {
+                return Ok(None);
+            }
             Ok(0) => return Err(ProtocolError::Truncated),
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -694,6 +705,61 @@ mod tests {
         }
         // Nothing at all is a clean end.
         assert!(read_frame::<Order>(&mut &[][..]).unwrap().is_none());
+    }
+
+    /// Reads `bytes`, then fails with `kind`.
+    struct Broken<'a> {
+        bytes: &'a [u8],
+        kind: io::ErrorKind,
+    }
+
+    impl Read for Broken<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.bytes.is_empty() {
+                return Err(self.kind.into());
+            }
+            let n = self.bytes.read(out)?;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_connection_reset_between_frames_is_its_end() {
+        // Windows tells a peer that closed with data unread as a reset or an
+        // abort where Linux reads the end; between frames both are the end.
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &Order::Tick { n: 1, t: 2 }).unwrap();
+        for kind in [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+        ] {
+            let mut input = Broken { bytes: &wire, kind };
+            assert_eq!(
+                read_frame::<Order>(&mut input).unwrap(),
+                Some(Order::Tick { n: 1, t: 2 })
+            );
+            assert!(read_frame::<Order>(&mut input).unwrap().is_none(), "{kind}");
+            // Within a frame, it cut one off.
+            for cut in [1, 5] {
+                let mut input = Broken {
+                    bytes: &wire[..cut],
+                    kind,
+                };
+                assert!(
+                    matches!(read_frame::<Order>(&mut input), Err(ProtocolError::Io(_))),
+                    "{kind} at {cut}"
+                );
+            }
+        }
+        // Other errors stay errors.
+        let mut input = Broken {
+            bytes: &[],
+            kind: io::ErrorKind::PermissionDenied,
+        };
+        assert!(matches!(
+            read_frame::<Order>(&mut input),
+            Err(ProtocolError::Io(_))
+        ));
     }
 
     #[test]

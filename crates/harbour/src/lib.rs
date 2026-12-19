@@ -296,6 +296,14 @@ impl Harbour {
         Harbour::new(settings, db).expect("a new database reads")
     }
 
+    /// How many offers wait for a gangway or a dev route's captain to
+    /// fetch them, of all installations and routes.
+    pub fn offers_waiting(&self) -> usize {
+        let state = self.lock();
+        let docks: usize = state.docks.values().map(|d| d.pending.len()).sum();
+        docks + state.dev.pending_count()
+    }
+
     /// Adds a display to installation `installation`, as an admin does in
     /// the office.
     pub fn add_display(

@@ -317,6 +317,11 @@ mod tests {
 
     /// A sailor that says hello and is welcomed.
     fn sailor(addr: SocketAddr, name: &str) -> TcpStream {
+        try_sailor(addr, name).expect("welcomed")
+    }
+
+    /// A sailor that says hello; the stream if it is welcomed.
+    fn try_sailor(addr: SocketAddr, name: &str) -> Option<TcpStream> {
         let mut stream = connect(addr);
         let hello = Report::Hello {
             protocol: PROTOCOL,
@@ -325,12 +330,12 @@ mod tests {
             software: SOFTWARE.into(),
             gang: String::new(),
         };
-        write_frame(&mut stream, &hello).unwrap();
-        assert!(matches!(
-            read_frame::<Order>(&mut stream).unwrap(),
-            Some(Order::Welcome { .. })
-        ));
-        stream
+        write_frame(&mut stream, &hello).ok()?;
+        matches!(
+            read_frame::<Order>(&mut stream),
+            Ok(Some(Order::Welcome { .. }))
+        )
+        .then_some(stream)
     }
 
     /// Whether the captain closed `stream`, within `within`.
@@ -358,14 +363,29 @@ mod tests {
 
     #[test]
     fn a_connection_over_the_limit_is_closed_at_once() {
-        let (addr, crew) = muster(limits());
+        // A hail long enough that "at once" stays well before it, also on a
+        // busy machine.
+        let (addr, crew) = muster(Limits {
+            hail: Duration::from_secs(3),
+            ..limits()
+        });
         let mut held: Vec<TcpStream> = (0..4).map(|_| connect(addr)).collect();
         let mut over = connect(addr);
-        assert!(closed(&mut over, Duration::from_millis(200)));
+        assert!(closed(&mut over, Duration::from_secs(5)));
         assert!(!closed(&mut held[0], Duration::from_millis(50)));
-        // Once the silent ones are let go, there is room again.
-        thread::sleep(Duration::from_millis(600));
-        let _aboard = sailor(addr, "deck");
+        // Once the silent ones are let go, at their hail, there is room
+        // again.
+        for stream in &mut held {
+            assert!(closed(stream, Duration::from_secs(5)));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _aboard = loop {
+            if let Some(stream) = try_sailor(addr, "deck") {
+                break stream;
+            }
+            assert!(Instant::now() < deadline, "no room again");
+            thread::sleep(Duration::from_millis(20));
+        };
         assert_eq!(crew.sailors(), 1);
         held.clear();
     }

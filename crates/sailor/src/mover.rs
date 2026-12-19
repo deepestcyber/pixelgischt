@@ -203,9 +203,14 @@ mod tests {
         let fleet = Fleet::new(mover.battery.broadsides());
         let before = fleet.generation();
         let stop = AtomicBool::new(false);
+        // Stopped once it moved a few times, or after long even for a busy
+        // machine.
         thread::scope(|scope| {
             scope.spawn(|| {
-                thread::sleep(Duration::from_millis(100));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while fleet.generation() <= before + 2 && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 stop.store(true, Ordering::Relaxed);
             });
             run(mover, &fleet, 100, &stop);
