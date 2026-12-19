@@ -21,6 +21,35 @@ pub enum Event {
     Stop,
 }
 
+/// Binds the children shipyard starts from now on to it. On Windows a
+/// job object that ends every process in it once its last handle closes,
+/// which is when shipyard ends, also when it is killed or crashes. The
+/// handle is kept until then on purpose: closed earlier, it would end
+/// shipyard too. On Unix nothing: Ctrl+C in the terminal reaches the
+/// children.
+#[cfg(windows)]
+pub fn bind() -> io::Result<()> {
+    let job = (|| {
+        let job = win32job::Job::create()?;
+        let mut info = job.query_extended_limit_info()?;
+        info.limit_kill_on_job_close();
+        job.set_extended_limit_info(&info)?;
+        job.assign_current_process()?;
+        Ok::<_, win32job::JobError>(job)
+    })()
+    .map_err(io::Error::other)?;
+    // Not closed: the system closes it as shipyard ends.
+    let _ = job.into_handle();
+    Ok(())
+}
+
+/// Binds the children shipyard starts from now on to it; nothing to do on
+/// Unix.
+#[cfg(not(windows))]
+pub fn bind() -> io::Result<()> {
+    Ok(())
+}
+
 /// The children, by name.
 pub struct Fleet {
     children: Vec<(String, Child)>,

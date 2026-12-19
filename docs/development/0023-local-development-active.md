@@ -196,7 +196,7 @@ for a page closed without leaving took some 20 s.
 
 ## 7. Running on macOS and Windows
 
-Status: open
+Status: in progress
 
 Goal: shipyard, drydock, captain, helm, sailor and spyglass build and
 run there.
@@ -210,6 +210,35 @@ run there.
 - Paths, the helm beside the captain's executable (`.exe`), signals and
   Ctrl+C, the cache directory.
 - CI: build and test on macOS and Windows runners, as noted below.
+
+Done so far (2026-12-19):
+
+- The key's file modes only on Unix; on Windows the place keeps others
+  out. harbour's scratch directory likewise, so harbour builds there for
+  the tests of the ported crates.
+- The default places by system (`crates/captain/src/places.rs`): on
+  macOS `~/Library/Application Support/pixelgischt` for the key and
+  `~/Library/Caches/pixelgischt/games` for the cache, on Windows
+  `%LOCALAPPDATA%\pixelgischt` for both; Linux as before.
+- The helm beside the captain with the system's suffix (`helm.exe`).
+- minifb needs nothing: its `x11` feature counts only on Linux, macOS
+  and Windows take their own backends.
+- Checked from Linux with `cargo-zigbuild clippy`: Windows
+  (`x86_64-pc-windows-gnu`) builds without warnings, the tests not, as
+  socket2 0.6.6 does not build for `windows-gnu` (it takes that target
+  for Linux's `gnu`); the runners use `msvc`. macOS builds all but
+  drydock, whose window needs Apple's SDK, which zig lacks.
+- CI jobs for both in `.github/workflows/ci.yml`.
+- On Windows shipyard puts itself in a job object that ends its children
+  when it ends, also when killed or crashed (crate `win32job`, approved
+  on 2026-12-19); Windows does not do that by itself.
+  `crates/shipyard/tests/run.rs` runs there too: as a test cannot send
+  Ctrl+C there without `unsafe`, it kills shipyard and checks that
+  drydock went with it. The stop by Ctrl+C is the same code on all
+  systems and tested on Unix.
+
+Left: a first run on the runners; a check by hand on a Mac and a
+Windows machine.
 
 Note on the C parts, looked into on 2026-12-19 (versions of then):
 
