@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use crate::places::{self, Os};
 use clap::{ArgGroup, Parser, Subcommand};
 use pixelgischt::display::{check_address, check_name};
 
@@ -50,7 +51,9 @@ pub struct Config {
 
     /// Where the games harbour lists are kept once loaded from GitHub, by
     /// commit. By default `$XDG_CACHE_HOME/pixelgischt/games`, or under
-    /// `~/.cache` without that variable.
+    /// `~/.cache` without that variable; on macOS
+    /// `~/Library/Caches/pixelgischt/games`, on Windows
+    /// `%LOCALAPPDATA%\pixelgischt\games`.
     #[arg(
         long,
         value_name = "DIRECTORY",
@@ -131,7 +134,8 @@ pub struct Config {
 
     /// The file with the captain's key, made at the first start; by default
     /// `$XDG_STATE_HOME/pixelgischt/captain.key`, or under
-    /// `~/.local/state` without that variable.
+    /// `~/.local/state` without that variable; on macOS under
+    /// `~/Library/Application Support`, on Windows under `%LOCALAPPDATA%`.
     #[arg(long, value_name = "FILE")]
     pub key: Option<PathBuf>,
 
@@ -179,7 +183,7 @@ pub enum ConfigError {
     Displays(String),
     #[error("{0}")]
     Games(String),
-    #[error("no place for the games' cache: neither XDG_CACHE_HOME nor HOME is set")]
+    #[error("no place for the games' cache: set HOME (LOCALAPPDATA on Windows), or give --cache")]
     NoCache,
 }
 
@@ -264,9 +268,7 @@ impl Config {
         if let Some(cache) = &self.cache {
             return Ok(cache.clone());
         }
-        let cache = std::env::var("XDG_CACHE_HOME").ok();
-        let home = std::env::var("HOME").ok();
-        default_cache(cache.as_deref(), home.as_deref()).ok_or(ConfigError::NoCache)
+        default_cache(Os::HERE, &places::env).ok_or(ConfigError::NoCache)
     }
 
     /// The most the games' cache may hold, in bytes; none for no limit.
@@ -275,15 +277,11 @@ impl Config {
     }
 }
 
-/// `$XDG_CACHE_HOME/pixelgischt/games`, or under `~/.cache` without that
-/// variable. `cache` and `home` are those two variables.
-pub fn default_cache(cache: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = match (cache, home) {
-        (Some(cache), _) if !cache.is_empty() => PathBuf::from(cache),
-        (_, Some(home)) if !home.is_empty() => Path::new(home).join(".cache"),
-        _ => return None,
-    };
-    Some(base.join("pixelgischt").join("games"))
+/// The games' cache when no `--cache` is given: `games` in the captain's
+/// cache directory on `os` ([`places::cache`]), with the environment
+/// `var`.
+pub fn default_cache(os: Os, var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(places::cache(os, var)?.join("games"))
 }
 
 fn check(displays: &[(String, String)]) -> Result<(), String> {
@@ -637,19 +635,24 @@ mod tests {
 
     #[test]
     fn the_cache_by_default() {
+        let home = |name: &str| (name == "HOME").then(|| "/home/anna".to_string());
         assert_eq!(
-            default_cache(Some("/c"), Some("/home/anna")),
-            Some(PathBuf::from("/c/pixelgischt/games"))
+            default_cache(Os::Unix, &home),
+            Some(
+                ["/home/anna", ".cache", "pixelgischt", "games"]
+                    .iter()
+                    .collect()
+            )
         );
         assert_eq!(
-            default_cache(Some(""), Some("/home/anna")),
-            Some(PathBuf::from("/home/anna/.cache/pixelgischt/games"))
+            default_cache(Os::Mac, &home),
+            Some(
+                ["/home/anna", "Library", "Caches", "pixelgischt", "games"]
+                    .iter()
+                    .collect()
+            )
         );
-        assert_eq!(
-            default_cache(None, Some("/home/anna")),
-            Some(PathBuf::from("/home/anna/.cache/pixelgischt/games"))
-        );
-        assert_eq!(default_cache(None, Some("")), None);
-        assert_eq!(default_cache(None, None), None);
+        assert_eq!(default_cache(Os::Windows, &home), None);
+        assert_eq!(default_cache(Os::Unix, &|_| None), None);
     }
 }

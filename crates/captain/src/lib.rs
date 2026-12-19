@@ -12,6 +12,7 @@ pub mod key;
 pub mod local;
 pub mod logbook;
 pub mod muster;
+pub mod places;
 pub mod position;
 pub mod quarters;
 pub mod sailor;

@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
         Some(helm) => helm,
         None => std::env::current_exe()
             .context("finding the captain's own path, to find the helm")?
-            .with_file_name("helm"),
+            .with_file_name(format!("helm{}", std::env::consts::EXE_SUFFIX)),
     };
     // The key, made at the first start, signs the login to harbour and the
     // certificate sailors take by its pin (ADR 31).

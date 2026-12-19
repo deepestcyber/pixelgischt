@@ -11,6 +11,10 @@ ctrlc.workspace = true
 pixelgischt.workspace = true
 qrcodegen.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Ends the children when shipyard ends, however it ends.
+win32job.workspace = true
+
 [dev-dependencies]
 # A harbour for a run to open its dev route on (ADR 42).
 harbour = { path = "../harbour" }
