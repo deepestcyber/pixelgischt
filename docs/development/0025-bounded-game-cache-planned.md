@@ -1,0 +1,99 @@
+# A bounded game cache
+
+Status: planned
+
+The captain keeps every game it loads from GitHub in its cache, archive
+and game, by commit, and never removes any
+([ADR 14](../adr/0014-games-loaded-from-github-by-anyone.md)). An entry
+that follows its branch is loaded again for each lobby, at most once in
+`REFRESH`, and players bring games of their own
+([ADR 40](../adr/0040-players-bring-their-own-games.md)): over the days
+of an event, every new commit stays, up to 32 MiB of archive
+(`MAX_ARCHIVE`) and 32 MiB of game (`MAX_GAME`) each. This plan bounds
+the cache. Taken from the [backlog](backlog.md) on 2026-12-19, where it
+came from plan [0008](0008-harbour-administration-completed.md), part
+10a.
+
+Background: `crates/pixelgischt/src/loader.rs` (the cache's layout,
+`load`, `take`, the staging directories), `crates/captain/src/stowage.rs`
+(what is loaded and when), `crates/captain/src/main.rs` (the stowage
+thread), `crates/captain/src/config.rs` (`--cache`),
+`crates/helm/src/game.rs` (`require` reads the game's scripts while it
+runs, so a running game's directory has to stay). harbour loads into a
+directory of its own for each check and removes it (plan 0008, part
+10b); dev mode and shipyard use local directories: neither is touched.
+
+What stays as it is: a game is its commit and its path; a game asked for
+by a commit kept is not loaded again; a running game stays on its commit.
+
+The way is [ADR 44](../adr/0044-the-captains-game-cache-is-bounded.md):
+a size limit for the whole cache, 1024 MiB by default, least recently
+used first, a commit of a repository with its archive and its games as
+the unit removed, use marked by the loader in a file per commit, what is
+in use never removed, archives kept, one captain per cache.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | The loader: marks, sizes and trimming | open |
+| 2 | The captain: the limit, what is in use, trimming after each load | open |
+| 3 | Docs, changelog, a check on drydock | open |
+
+## 1. The loader: marks, sizes and trimming
+
+Status: open
+
+Goal: the loader can bring its cache under a size without touching what
+it is told to keep.
+
+- A mark per commit of a repository, touched on each load, from the
+  cache or not; a commit without a mark (a cache from before) counts as
+  used longest ago.
+- `Loader::trim(limit, keep)`: sums the bytes of the cache, then removes
+  commits, least recently used first, archive and games together, until
+  the cache is within `limit`; `keep` names commits (owner, repository,
+  commit) it never removes. Empty directories of owners and repositories
+  go too. It says what it removed and what is left.
+- Staging directories (`*.taking-PID-N`) left by a captain that ended
+  during a load are removed when their process no longer runs, or when
+  they are older than an hour; those of this process are not.
+- Errors: a file that cannot be removed is told and skipped; trimming
+  goes on with the next commit.
+- Tests: trimming to a limit in the order of use; a kept commit over the
+  limit stays, and the rest goes; a load marks its commit as used, from
+  the cache and from GitHub; an archive and its games go together; a
+  cache without marks; stale staging removed, the current one not.
+
+## 2. The captain: the limit, what is in use, trimming after each load
+
+Status: open
+
+Goal: the captain's cache stays within a limit the operator sets, and
+never loses a game it offers or plays.
+
+- `--cache-limit MIB`, by default 1024 (some 16 games at their bounds,
+  hundreds as games usually are); 0 for no limit. In the NixOS module
+  too.
+- The bridge tells the stowage thread the commits in use, whenever they
+  change: the games on offer as loaded (a following entry's newest
+  load, and the one before while a game started from it runs), the
+  figurehead, open and waiting lobbies, brought games on offer and the
+  game running.
+- The stowage thread trims at start, before the first load, and after
+  each load that wrote to the cache, apart from the game loop; it logs
+  what it removed.
+- Tests: trimming after a load keeps what is in use; a following entry
+  whose game runs keeps the commit it started with while a newer one
+  is loaded; a brought game's commit goes once its lobby closed and the
+  cache is over the limit; `--cache-limit 0` trims nothing.
+
+## 3. Docs, changelog, a check on drydock
+
+Status: open
+
+- The captain's `--help` and the NixOS module's option; CHANGELOG.
+- A check: the captain with a small limit, a following entry pushed to
+  several times in a scratch repository (or a local site in place of
+  GitHub, as the loader's tests have), lobbies opened between pushes,
+  a game kept running across a trim; the cache's size read.
