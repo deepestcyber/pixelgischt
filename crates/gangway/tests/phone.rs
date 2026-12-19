@@ -902,11 +902,12 @@ fn a_second_hello_with_another_ticket_takes_no_player() {
         next(&mut phone, &input),
         Hail::Aboard { player: 1, .. }
     ));
+    // The game follows the welcome, perhaps only after the next hello;
+    // taken first, so that the answers to those come next.
+    phone.game();
     for i in 0..3 {
-        assert!(matches!(
-            phone.hello(VERSION, &format!("another0ticket0{i}")),
-            ToPhone::Refused { .. }
-        ));
+        let said = phone.hello(VERSION, &format!("another0ticket0{i}"));
+        assert!(matches!(said, ToPhone::Refused { .. }), "{said:?}");
     }
     // The connection's own ticket still counts, and it is the same player.
     assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });

@@ -827,9 +827,9 @@ mod tests {
         let mut battery = battery();
         let mut clock = Clock::new(Instant::now());
         // Each frame takes two reads, 60 ms: pongs come 120 ms apart, and
-        // silence counts after 150 ms.
+        // silence counts after 600 ms, far apart also on a busy machine.
         let pace = Pace {
-            silence: Duration::from_millis(150),
+            silence: Duration::from_millis(600),
             ..PACE
         };
         let wire = frames(&[pong(0), tick(), pong(0), tick(), pong(0)]);
@@ -837,8 +837,8 @@ mod tests {
             obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
             Ok(Leave::Closed)
         ));
-        // Orders keep coming, but no pong.
-        let wire = frames(&[tick(), tick(), tick()]);
+        // Orders keep coming, but no pong: 15 of them, 900 ms at least.
+        let wire = frames(&vec![tick(); 15]);
         assert!(matches!(
             obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
             Err(CaptainError::Silent(_))
@@ -846,7 +846,7 @@ mod tests {
         // Nothing at all comes: noticed all the same.
         assert!(matches!(
             obey_on(
-                &mut Pause(&[], Duration::from_millis(300)),
+                &mut Pause(&[], Duration::from_millis(1200)),
                 &mut battery,
                 &mut clock,
                 pace

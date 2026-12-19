@@ -243,7 +243,9 @@ Done so far (2026-12-19):
   showed tests that slept a fixed time and then checked; those wait for
   what they check now, or have time windows far wider than a busy
   machine's delays, so a busy runner no longer fails the build. Checked
-  three times under full load.
+  three times under full load. Full load also showed shipyard telling a
+  child's end before its last lines on standard error, which could be
+  lost; its end waits for both outputs now.
 
 Left: green runs on both runners; a check by hand on a Mac and a
 Windows machine.
