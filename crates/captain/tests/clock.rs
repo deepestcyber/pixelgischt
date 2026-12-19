@@ -17,11 +17,11 @@ use captain::logbook::Logbook;
 use captain::sailor::serve;
 use pixelgischt::Color;
 use pixelgischt::link::Link;
-use pixelgischt::protocol::SILENCE;
+use pixelgischt::protocol::{PING_INTERVAL, SILENCE};
 use rand::SeedableRng;
 use rand::rngs::Xoshiro256PlusPlus;
 use sailor::battery::{Battery, Painter};
-use sailor::captain::{BURST, Logs, Orders, Pace, login, obey, ping};
+use sailor::captain::{BURST, BURST_GAP, Logs, Orders, Pace, login, obey, ping};
 use sailor::clock::Clock;
 use sailor::fleet::Fleet;
 use sailor::output::Tally;
@@ -105,8 +105,9 @@ fn the_sailor_knows_the_captains_clock() {
         (obeyed, clock)
     });
 
-    // The burst, and one ping after it.
-    thread::sleep(Duration::from_millis(1300));
+    // The burst, and one ping after it, with time to spare for a busy
+    // machine.
+    thread::sleep(BURST_GAP * (BURST - 1) + PING_INTERVAL + Duration::from_secs(1));
     stop_captain.store(true, Ordering::Relaxed);
     captain_thread.join().unwrap();
     let (obeyed, clock) = obeying.join().unwrap();

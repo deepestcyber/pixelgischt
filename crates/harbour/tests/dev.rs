@@ -259,7 +259,14 @@ fn the_limits_hold() {
         let offer = offer.clone();
         thread::spawn(move || call("POST", &offer, None, r#"{"sdp":"x"}"#))
     };
-    thread::sleep(Duration::from_millis(200));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while harbour.offers_waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first never waited"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(call("POST", &offer, None, r#"{"sdp":"y"}"#).0, 503);
     // Offers that do not fit.
     assert_eq!(call("POST", &offer, None, "no json").0, 400);
