@@ -772,7 +772,9 @@ mod tests {
     #[test]
     fn lobbies_opened_again_and_again_load_the_game_once_in_a_while() {
         let github = Arc::new(Github::default());
-        let (stowage, _stop) = running_every(&github, RETRY, Duration::from_millis(300));
+        // Long enough for the five opens below, also on a busy machine.
+        let every = Duration::from_secs(2);
+        let (stowage, _stop) = running_every(&github, RETRY, every);
         stowage.list(games(vec![listed(3, "anna/games/lift@main")], None));
         assert_eq!(names(&next(&stowage)), [("3", "anna/games/lift@main #1")]);
         // Open, leave, open again: loaded just now, it stays.
@@ -782,7 +784,7 @@ mod tests {
         }
         assert_eq!(github.loads("anna/games/lift@main"), 1);
         // Once the time has passed, a lobby loads it anew.
-        thread::sleep(Duration::from_millis(350));
+        thread::sleep(every + Duration::from_millis(50));
         stowage.refresh("3");
         assert_eq!(names(&next(&stowage)), [("3", "anna/games/lift@main #2")]);
     }

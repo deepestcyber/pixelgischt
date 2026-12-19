@@ -1035,7 +1035,9 @@ mod tests {
         Pace {
             tick: Some(Duration::from_millis(10)),
             start: Duration::from_secs(5),
-            answer: Duration::from_millis(500),
+            // A busy machine's game may be slow to answer; those that are
+            // to miss their time set their own.
+            answer: Duration::from_secs(2),
             restart: Duration::from_millis(50),
         }
     }
@@ -2534,7 +2536,7 @@ mod tests {
     fn sounding_while(
         rules: sounding::Rules,
         mut quarters: Quarters,
-        check: impl FnOnce(&Crew, &mpsc::Sender<Call>, &Mutex<Vec<Sounding>>),
+        check: impl FnOnce(&Crew, &mpsc::Sender<Call>, &Mutex<Vec<Sounding>>, &Notice),
     ) {
         let crew = Crew::new(Instant::now(), hall());
         let (send, calls) = mpsc::channel();
@@ -2559,7 +2561,7 @@ mod tests {
                     taken,
                 );
             });
-            check(crew, &send, taken);
+            check(crew, &send, taken, notice);
         });
     }
 
@@ -2569,7 +2571,7 @@ mod tests {
         sounding_while(
             quickly(Duration::from_secs(60)),
             quarters,
-            |crew, _, taken| {
+            |crew, _, taken, _| {
                 // The first, at start.
                 until_taken(taken, |t| t.len() == 1);
                 let joined = crew.join(1, "deck", Papers::ours());
@@ -2586,11 +2588,14 @@ mod tests {
     #[test]
     fn sailors_joining_one_after_another_bring_one_sounding() {
         let quarters = alone(played("sound-one-by-one", 10));
+        // Calm far longer than the gaps between the joins, also on a busy
+        // machine.
+        let calm = Duration::from_millis(1500);
         let rules = sounding::Rules {
-            calm: Duration::from_millis(300),
+            calm,
             ..quickly(Duration::from_secs(60))
         };
-        sounding_while(rules, quarters, |crew, _, taken| {
+        sounding_while(rules, quarters, |crew, _, taken, _| {
             until_taken(taken, |t| t.len() == 1);
             let started = Instant::now();
             let _joined: Vec<_> = (0..5)
@@ -2601,7 +2606,7 @@ mod tests {
                 .collect();
             until_taken(taken, |t| t.len() == 2);
             // Not before the crew was calm.
-            assert!(started.elapsed() >= Duration::from_millis(800));
+            assert!(started.elapsed() >= Duration::from_millis(500) + calm);
             thread::sleep(Duration::from_millis(600));
             assert_eq!(taken.lock().unwrap().len(), 2);
         });
@@ -2629,7 +2634,7 @@ mod tests {
         sounding_while(
             quickly(Duration::from_secs(60)),
             quarters,
-            |crew, send, taken| {
+            |crew, send, taken, notice| {
                 until_taken(taken, |t| t.len() == 1);
                 send.send(Call::Aboard {
                     player: 1,
@@ -2638,7 +2643,11 @@ mod tests {
                 })
                 .unwrap();
                 send.send(request(1, Request::Open("race".into()))).unwrap();
-                thread::sleep(Duration::from_millis(100));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !matches!(notice.read().status.phase, Phase::Lobby { .. }) {
+                    assert!(Instant::now() < deadline, "no lobby");
+                    thread::sleep(Duration::from_millis(5));
+                }
                 let _joined = crew.join(1, "deck", Papers::ours());
                 thread::sleep(Duration::from_millis(400));
                 assert_eq!(taken.lock().unwrap().len(), 1, "none during the lobby");
@@ -2654,7 +2663,7 @@ mod tests {
         sounding_while(
             quickly(Duration::from_secs(60)),
             quarters,
-            |crew, _, taken| {
+            |crew, _, taken, _| {
                 until_taken(taken, |t| t.len() == 1);
                 let empty = taken.lock().unwrap()[0].clone();
                 assert_eq!(empty.reach, Some(sounding::Reach::Empty));
@@ -2805,7 +2814,11 @@ mod tests {
                 own: true,
                 ..Games::default()
             });
-            thread::sleep(Duration::from_millis(200));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !notice.read().status.own {
+                assert!(Instant::now() < deadline, "never allowed");
+                thread::sleep(Duration::from_millis(10));
+            }
             send.send(request(1, Request::Bring("anna/games/race@main".into())))
                 .unwrap();
             let id = format!("anna/games/race@{commit}");
@@ -2897,20 +2910,20 @@ mod tests {
             // Not before harbour allows it.
             send.send(request(1, Request::Bring("anna/games/race".into())))
                 .unwrap();
-            thread::sleep(Duration::from_millis(200));
             // The player reads why.
-            let told = notice.read().status.bringing.clone();
-            assert_eq!(
-                told[0].failed.as_deref(),
-                Some("players bring no games of their own here")
-            );
+            until("refused", &|s: &Status| {
+                s.bringing.iter().any(|b| {
+                    b.player == 1
+                        && b.failed.as_deref() == Some("players bring no games of their own here")
+                })
+            });
             stowage.list(Games {
                 version: "1".into(),
                 own: true,
                 blocked: vec!["bo".into()],
                 ..Games::default()
             });
-            thread::sleep(Duration::from_millis(200));
+            until("allowed", &|s: &Status| s.own);
             // A game that is not there says so.
             send.send(request(2, Request::Bring("anna/nothing".into())))
                 .unwrap();

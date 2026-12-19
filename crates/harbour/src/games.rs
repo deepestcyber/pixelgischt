@@ -173,15 +173,30 @@ pub fn check(site: &str, text: &str, following: bool) -> Result<Checked, GameErr
     })
 }
 
+/// A builder of directories for harbour alone: mode 0700. harbour runs on
+/// Linux; elsewhere it builds only for the tests of what is ported (plan
+/// 0023 part 7), and the directory is in the user's temporary one.
+#[cfg(unix)]
+fn private_dir() -> std::fs::DirBuilder {
+    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder
+}
+
+#[cfg(not(unix))]
+fn private_dir() -> std::fs::DirBuilder {
+    std::fs::DirBuilder::new()
+}
+
 /// A directory of its own for one load, made now, for harbour alone: a
 /// random name, so that nobody else on the host can make it first and put
 /// a game there, and mode 0700.
 fn scratch() -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
     loop {
         let name: u128 = rand::random();
         let dir = std::env::temp_dir().join(format!("harbour-game-{name:032x}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        match private_dir().create(&dir) {
             Ok(()) => return Ok(dir),
             // Not to be expected, but not to be taken either.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -497,12 +512,15 @@ mod tests {
 
     #[test]
     fn each_load_gets_a_new_directory_for_harbour_alone() {
-        use std::os::unix::fs::PermissionsExt;
         let (a, b) = (scratch().unwrap(), scratch().unwrap());
         assert_ne!(a, b);
         for dir in [&a, &b] {
-            let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700, "{dir:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "{dir:?}");
+            }
             // Its name is not to be guessed: no process id, a long random part.
             let name = dir.file_name().unwrap().to_str().unwrap();
             assert!(!name.contains(&std::process::id().to_string()), "{name}");

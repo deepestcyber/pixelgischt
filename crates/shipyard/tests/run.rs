@@ -1,9 +1,9 @@
 //! A whole run (ADR 42): shipyard starts drydock, the captain in dev mode
 //! and the sailors from the workspace's binaries, the captain opens a dev
 //! route on a test harbour, shipyard prints its page with a QR code, and
-//! Ctrl+C stops them all. Needs the workspace built, as `cargo test` does.
-
-#![cfg(unix)]
+//! Ctrl+C stops them all; on Windows, where a test cannot send Ctrl+C, a
+//! killed shipyard takes them all with it. Needs the workspace built, as
+//! `cargo test` does.
 
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -59,8 +59,9 @@ fn binaries() -> PathBuf {
         .expect("a directory")
         .to_path_buf();
     for name in ["drydock", "captain", "helm", "sailor"] {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
         assert!(
-            dir.join(name).exists(),
+            dir.join(&name).exists(),
             "no {name} in {}: build the workspace first, as `cargo test` does",
             dir.display()
         );
@@ -68,12 +69,13 @@ fn binaries() -> PathBuf {
     dir
 }
 
-/// Stops shipyard however the test ends: Ctrl+C first, so that it stops
-/// its children too, which a kill would leave running.
+/// Stops shipyard however the test ends: Ctrl+C first on Unix, so that it
+/// stops its children too, which a kill would leave running there.
 struct Kill(std::process::Child);
 
 impl Drop for Kill {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = interrupt(self.0.id());
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
@@ -88,6 +90,7 @@ impl Drop for Kill {
 }
 
 /// Ctrl+C to process `pid`.
+#[cfg(unix)]
 fn interrupt(pid: u32) -> std::io::Result<bool> {
     Command::new("kill")
         .args(["-INT", &pid.to_string()])
@@ -121,6 +124,7 @@ fn shipyard_starts_all_prints_the_page_and_stops_all() {
             .arg(&bin)
             // The captain's key goes to its state directory.
             .env("XDG_STATE_HOME", &key_home)
+            .env("LOCALAPPDATA", &key_home)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -157,11 +161,26 @@ fn shipyard_starts_all_prints_the_page_and_stops_all() {
     // The QR code follows, and the sailor comes aboard.
     wait_for(&|l| l.contains('█'));
     wait_for(&|l| l.starts_with(" sailor-1 | sailor: following captain"));
-    // Ctrl+C: all stop.
-    assert!(interrupt(shipyard.0.id()).expect("kill runs"));
-    let status = shipyard.0.wait().expect("shipyard ends");
-    assert!(status.success(), "{status}");
     let display = SocketAddr::from(([127, 0, 0, 1], port));
+    #[cfg(unix)]
+    {
+        // Ctrl+C: all stop.
+        assert!(interrupt(shipyard.0.id()).expect("kill runs"));
+        let status = shipyard.0.wait().expect("shipyard ends");
+        assert!(status.success(), "{status}");
+    }
+    #[cfg(not(unix))]
+    {
+        // Killed, shipyard takes its children with it.
+        shipyard.0.kill().expect("shipyard is killed");
+        shipyard.0.wait().expect("shipyard ends");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until
+            && TcpStream::connect_timeout(&display, Duration::from_millis(500)).is_ok()
+        {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
     assert!(TcpStream::connect_timeout(&display, Duration::from_millis(500)).is_err());
     let _ = std::fs::remove_dir_all(&key_home);
 }

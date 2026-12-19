@@ -42,6 +42,9 @@ rand = "0.10.4"
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs"] }
 # The QR code shipyard prints for the phones (ADR 42); no dependencies.
 qrcodegen = "1.8.0"
+# shipyard on Windows: a job object that ends its children with it, which
+# Windows, unlike a terminal on Unix, does not do (plan 0023 part 7).
+win32job = "2.1.0"
 # harbour's state (ADR 28): SQLite, built in, no database server to run.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # TLS between captain and sailors (ADR 29, 31): TLS 1.3 only, aws-lc-rs as
