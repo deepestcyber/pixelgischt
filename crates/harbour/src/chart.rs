@@ -62,7 +62,7 @@ pub fn draw(title: &str, unit: &str, from: u64, to: u64, series: &[Series]) -> S
         svg,
         r#"<path class="grid" d="M{LEFT} {TOP}H{RIGHT}M{LEFT} {BOTTOM}H{RIGHT}"/><text class="axis" x="{LEFT}" y="{}">{}</text><text class="axis" x="{}" y="{}" text-anchor="end">0</text>"#,
         TOP - 4,
-        escape(&format!("{} {unit}", count(top))),
+        escape(&format!("{} {unit}", round(top))),
         LEFT - 4,
         BOTTOM + 3,
     );
@@ -166,18 +166,33 @@ fn scale(part: u64, whole: u64, length: u64) -> u64 {
     u64::try_from(u128::from(part) * u128::from(length) / u128::from(whole)).unwrap_or(length)
 }
 
-/// The least of 1, 2 or 5 times a power of ten that is `n` or more; 1 for
-/// nothing.
+/// The least round number that is `n` or more: 1, 1.5, 2, 2.5, 3, 4, 5, 6
+/// or 8 times a power of ten, so that the highest value fills most of the
+/// plot; 1 for nothing.
 fn nice(n: u64) -> u64 {
-    let mut power = 1u64;
+    let n = u128::from(n.max(1));
+    let mut power = 1u128;
     loop {
-        for step in [1, 2, 5] {
-            let top = power.saturating_mul(step);
-            if top >= n || top == u64::MAX {
-                return top.max(1);
+        for tenths in [10, 15, 20, 25, 30, 40, 50, 60, 80] {
+            let top = power * tenths;
+            if top.is_multiple_of(10) && top / 10 >= n {
+                return u64::try_from(top / 10).unwrap_or(u64::MAX);
             }
         }
-        power = power.saturating_mul(10);
+        power *= 10;
+    }
+}
+
+/// A round top, short and without zeros after the point: 500, 1.5 k,
+/// 100 M.
+fn round(n: u64) -> String {
+    let text = count(n);
+    match text.split_once(' ') {
+        Some((number, unit)) if number.contains('.') => {
+            let number = number.trim_end_matches('0').trim_end_matches('.');
+            format!("{number} {unit}")
+        }
+        _ => text,
     }
 }
 
@@ -227,7 +242,7 @@ mod tests {
             "{svg}"
         );
         // The top is the next round number: 1000.
-        assert!(svg.contains(">1.0 k px/s</text>"), "{svg}");
+        assert!(svg.contains(">1 k px/s</text>"), "{svg}");
         // The first bar at the left, half as high as the plot.
         assert!(svg.contains(r#"<rect class="sent" x="16" y="73" width="4" height="57"><title>06:00 UTC: 500 px/s</title></rect>"#), "{svg}");
         // The second in the middle, as high as the plot.
@@ -269,7 +284,7 @@ mod tests {
                 },
             ],
         );
-        assert!(svg.contains(">2.0 k px</text>"), "{svg}");
+        assert!(svg.contains(">2 k px</text>"), "{svg}");
         assert!(svg.contains(r#"<rect class="reach" x="164" y="14" width="5" height="5"><title>06:30 UTC: 2.0 k px</title>"#), "{svg}");
         assert!(
             svg.contains(r#"<path class="scene" d="M16 73H21V102H26"/>"#),
@@ -277,6 +292,34 @@ mod tests {
         );
         assert!(svg.contains("<title>06:01 UTC: 500 px</title>"), "{svg}");
         assert!(svg.ends_with(r#"<ul class="legend"><li><span class="key reach"></span>reach</li><li><span class="key scene"></span>scene &lt;mean&gt;</li></ul>"#), "{svg}");
+    }
+
+    #[test]
+    fn the_top_reads_without_zeros_after_the_point() {
+        let top = |value| {
+            draw(
+                "Pixels",
+                "px/s",
+                T,
+                T + 3600,
+                &[Series {
+                    label: "pixels",
+                    class: "sent",
+                    mark: Mark::Bars,
+                    points: vec![(T, 60, value)],
+                }],
+            )
+        };
+        for (value, label) in [
+            (99_000_000, ">100 M px/s</text>"),
+            (73_817_774, ">80 M px/s</text>"),
+            (2_060_000, ">2.5 M px/s</text>"),
+            (1_200, ">1.5 k px/s</text>"),
+            (450, ">500 px/s</text>"),
+        ] {
+            let svg = top(value);
+            assert!(svg.contains(label), "{value}: {svg}");
+        }
     }
 
     #[test]
@@ -290,9 +333,14 @@ mod tests {
     fn tops_are_round() {
         assert_eq!(nice(0), 1);
         assert_eq!(nice(1), 1);
-        assert_eq!(nice(3), 5);
-        assert_eq!(nice(1001), 2000);
+        assert_eq!(nice(3), 3);
+        assert_eq!(nice(7), 8);
+        assert_eq!(nice(9), 10);
+        assert_eq!(nice(11), 15);
+        assert_eq!(nice(1001), 1500);
+        assert_eq!(nice(2_060_000), 2_500_000);
         assert_eq!(nice(50_000), 50_000);
+        assert_eq!(nice(73_817_774), 80_000_000);
         assert_eq!(nice(u64::MAX), u64::MAX);
         assert_eq!(clock(T + 3600 * 17 + 60 * 5 + 59), "23:05");
     }

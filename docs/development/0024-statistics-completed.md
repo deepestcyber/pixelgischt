@@ -269,6 +269,9 @@ link. Found:
   and that it tries again; seen so again with 20 more at once.
 - An expedition that has not begun is not among the stretches and its
   charts are empty, though its link answers.
-- The top of a chart reads "100.00 M px/s", and rises from 2.06 M to
-  5 M, the next of 1, 2, 5; the scene of these games, some hundred
-  pixels, lies flat beside a reach of two million.
+- The top of a chart read "100.00 M px/s", and rose from 2.06 M to
+  5 M, the next of 1, 2, 5. Fixed after the check: the top is the next
+  of 1, 1.5, 2, 2.5, 3, 4, 5, 6 and 8 times a power of ten, written
+  without zeros after the point ("2.5 M px", "80 M px/s"). The scene of
+  these games, some hundred pixels, lies flat beside a reach of two
+  million; that is what they asked for.
