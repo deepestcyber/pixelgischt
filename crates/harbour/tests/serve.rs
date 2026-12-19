@@ -331,7 +331,13 @@ fn dock_versions(base: &str, session: &str, query: &str) -> ((u16, String), Stri
 
 #[test]
 fn the_captain_fetches_its_games_when_their_version_changes() {
-    let (base, session, harbour) = start_harbour(quick());
+    // The dock waits longer than the change takes to come, also on a slow
+    // machine, so that only the change can end the wait early.
+    let timing = Timing {
+        dock: Duration::from_secs(2),
+        ..quick()
+    };
+    let (base, session, harbour) = start_harbour(timing);
     let (status, body) = get(&format!("{base}/api/games"), Some(&session));
     assert_eq!(status, 200);
     let listing = json(&body);
@@ -358,7 +364,7 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
     let id = harbour.add_game(&checked, false).unwrap();
     let (((status, _), version), waited) = waiting.join().unwrap();
     assert_eq!(status, 204);
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    assert!(waited < timing.dock, "{waited:?}");
     assert_ne!(version, old);
     let listing = json(&get(&format!("{base}/api/games"), Some(&session)).1);
     assert_eq!(listing["version"], version.as_str());
@@ -376,7 +382,7 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
     let started = std::time::Instant::now();
     let ((status, _), _) = dock_versions(&base, &session, &format!("?games={version}"));
     assert_eq!(status, 204);
-    assert!(started.elapsed() >= quick().dock, "{:?}", started.elapsed());
+    assert!(started.elapsed() >= timing.dock, "{:?}", started.elapsed());
 }
 
 #[test]
