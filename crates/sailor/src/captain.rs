@@ -15,6 +15,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pixelgischt::link::LinkError;
 use pixelgischt::protocol::{
     Order, PING_INTERVAL, PROTOCOL, ProtocolError, Report, SOFTWARE, TALLY_INTERVAL, read_frame,
     write_frame,
@@ -85,6 +86,19 @@ pub enum Leave {
     Closed,
     /// The crew moves to another display: leave this one, log in again.
     Moved(Station),
+}
+
+/// What the sailor says when its link to the captain fails before the
+/// login. A captain closes it without a word while too many log in at once
+/// from one address, so the sailor says so rather than only that it ended.
+pub fn link_failed(e: LinkError) -> anyhow::Error {
+    match e {
+        LinkError::Closed => anyhow::anyhow!(
+            "closed before the login, as a captain does while too many sailors \
+             log in at once from one address; trying again"
+        ),
+        e => e.into(),
+    }
 }
 
 /// Logs in: says hello with `seed`, `name` and `gang`, empty for none, and
@@ -364,6 +378,16 @@ mod tests {
     use crate::battery::tests::{battery, columns, solid};
     use pixelgischt::Image;
     use pixelgischt::protocol::SILENCE;
+
+    #[test]
+    fn a_link_closed_before_the_login_says_why() {
+        let closed = link_failed(LinkError::Closed).to_string();
+        assert!(closed.contains("too many sailors"), "{closed}");
+        assert!(closed.contains("trying again"), "{closed}");
+        // Any other failure is told as it is.
+        let other = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
+        assert_eq!(link_failed(LinkError::Io(other)).to_string(), "timed out");
+    }
 
     fn frames(orders: &[Order]) -> Vec<u8> {
         let mut wire = Vec::new();

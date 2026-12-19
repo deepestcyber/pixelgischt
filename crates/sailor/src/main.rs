@@ -402,7 +402,9 @@ fn log_in(course: &Course, seed: u64, name: &str, gang: &str) -> (Link, String, 
         // Pings and orders go out at once, not held back to fill a packet.
         stream.set_nodelay(true)?;
         let link = match pin {
-            Some(pin) => Link::to_captain(stream, pin).with_context(at)?,
+            Some(pin) => Link::to_captain(stream, pin)
+                .map_err(captain::link_failed)
+                .with_context(at)?,
             None => Link::plain(stream),
         };
         let station = captain::login(&mut link.reader()?, &mut link.writer()?, seed, name, gang)

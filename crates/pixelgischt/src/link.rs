@@ -57,6 +57,19 @@ impl From<rustls::Error> for LinkError {
     }
 }
 
+/// An I/O error of the handshake: the other side closing or resetting the
+/// connection, as a captain turning a sailor away does, is
+/// [`LinkError::Closed`]; rustls tells it as an unexpected end of file.
+fn closed(e: io::Error) -> LinkError {
+    match e.kind() {
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => LinkError::Closed,
+        _ => LinkError::from(e),
+    }
+}
+
 /// The captain's certificate has another key than the pin names.
 #[derive(Debug, thiserror::Error)]
 #[error("the captain's key has the pin {0}, not the one given")]
@@ -162,14 +175,14 @@ impl Link {
 
     fn shake(mut socket: TcpStream, mut connection: Connection) -> Result<Link, LinkError> {
         while connection.is_handshaking() {
-            let (read, _) = connection.complete_io(&mut socket)?;
+            let (read, _) = connection.complete_io(&mut socket).map_err(closed)?;
             if read == 0 && connection.is_handshaking() && !connection.wants_write() {
                 return Err(LinkError::Closed);
             }
         }
         // What is left, such as the client's Finished, goes out now.
         while connection.wants_write() {
-            connection.write_tls(&mut socket)?;
+            connection.write_tls(&mut socket).map_err(closed)?;
         }
         let tls = Tls {
             send: Mutex::new(()),
@@ -562,6 +575,20 @@ mod tests {
         captain.shutdown();
         assert!(matches!(waiting.join().unwrap(), Ok(None) | Err(_)));
         drop(sailor);
+    }
+
+    #[test]
+    fn a_captain_that_closes_at_once_is_told_as_closed() {
+        // As the captain turns away a sailor when too many log in at once
+        // from one address: it shuts the connection without a word.
+        for _ in 0..20 {
+            let (_, pin) = captain();
+            let (sailor, socket) = sockets();
+            socket.shutdown(Shutdown::Both).unwrap();
+            drop(socket);
+            let closed = Link::to_captain(sailor, pin).unwrap_err();
+            assert!(matches!(closed, LinkError::Closed), "{closed:?}");
+        }
     }
 
     #[test]
