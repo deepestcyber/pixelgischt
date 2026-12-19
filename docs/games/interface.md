@@ -144,8 +144,8 @@ area = [25, 70, 50, 30]
 ```
 
 - A layout has `orientation`, `"landscape"` (the default) or
-  `"portrait"`: the page asks the player to turn the phone when it is held
-  the other way. `fallback` names the layout a phone without a motion
+  `"portrait"`: when the phone is held the other way, the page turns the
+  layout by a quarter, so it stays as it was in the hand. `fallback` names the layout a phone without a motion
   sensor gets in its place; only a layout with a wheel has one, and the
   fallback has no wheel.
 - At most 8 layouts, names of letters, digits, `_` and `-`, at most 32.
