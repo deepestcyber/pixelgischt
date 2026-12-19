@@ -1,6 +1,6 @@
 # A bounded game cache
 
-Status: planned
+Status: active
 
 The captain keeps every game it loads from GitHub in its cache, archive
 and game, by commit, and never removes any
@@ -36,13 +36,13 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | The loader: marks, sizes and trimming | open |
+| 1 | The loader: marks, sizes and trimming | done |
 | 2 | The captain: the limit, what is in use, trimming after each load | open |
 | 3 | Docs, changelog, a check on drydock | open |
 
 ## 1. The loader: marks, sizes and trimming
 
-Status: open
+Status: done
 
 Goal: the loader can bring its cache under a size without touching what
 it is told to keep.
@@ -55,15 +55,30 @@ it is told to keep.
   the cache is within `limit`; `keep` names commits (owner, repository,
   commit) it never removes. Empty directories of owners and repositories
   go too. It says what it removed and what is left.
-- Staging directories (`*.taking-PID-N`) left by a captain that ended
-  during a load are removed when their process no longer runs, or when
-  they are older than an hour; those of this process are not.
+- Staging directories (`*.taking-PID-N`) and partial archives
+  (`*.part-PID-N`) left by a captain that ended during a load are
+  removed once they are older than an hour.
 - Errors: a file that cannot be removed is told and skipped; trimming
   goes on with the next commit.
 - Tests: trimming to a limit in the order of use; a kept commit over the
   limit stays, and the rest goes; a load marks its commit as used, from
   the cache and from GitHub; an archive and its games go together; a
   cache without marks; stale staging removed, the current one not.
+
+Done. The loader's module `trim` (`crates/pixelgischt/src/loader/trim.rs`)
+marks each commit in `CACHE/used/OWNER/REPO/COMMIT`, its modification
+time set on every load that succeeds, from GitHub or from the cache; a
+mark that cannot be written is let go, and the commit then counts as
+used longest ago. `Loader::trim(limit, keep)` sums archives and games
+per commit (`Stowed`: owner, repository, commit), removes the commits
+not kept, those without a mark first, then by their mark, archive, games
+and mark together, until the cache is within the limit, and removes the
+directories of owners and repositories left empty and the marks of
+commits no longer held. It returns `Trimmed`: what went, the bytes left
+and what could not be removed, which is skipped. Leftovers of loads
+older than `STALE` (an hour) go first; whether their process still runs
+is not asked, as no load takes that long and asking needs more than the
+standard library.
 
 ## 2. The captain: the limit, what is in use, trimming after each load
 

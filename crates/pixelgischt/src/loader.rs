@@ -17,7 +17,10 @@
 //! ```text
 //! CACHE/archives/OWNER/REPO/COMMIT.tar.gz
 //! CACHE/games/OWNER/REPO/COMMIT/KEY/...   KEY the path, `/` as `~`; `~` the root
+//! CACHE/used/OWNER/REPO/COMMIT             the mark of its last use
 //! ```
+//!
+//! The cache is kept within a size by [`Loader::trim`] (ADR 44).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -28,6 +31,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::manifest::{FILE, MAX_IMAGE_FILE, MAX_TEXT, Manifest, ManifestError};
+
+mod trim;
+
+pub use trim::{STALE, Stowed, Trimmed};
 
 /// Where archives come from.
 pub const GITHUB: &str = "https://github.com";
@@ -244,8 +251,15 @@ impl Loader {
     }
 
     /// Loads the game `reference` names: from the cache when it names a
-    /// commit kept there, else from the repository's archive.
+    /// commit kept there, else from the repository's archive. Marks its
+    /// commit as used.
     pub fn load(&self, reference: &Reference) -> Result<Game, LoaderError> {
+        let game = self.fetch(reference)?;
+        self.mark(&game.stowed());
+        Ok(game)
+    }
+
+    fn fetch(&self, reference: &Reference) -> Result<Game, LoaderError> {
         if let Some(commit) = reference.at.as_deref().filter(|at| is_commit(at)) {
             let dir = self.game_dir(reference, commit);
             if dir.is_dir() {
@@ -876,6 +890,47 @@ mod tests {
             site.asked(&format!("/anna/games/archive/{COMMIT}.tar.gz")),
             0
         );
+    }
+
+    #[test]
+    fn each_load_marks_its_commit_as_used() {
+        let site = Site::new(vec![(
+            "/anna/games/archive/main.tar.gz",
+            repository(Some(COMMIT)),
+        )]);
+        let cache = cache();
+        let loader = Loader::with_site(cache.clone(), &site.base);
+        let mark = cache.join(format!("used/anna/games/{COMMIT}"));
+        let used = || fs::metadata(&mark).unwrap().modified().unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let set = |at| fs::File::open(&mark).unwrap().set_modified(at).unwrap();
+        // From GitHub.
+        let game = loader
+            .load(&reference("anna/games/games/race@main"))
+            .unwrap();
+        assert_eq!(game.stowed().commit, COMMIT);
+        assert!(used() > long_ago);
+        // From the cache: the game kept, and another game of the commit,
+        // taken from the archive kept.
+        for again in ["games/race", ""] {
+            set(long_ago);
+            loader
+                .load(&reference(
+                    &format!("anna/games/{again}@{COMMIT}").replace("/@", "@"),
+                ))
+                .unwrap();
+            assert!(used() > long_ago, "{again}");
+        }
+        // A load that fails marks nothing.
+        let other = cache.join("used/anna/other");
+        assert!(loader.load(&reference("anna/other@main")).is_err());
+        assert!(!other.exists());
+        // What is used is kept, and trimming takes what was used longest ago.
+        let trimmed = loader.trim(0, &BTreeSet::from([game.stowed()]));
+        assert!(trimmed.removed.is_empty(), "{trimmed:?}");
+        let trimmed = loader.trim(0, &BTreeSet::new());
+        assert_eq!(trimmed.removed, [game.stowed()]);
+        assert!(!game.dir.exists() && !mark.exists());
     }
 
     /// The files under `dir`, relative, `/` between their parts.
