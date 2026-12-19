@@ -237,7 +237,15 @@ Done so far (2026-12-19):
   drydock went with it. The stop by Ctrl+C is the same code on all
   systems and tested on Unix.
 
-Left: a first run on the runners; a check by hand on a Mac and a
+- First runs on the runners: Windows tells a peer that closed with data
+  unread as a reset or an abort where Linux reads the end, so between
+  frames these count as the end of a connection now. The slow runners
+  showed tests that slept a fixed time and then checked; those wait for
+  what they check now, or have time windows far wider than a busy
+  machine's delays, so a busy runner no longer fails the build. Checked
+  three times under full load.
+
+Left: green runs on both runners; a check by hand on a Mac and a
 Windows machine.
 
 Note on the C parts, looked into on 2026-12-19 (versions of then):

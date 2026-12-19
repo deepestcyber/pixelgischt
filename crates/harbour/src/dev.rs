@@ -167,6 +167,11 @@ impl Routes {
     pub(crate) fn open_count(&self) -> usize {
         self.routes.len()
     }
+
+    /// How many offers wait for their route's captain to fetch them.
+    pub(crate) fn pending_count(&self) -> usize {
+        self.routes.values().map(|r| r.pending.len()).sum()
+    }
 }
 
 /// Whether the database allows dev routes; not until an admin did.
