@@ -84,6 +84,18 @@ impl Loader {
         let _ = marked;
     }
 
+    /// The commit a game's directory in the cache was taken from; none for
+    /// a directory elsewhere.
+    pub fn stowed_at(&self, dir: &Path) -> Option<Stowed> {
+        let mut parts = dir.strip_prefix(self.cache.join("games")).ok()?.iter();
+        let mut next = || parts.next().map(|p| p.to_string_lossy().into_owned());
+        Some(Stowed {
+            owner: next()?,
+            repo: next()?,
+            commit: next()?,
+        })
+    }
+
     /// Brings the cache within `limit` bytes: removes the commits not in
     /// `keep`, least recently used first, a commit without a mark first of
     /// all, until it is within, or nothing but what is kept is left. Files
@@ -452,6 +464,24 @@ mod tests {
         assert_eq!(trimmed.failed.len(), 1, "{:?}", trimmed.failed);
         assert_eq!(trimmed.failed[0].0, loader.games_of(&locked));
         assert_eq!(trimmed.left, 100);
+    }
+
+    #[test]
+    fn a_games_directory_tells_its_commit() {
+        let cache = cache();
+        let loader = Loader::new(cache.clone());
+        let a = stowed("anna", "games", "a1");
+        assert_eq!(
+            loader.stowed_at(&loader.games_of(&a).join("games~race")),
+            Some(a.clone())
+        );
+        assert_eq!(loader.stowed_at(&loader.games_of(&a)), Some(a));
+        assert_eq!(loader.stowed_at(&cache.join("games/anna/games")), None);
+        assert_eq!(loader.stowed_at(Path::new("games/tracer")), None);
+        assert_eq!(
+            loader.stowed_at(&cache.join("archives/anna/games/a1")),
+            None
+        );
     }
 
     #[test]

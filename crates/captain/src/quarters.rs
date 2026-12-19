@@ -490,6 +490,17 @@ impl Quarters {
         }
     }
 
+    /// The directories of every game it may run: the figurehead, the
+    /// games on offer, brought or waiting in a lobby, and those the game
+    /// running or over still needs. The cache keeps them (ADR 44).
+    pub fn dirs(&self) -> BTreeSet<PathBuf> {
+        self.figurehead
+            .iter()
+            .chain(self.games.iter().map(|g| &g.dir))
+            .cloned()
+            .collect()
+    }
+
     /// What each game says of itself, by its id: those on offer and the
     /// one that runs but is no longer offered, whose players still read it.
     pub fn about(&self) -> Vec<(String, About)> {

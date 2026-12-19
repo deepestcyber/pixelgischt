@@ -18,7 +18,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use pixelgischt::games::{Games, Listed};
-use pixelgischt::loader::{Game, Reference};
+use pixelgischt::loader::{Game, Loader, Reference};
 use pixelgischt::quarters::{About, Offering};
 
 use crate::quarters::Berth;
@@ -98,6 +98,14 @@ struct Inner {
     to_bring: Vec<(u32, Reference)>,
     /// Games players brought, loaded or not, not yet taken by the bridge.
     brought: Vec<Brought>,
+    /// The directories of the games the bridge may run, as it said last
+    /// (ADR 44).
+    in_use: BTreeSet<PathBuf>,
+    /// The directory of the game the bridge runs now.
+    running: Option<PathBuf>,
+    /// The directories of games brought that the bridge took since it last
+    /// said what it uses.
+    handed: Vec<PathBuf>,
 }
 
 /// What the thread is to do.
@@ -148,7 +156,54 @@ impl Stowage {
 
     /// The games players brought since the last call, loaded or not.
     pub fn take_brought(&self) -> Vec<Brought> {
-        std::mem::take(&mut self.lock().brought)
+        let mut inner = self.lock();
+        let brought = std::mem::take(&mut inner.brought);
+        let dirs: Vec<PathBuf> = brought
+            .iter()
+            .filter_map(|b| b.loaded.as_ref().ok().map(|berth| berth.dir.clone()))
+            .collect();
+        inner.handed.extend(dirs);
+        brought
+    }
+
+    /// The bridge may run the games in `dirs`: the cache keeps them, with
+    /// what was loaded since and not yet taken (ADR 44).
+    pub fn in_use(&self, dirs: BTreeSet<PathBuf>) {
+        let mut inner = self.lock();
+        inner.in_use = dirs;
+        inner.handed.clear();
+    }
+
+    /// The bridge runs the game in `dir` now, or none.
+    pub fn running(&self, dir: Option<PathBuf>) {
+        self.lock().running = dir;
+    }
+
+    /// The directories the cache keeps: what the bridge may run, what it
+    /// runs, what was loaded and not yet taken, and `kept`, the games loaded
+    /// for harbour's list.
+    fn keep<'a>(&self, kept: impl Iterator<Item = &'a Game>) -> BTreeSet<PathBuf> {
+        let inner = self.lock();
+        let loaded = inner.loaded.iter().flat_map(|loaded| {
+            loaded
+                .figurehead
+                .iter()
+                .chain(loaded.berths.iter().map(|b| &b.dir))
+        });
+        let brought = inner
+            .brought
+            .iter()
+            .filter_map(|b| b.loaded.as_ref().ok().map(|berth| &berth.dir));
+        inner
+            .in_use
+            .iter()
+            .chain(&inner.running)
+            .chain(&inner.handed)
+            .chain(loaded)
+            .chain(brought)
+            .cloned()
+            .chain(kept.map(|game| game.dir.clone()))
+            .collect()
     }
 
     /// Waits until there is something to load, `retry` has come or `stop`
@@ -184,10 +239,13 @@ impl Stowage {
 
 /// Loads what harbour lists into `stowage` with `load`, which loads a game
 /// by its reference or says why not, until `stop` is set; tries again after
-/// `retry` when GitHub failed.
+/// `retry` when GitHub failed. Has `trim` keep the cache within its limit
+/// at the start and after loading, keeping the directories it is given
+/// (ADR 44).
 pub fn run(
     stowage: &Stowage,
     load: &dyn Fn(&Reference) -> Result<Game, String>,
+    trim: &dyn Fn(&BTreeSet<PathBuf>),
     pace: Pace,
     stop: &AtomicBool,
 ) {
@@ -196,7 +254,15 @@ pub fn run(
     // Following entries to load anew; until they are, the ones kept stay.
     let mut stale: BTreeSet<String> = BTreeSet::new();
     let mut retry = None;
+    trim(&stowage.keep(std::iter::empty()));
+    let loads = std::cell::Cell::new(0u32);
+    let load = |reference: &Reference| {
+        loads.set(loads.get() + 1);
+        load(reference)
+    };
+    let load: &dyn Fn(&Reference) -> Result<Game, String> = &load;
     while let Some(work) = stowage.wait(retry, stop) {
+        loads.set(0);
         for (player, reference) in work.bring {
             let brought = Brought {
                 player,
@@ -206,6 +272,9 @@ pub fn run(
             stowage.lock().brought.push(brought);
         }
         let Some((listed, refresh)) = work.listed else {
+            if loads.get() > 0 {
+                trim(&stowage.keep(kept.values().map(|(game, _)| game)));
+            }
             continue;
         };
         let all: Vec<&Listed> = listed.games.iter().chain(&listed.figurehead).collect();
@@ -270,7 +339,47 @@ pub fn run(
             own: listed.own,
             blocked: listed.blocked,
         });
+        if loads.get() > 0 {
+            trim(&stowage.keep(kept.values().map(|(game, _)| game)));
+        }
     }
+}
+
+/// Brings `loader`'s cache within `limit` bytes, keeping the games in
+/// `dirs`, and says what went (ADR 44). Returns how many commits went.
+pub fn trim(loader: &Loader, limit: u64, dirs: &BTreeSet<PathBuf>) -> usize {
+    let keep = dirs
+        .iter()
+        .filter_map(|dir| loader.stowed_at(dir))
+        .collect();
+    let trimmed = loader.trim(limit, &keep);
+    for (path, e) in &trimmed.failed {
+        eprintln!(
+            "captain: removing {} from the games' cache: {e}",
+            path.display()
+        );
+    }
+    if !trimmed.removed.is_empty() {
+        let removed: Vec<String> = trimmed
+            .removed
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}/{}@{}",
+                    s.owner,
+                    s.repo,
+                    &s.commit[..s.commit.len().min(7)]
+                )
+            })
+            .collect();
+        println!(
+            "captain: the games' cache was over {} MiB; removed {}; {} MiB left",
+            limit >> 20,
+            removed.join(", "),
+            trimmed.left.div_ceil(1 << 20)
+        );
+    }
+    trimmed.removed.len()
 }
 
 /// Loads the game a player brings from `reference` with `load`: as the
@@ -328,6 +437,8 @@ mod tests {
         loads: Mutex<HashMap<String, u32>>,
         failing: Mutex<BTreeSet<String>>,
         folder: PathBuf,
+        /// What each trim of the cache was told to keep.
+        trims: Mutex<Vec<BTreeSet<PathBuf>>>,
     }
 
     impl Default for Github {
@@ -337,6 +448,7 @@ mod tests {
             Github {
                 loads: Mutex::default(),
                 failing: Mutex::default(),
+                trims: Mutex::default(),
                 folder: std::env::temp_dir()
                     .join(format!("captain-stowage-{}-{made}", std::process::id())),
             }
@@ -376,6 +488,26 @@ mod tests {
                 dir,
                 manifest,
             })
+        }
+
+        fn trimmed(&self, keep: &BTreeSet<PathBuf>) {
+            self.trims.lock().unwrap().push(keep.clone());
+        }
+
+        /// What the `n`th trim kept, counted from 1, once it came.
+        fn trim(&self, n: usize) -> BTreeSet<PathBuf> {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(keep) = self.trims.lock().unwrap().get(n - 1) {
+                    return keep.clone();
+                }
+                assert!(Instant::now() < until, "no trim {n}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn trims(&self) -> usize {
+            self.trims.lock().unwrap().len()
         }
 
         fn loads(&self, text: &str) -> u32 {
@@ -437,7 +569,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (s, g, halt) = (Arc::clone(&stowage), Arc::clone(github), Arc::clone(&stop));
         let pace = Pace { retry, refresh };
-        thread::spawn(move || run(&s, &|r| g.load(r), pace, &halt));
+        thread::spawn(move || run(&s, &|r| g.load(r), &|keep| g.trimmed(keep), pace, &halt));
         (stowage, Stop(stop))
     }
 
@@ -498,6 +630,80 @@ mod tests {
         // loaded again.
         stowage.list(games(vec![listed(3, "anna/games/idle")], None));
         assert_eq!(names(&next(&stowage)), [("3", "anna/games/idle #2")]);
+    }
+
+    #[test]
+    fn the_cache_keeps_what_is_offered_loaded_brought_and_running() {
+        let github = Arc::new(Github::default());
+        let (stowage, _stop) = running(&github, RETRY);
+        // At the start, before anything loaded: nothing to keep.
+        assert!(github.trim(1).is_empty());
+        stowage.list(games(vec![listed(3, "anna/games/race@main")], None));
+        let first = next(&stowage).berths[0].dir.clone();
+        assert_eq!(github.trim(2), BTreeSet::from([first.clone()]));
+        // The bridge offers it and runs it; a lobby loads it anew.
+        stowage.in_use(BTreeSet::from([first.clone()]));
+        stowage.running(Some(first.clone()));
+        stowage.refresh("3");
+        let second = next(&stowage).berths[0].dir.clone();
+        assert_ne!(first, second);
+        assert_eq!(
+            github.trim(3),
+            BTreeSet::from([first.clone(), second.clone()])
+        );
+        // The game ended and the new one is offered: the first goes. A game
+        // brought is kept while the bridge has not taken it.
+        stowage.in_use(BTreeSet::from([second.clone()]));
+        stowage.running(None);
+        stowage.bring(4, Reference::parse("bo/own@main").unwrap());
+        let keep = github.trim(4);
+        let own = keep.iter().find(|d| **d != second).unwrap().clone();
+        assert_eq!(keep, BTreeSet::from([second.clone(), own.clone()]));
+        // Taken, it stays kept until the bridge says what it uses.
+        assert_eq!(stowage.take_brought().len(), 1);
+        stowage.bring(5, Reference::parse("cy/other@main").unwrap());
+        assert!(github.trim(5).contains(&own));
+        // Its lobby closed: no longer kept.
+        stowage.in_use(BTreeSet::from([second.clone()]));
+        stowage.bring(6, Reference::parse("di/third@main").unwrap());
+        let keep = github.trim(6);
+        assert!(!keep.contains(&own) && keep.contains(&second), "{keep:?}");
+    }
+
+    #[test]
+    fn nothing_loaded_trims_nothing() {
+        let github = Arc::new(Github::default());
+        let (stowage, _stop) = running(&github, RETRY);
+        let pinned = format!("anna/games/race@{COMMIT}");
+        stowage.list(games(vec![listed(7, &pinned)], None));
+        let _ = next(&stowage);
+        let _ = github.trim(2);
+        // The same list again loads nothing: kept from before.
+        stowage.list(games(vec![listed(7, &pinned)], None));
+        let _ = next(&stowage);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(github.trims(), 2);
+        assert_eq!(github.loads(&pinned), 1);
+    }
+
+    #[test]
+    fn trimming_the_cache_keeps_the_games_in_use() {
+        let cache = std::env::temp_dir().join(format!("captain-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let used = cache.join("games/anna/games/c1/~");
+        let unused = cache.join("games/bo/race/c2/fast");
+        for dir in [&used, &unused] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("main.luau"), "-- game").unwrap();
+        }
+        let loader = Loader::new(cache.clone());
+        assert_eq!(trim(&loader, 0, &BTreeSet::from([used.clone()])), 1);
+        assert!(used.join("main.luau").is_file());
+        assert!(!cache.join("games/bo").exists());
+        // Within its limit: nothing goes.
+        assert_eq!(trim(&loader, 1 << 20, &BTreeSet::new()), 0);
+        assert!(used.is_dir());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

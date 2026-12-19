@@ -59,6 +59,18 @@ pub struct Config {
     )]
     pub cache: Option<PathBuf>,
 
+    /// The most the games' cache may hold, in MiB (ADR 44): past it, the
+    /// games used longest ago go, never those on offer, waiting in a lobby
+    /// or played. 0 for no limit.
+    #[arg(
+        long,
+        value_name = "MIB",
+        default_value_t = DEFAULT_CACHE_LIMIT,
+        requires = "harbour",
+        conflicts_with = "dev"
+    )]
+    pub cache_limit: u64,
+
     /// The helm that runs the game. By default the one next to the captain.
     #[arg(long, value_name = "PATH")]
     pub helm: Option<PathBuf>,
@@ -182,6 +194,10 @@ pub struct Games {
 /// The figurehead where none is given.
 const DEFAULT_FIGUREHEAD: &str = "games/tracer";
 
+/// The most the games' cache holds where nothing else is given, in MiB
+/// (ADR 44).
+pub const DEFAULT_CACHE_LIMIT: u64 = 1024;
+
 /// The games on offer where none are given.
 const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
@@ -251,6 +267,11 @@ impl Config {
         let cache = std::env::var("XDG_CACHE_HOME").ok();
         let home = std::env::var("HOME").ok();
         default_cache(cache.as_deref(), home.as_deref()).ok_or(ConfigError::NoCache)
+    }
+
+    /// The most the games' cache may hold, in bytes; none for no limit.
+    pub fn cache_limit(&self) -> Option<u64> {
+        (self.cache_limit > 0).then(|| self.cache_limit.saturating_mul(1 << 20))
     }
 }
 
@@ -385,6 +406,7 @@ mod tests {
                 figurehead: Some("games/bow".into()),
                 helm: Some("/opt/helm".into()),
                 cache: None,
+                cache_limit: DEFAULT_CACHE_LIMIT,
                 input: "0.0.0.0:3".into(),
                 harbour: None,
                 announce: None,
@@ -596,6 +618,21 @@ mod tests {
         assert_eq!(config.cache().unwrap(), PathBuf::from("/var/cache/games"));
         // Only with harbour, whose games it keeps.
         assert!(parse(&["--cache", "/var/cache/games"]).is_err());
+    }
+
+    #[test]
+    fn the_cache_has_a_limit() {
+        let harbour = ["--harbour", "https://h.example"];
+        let config = parse(&harbour).unwrap();
+        assert_eq!(config.cache_limit(), Some(1024 << 20));
+        let config = parse(&[&harbour[..], &["--cache-limit", "64"][..]].concat()).unwrap();
+        assert_eq!(config.cache_limit(), Some(64 << 20));
+        let config = parse(&[&harbour[..], &["--cache-limit", "0"][..]].concat()).unwrap();
+        assert_eq!(config.cache_limit(), None);
+        // Only with harbour, whose games it keeps; a number of MiB.
+        assert!(parse(&["--cache-limit", "64"]).is_err());
+        assert!(parse(&[&harbour[..], &["--cache-limit", "-1"][..]].concat()).is_err());
+        assert!(parse(&[&harbour[..], &["--cache-limit", "1G"][..]].concat()).is_err());
     }
 
     #[test]

@@ -37,7 +37,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | The loader: marks, sizes and trimming | done |
-| 2 | The captain: the limit, what is in use, trimming after each load | open |
+| 2 | The captain: the limit, what is in use, trimming after each load | done |
 | 3 | Docs, changelog, a check on drydock | open |
 
 ## 1. The loader: marks, sizes and trimming
@@ -82,7 +82,7 @@ standard library.
 
 ## 2. The captain: the limit, what is in use, trimming after each load
 
-Status: open
+Status: done
 
 Goal: the captain's cache stays within a limit the operator sets, and
 never loses a game it offers or plays.
@@ -102,6 +102,24 @@ never loses a game it offers or plays.
   whose game runs keeps the commit it started with while a newer one
   is loaded; a brought game's commit goes once its lobby closed and the
   cache is over the limit; `--cache-limit 0` trims nothing.
+
+Done. `--cache-limit MIB` (`DEFAULT_CACHE_LIMIT`, 1024; 0 for none, only
+with harbour) and `cacheLimit` in the NixOS module. The bridge tells the
+stowage at each hearing the directories of every game it may run
+(`Quarters::dirs`: the figurehead and all its berths, offered, brought
+or kept for the game running or over), and the game it runs now, around
+each voyage. `stowage::run` takes a `trim` beside `load` and calls it at
+its start and after each round that loaded anything, with what to keep:
+those directories, the games loaded for harbour's list, what was loaded
+and not yet taken, and games brought that the bridge took since it last
+said what it uses. `stowage::trim` turns the directories into commits
+(`Loader::stowed_at`), trims and logs what went and what could not be
+removed. The trimming runs in the stowage thread, apart from the game
+loop; a round that only offers what it kept, as a lobby of a pinned
+game, does not trim. A test in the bridge plays a brought game from a
+cache trimmed to 1 byte with the real trimming, while another load trims
+again during the game and the game requires a script only then; it fails
+without what the bridge says it uses.
 
 ## 3. Docs, changelog, a check on drydock
 

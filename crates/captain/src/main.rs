@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -183,14 +185,27 @@ fn main() -> anyhow::Result<()> {
         }
         {
             let cache = config.cache()?;
-            println!("captain: games from GitHub kept in {}", cache.display());
+            let limit = config.cache_limit();
+            match limit {
+                Some(limit) => println!(
+                    "captain: games from GitHub kept in {}, {} MiB at most",
+                    cache.display(),
+                    limit >> 20
+                ),
+                None => println!("captain: games from GitHub kept in {}", cache.display()),
+            }
             let (stowage, stop) = (Arc::clone(&stowage), Arc::clone(&stop));
             thread::Builder::new()
                 .name("stowage".into())
                 .spawn(move || {
                     let loader = Loader::new(cache);
                     let load = |reference: &_| loader.load(reference).map_err(|e| e.to_string());
-                    stowage::run(&stowage, &load, stowage::Pace::default(), &stop);
+                    let trim = |dirs: &BTreeSet<PathBuf>| {
+                        if let Some(limit) = limit {
+                            stowage::trim(&loader, limit, dirs);
+                        }
+                    };
+                    stowage::run(&stowage, &load, &trim, stowage::Pace::default(), &stop);
                 })
                 .context("starting the stowage thread")?;
         }

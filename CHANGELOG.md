@@ -37,6 +37,10 @@ in.
   admin allows it for the installation; admins block owners or single
   repositories in the office. Every game from GitHub shows where it
   comes from, on the phones and on harbour's public page.
+- The captain keeps the games it loads from GitHub within
+  `--cache-limit` MiB, 1024 by default (`cacheLimit` in the NixOS
+  module): past it, the games used longest ago go, never those on offer,
+  in a lobby or played.
 - A game's manifest may give its version and name a changelog; the
   phones show the version and, behind "What's new", the changelog, and
   harbour's office shows the version. The shipped games have both.

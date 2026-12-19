@@ -355,7 +355,15 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
         let (shift, failed) = match &wanted {
             Wanted::Hold { .. } => (hold(bridge, quarters, &wanted, due), false),
             Wanted::Figurehead { dir, .. } | Wanted::Game { dir, .. } => {
-                match voyage(bridge, quarters, &wanted, dir, &mut n, due) {
+                let running = |dir: Option<&PathBuf>| {
+                    if let Some(stowage) = bridge.stowage {
+                        stowage.running(dir.cloned());
+                    }
+                };
+                running(Some(dir));
+                let voyaged = voyage(bridge, quarters, &wanted, dir, &mut n, due);
+                running(None);
+                match voyaged {
                     Ok(shift) => (shift, false),
                     Err(over) => {
                         eprintln!("captain: {over}");
@@ -597,6 +605,10 @@ fn hear(
             quarters.brought(b.player, &b.reference, b.loaded, Instant::now());
         }
         bridge.notice.about(quarters.about());
+    }
+    // What the games' cache keeps (ADR 44).
+    if let Some(stowage) = bridge.stowage {
+        stowage.in_use(quarters.dirs());
     }
     for call in bridge.calls.try_iter() {
         *heard = heard.saturating_add(1);
@@ -1895,19 +1907,24 @@ mod tests {
             name: String::new(),
             players: [1, 1],
         };
+        // What each trim of the cache keeps.
+        let trims = Mutex::new(Vec::<std::collections::BTreeSet<PathBuf>>::new());
+        let trim = |keep: &std::collections::BTreeSet<PathBuf>| {
+            trims.lock().unwrap().push(keep.clone());
+        };
         // Nothing until harbour's games are loaded.
         let mut quarters = Quarters::new(None, Vec::new(), Rules::default());
         thread::scope(|scope| {
             let _halt = Halt(&stop);
             let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
-            let (displays, logbook, load) = (&displays, &logbook, &load);
+            let (displays, logbook, load, trim) = (&displays, &logbook, &load, &trim);
             scope.spawn(move || {
                 // Each lobby loads anew here, as the test opens one at once.
                 let pace = stowage::Pace {
                     refresh: Duration::ZERO,
                     ..stowage::Pace::default()
                 };
-                stowage::run(stowed, load, pace, halt)
+                stowage::run(stowed, load, trim, pace, halt)
             });
             scope.spawn(move || {
                 let bridge = Bridge {
@@ -1961,6 +1978,18 @@ mod tests {
                 *loads.lock().unwrap(),
                 ["anna/race@main", "anna/bow", "anna/race@main"]
             );
+            // Loading the branch anew kept the race as it was, which the
+            // bridge offered, and the figurehead, which it ran (ADR 44).
+            let trims = trims.lock().unwrap();
+            assert_eq!(trims.len(), 3, "{trims:?}");
+            let kept: Vec<String> = trims[2]
+                .iter()
+                .map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned())
+                .collect();
+            for dir in ["stowed-bow", "stowed-race", "stowed-race-2"] {
+                assert!(kept.iter().any(|k| k.ends_with(dir)), "{dir}: {kept:?}");
+            }
+            drop(trims);
             stop.store(true, Ordering::Relaxed);
         });
     }
@@ -2678,6 +2707,135 @@ mod tests {
     }
 
     #[test]
+    fn a_brought_game_plays_though_the_cache_is_full() {
+        use crate::stowage::{self, Stowage};
+        use pixelgischt::games::Games;
+        use pixelgischt::loader::{Game, Loader, Reference};
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let (stowage, displays, logbook) = (Stowage::new(), displays(), Logbook::new());
+        let cache =
+            std::env::temp_dir().join(format!("captain-bridge-{}-full-cache", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let commit = "a".repeat(40);
+        let race = cache.join(format!("games/anna/games/{commit}/race"));
+        let old = cache.join(format!("games/bo/old/{}/~", "b".repeat(40)));
+        // GitHub as the test has it, into the cache as the loader lays it
+        // out: the race draws its dot only on its 50th tick, from a script
+        // it requires then.
+        let load = |reference: &Reference| -> Result<Game, String> {
+            if reference.repo != "games" {
+                return Err("not found".into());
+            }
+            let made = game(
+                "full-cache-race",
+                r#"
+                local ticks = 0
+                return {
+                    start = function() end,
+                    tick = function()
+                        ticks += 1
+                        if ticks == 50 then require("./later").place() end
+                    end,
+                }
+                "#,
+            );
+            std::fs::write(
+                made.join("later.luau"),
+                r#"return { place = function() pg.sprite{image = "dot", x = 20} end }"#,
+            )
+            .unwrap();
+            std::fs::create_dir_all(race.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_dir_all(&race);
+            std::fs::rename(&made, &race).unwrap();
+            let manifest = pixelgischt::manifest::Manifest::read(&race).unwrap();
+            Ok(Game {
+                reference: reference.clone(),
+                commit: commit.clone(),
+                dir: race.clone(),
+                manifest,
+            })
+        };
+        // The real trimming, with a limit nothing but what is in use fits.
+        let loader = Loader::new(cache.clone());
+        let trims = std::sync::atomic::AtomicUsize::new(0);
+        let trim = |keep: &std::collections::BTreeSet<PathBuf>| {
+            stowage::trim(&loader, 1, keep);
+            trims.fetch_add(1, Ordering::Relaxed);
+        };
+        let trimmed = |n: usize| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while trims.load(Ordering::Relaxed) < n {
+                assert!(Instant::now() < until, "no trim {n}");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut quarters = Quarters::new(None, Vec::new(), Rules::default());
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
+            let (displays, logbook, load, trim) = (&displays, &logbook, &load, &trim);
+            scope.spawn(move || stowage::run(stowed, load, trim, stowage::Pace::default(), halt));
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: Some(stowed),
+                    reread: None,
+                    signal: None,
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            // After the trim at the start, the cache fills with a game
+            // nobody uses.
+            trimmed(1);
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("main.luau"), vec![b'-'; 4096]).unwrap();
+            stowage.list(Games {
+                version: "1".into(),
+                own: true,
+                ..Games::default()
+            });
+            thread::sleep(Duration::from_millis(200));
+            send.send(request(1, Request::Bring("anna/games/race@main".into())))
+                .unwrap();
+            let id = format!("anna/games/race@{commit}");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !matches!(&notice.read().status.phase,
+                Phase::Lobby { game, opener: 1, .. } if *game == id)
+            {
+                assert!(Instant::now() < deadline, "{:?}", notice.read().status);
+                thread::sleep(Duration::from_millis(10));
+            }
+            // The trim after the load took the old game, not the one brought.
+            trimmed(2);
+            assert!(!old.exists());
+            assert!(race.join("main.luau").is_file());
+            send.send(request(1, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            // While it runs, another load trims again; the game running
+            // stays, and its script required later is there.
+            let before = trims.load(Ordering::Relaxed);
+            send.send(request(2, Request::Bring("anna/nothing".into())))
+                .unwrap();
+            trimmed(before + 1);
+            assert_eq!(placed(&batches), 20);
+            assert!(race.join("later.luau").is_file());
+            stop.store(true, Ordering::Relaxed);
+        });
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
     fn a_player_brings_a_game_and_its_lobby_opens() {
         use crate::stowage::{self, Stowage};
         use pixelgischt::games::Games;
@@ -2706,7 +2864,8 @@ mod tests {
             let _halt = Halt(&stop);
             let (crew, notice, halt, stowed) = (&crew, &notice, &stop, &stowage);
             let (displays, logbook, load) = (&displays, &logbook, &load);
-            scope.spawn(move || stowage::run(stowed, load, stowage::Pace::default(), halt));
+            scope
+                .spawn(move || stowage::run(stowed, load, &|_| {}, stowage::Pace::default(), halt));
             scope.spawn(move || {
                 let bridge = Bridge {
                     launch: &helms,

@@ -273,6 +273,8 @@
               cfg.listen
               "--cache"
               "/var/cache/${unit}/games"
+              "--cache-limit"
+              (toString cfg.cacheLimit)
               "--sound-every"
               (toString cfg.soundEvery)
             ]
@@ -327,6 +329,16 @@
               type = lib.types.nullOr lib.types.str;
               default = null;
               description = "Where phones reach the captain in the LAN, an IP address; by default the host of `announce`.";
+            };
+
+            cacheLimit = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 1024;
+              description = ''
+                The most the games' cache may hold, in MiB: past it, the games
+                used longest ago go, never those on offer, in a lobby or played.
+                0 for no limit.
+              '';
             };
 
             soundEvery = lib.mkOption {
