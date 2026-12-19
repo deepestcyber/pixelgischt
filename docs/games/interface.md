@@ -470,7 +470,11 @@ installation picks its figurehead on its page. The captain follows each
 change. It loads the games from GitHub into `--cache DIR`
 (`$XDG_CACHE_HOME/pixelgischt/games` or `~/.cache/pixelgischt/games` by
 default), by commit; a game that follows its branch is loaded again each
-time a lobby opens for it. Until a game is loaded it is not on offer, and
+time a lobby opens for it. The cache holds `--cache-limit MIB`, 1024 by
+default, 0 for no limit: past it, the commits used longest ago go, never
+those of the games on offer, in a lobby or played
+([ADR 44](../adr/0044-the-captains-game-cache-is-bounded.md)); give each
+captain on a host its own `--cache`. Until a game is loaded it is not on offer, and
 without a figurehead the display keeps what it shows while nothing is
 played.
 

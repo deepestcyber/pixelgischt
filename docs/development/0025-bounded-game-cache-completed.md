@@ -1,6 +1,6 @@
 # A bounded game cache
 
-Status: active
+Status: completed
 
 The captain keeps every game it loads from GitHub in its cache, archive
 and game, by commit, and never removes any
@@ -38,7 +38,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | The loader: marks, sizes and trimming | done |
 | 2 | The captain: the limit, what is in use, trimming after each load | done |
-| 3 | Docs, changelog, a check on drydock | open |
+| 3 | Docs, changelog, a check on drydock | done |
 
 ## 1. The loader: marks, sizes and trimming
 
@@ -123,10 +123,32 @@ without what the bridge says it uses.
 
 ## 3. Docs, changelog, a check on drydock
 
-Status: open
+Status: done
 
 - The captain's `--help` and the NixOS module's option; CHANGELOG.
 - A check: the captain with a small limit, a following entry pushed to
   several times in a scratch repository (or a local site in place of
   GitHub, as the loader's tests have), lobbies opened between pushes,
   a game kept running across a trim; the cache's size read.
+
+Done. `docs/games/interface.md` says what the cache keeps and that each
+captain on a host needs its own `--cache`; the option's text is in
+`--help`, `cacheLimit` in the NixOS module, the changelog's line came
+with part 2.
+
+The check, on 2026-12-19: harbour, drydock and three sailors on this
+host, the captain with `--cache-limit 1` and its own cache. The captain
+loads from GitHub only and the plan's scratch repository would need a
+push, so entries pinned to commits of this repository already pushed
+stood in for a branch that moves. Tracer and Pixel Pirates following
+`main` (dd5b888) made 1.4 MB, over the limit, and nothing went: all of
+it was offered. Irrpixel pinned to d679050 came with its own archive,
+2.7 MB, kept as offered. Irrpixel was started; while it ran, its entry
+was removed and Tracer pinned to 0fad3b1 added: the trim after that load
+kept d679050, the game running. After the game ended and another entry
+loaded, d679050 was still there: the trim came right after the load,
+before the bridge had taken the new list and said what it uses, and the
+ended game's berth still counted. It went at the next load ("removed
+deepestcyber/pixelgischt@d679050; 3 MiB left"), leaving the two commits
+in use, 2.9 MB. A commit no longer used thus goes at the latest at the
+second load after; the cache trims only when something loads.

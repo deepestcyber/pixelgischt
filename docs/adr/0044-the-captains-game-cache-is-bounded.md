@@ -11,7 +11,7 @@ loaded from GitHub by anyone), whose archive "is kept by that commit":
 kept while there is room. Builds on
 [ADR 40](0040-players-bring-their-own-games.md) (players bring their own
 games). Planned in plan
-[0025](../development/0025-bounded-game-cache-active.md).
+[0025](../development/0025-bounded-game-cache-completed.md).
 
 ## Context
 
