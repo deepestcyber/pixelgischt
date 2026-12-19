@@ -86,3 +86,20 @@ With harbour's configuration file:
 forwarded = true
 database = "/var/lib/pixelgischt-harbour/harbour.sqlite"
 ```
+
+## Statistics
+
+harbour keeps the installations' statistics in its database, with no end
+([ADR 43](adr/0043-statistics-over-time-in-harbour-gangs-and-voyages.md)):
+a row per display, sailor name and gang for each minute it reports, the
+scene per display and minute, every sounding and every game played. That
+stays small: 20 sailors in three gangs for an hour on drydock made 1 140
+minutes and a database under 200 KB (plan
+[0024](development/0024-statistics-completed.md), part 7); four days of them
+make some 115 200 minutes, a few MB. `sqlite3 harbour.sqlite ".backup
+FILE"` copies it while harbour runs.
+
+`/stats`, `/api/stats/history` and `/api/stats/minutes.csv` are public,
+without a login: anyone sees the sailors' names and gangs there. Admins
+strike a name or a gang from the highscore on the installation's page in
+the office; its numbers stay. All times there are UTC.

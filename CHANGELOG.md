@@ -64,27 +64,24 @@ in.
   sailors, prints a QR code for the phones and stops them all on Ctrl+C.
 - Sailors sail in gangs: `sailor --gang NAME`, or `gang` in the NixOS
   module, adds a sailor's pixels to its gang as well as to its name;
-  anyone naming a gang sails in it. harbour's public page shows each
-  sailor's gang and the totals per display, name and gang since the
-  captain started.
-- harbour keeps each sailor's pixels by the minute, per display, name
-  and gang, and the scene the games asked for; nothing counts twice
-  when the captain or harbour start again. The office lists each start
-  of an installation's captain with its version.
-- harbour keeps each game played: which, on which display, when and how
-  long, with how many players, and whether it ended, was closed,
-  restarted or failed.
-- harbour keeps every sounding of a display, with the pixels the crew
-  sent a second and the sailors logged in while it was taken.
-- harbour's statistics page shows the last hour or day: charts of the
-  pixels a second, the sailors active and the reach beside the scene,
-  the highscores of sailors and gangs for the last hour, today and all
+  anyone naming a gang sails in it.
+- harbour keeps the statistics over time: each sailor's pixels by the
+  minute, per display, name and gang, the scene the games asked for,
+  every sounding of a display with the pixels the crew sent a second and
+  the sailors logged in, and each game played, where, when, how long,
+  with how many players and how it ended. Nothing counts twice when the
+  captain or harbour start again. The office lists each start of an
+  installation's captain with its version.
+- harbour's statistics page shows, beside the sailors logged in now, the
+  last hour, the day or an expedition: charts of the pixels a second,
+  the sailors active and the reach beside the scene, the highscores of
+  sailors and gangs for the last hour, today, each expedition and all
   time, and the games played today. The same comes as JSON at
   `/api/stats/history`, and the minutes as CSV at
   `/api/stats/minutes.csv`.
 - In the office, admins set an installation's expeditions, stretches of
-  time with a highscore of their own on the statistics page, and strike
-  sailor names or gangs from the highscore, and lift them again.
+  time with a highscore of their own, and strike sailor names or gangs
+  from the highscore, and lift them again.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

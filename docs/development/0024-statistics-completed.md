@@ -1,6 +1,6 @@
 # Statistics
 
-Status: active
+Status: completed
 
 harbour keeps the installation's statistics over time: each sailor's
 pixels by the minute, sailors in gangs, a highscore, the installation's
@@ -33,7 +33,7 @@ Status values: `open`, `in progress`, `done`.
 | 4 | Soundings: each one reported and kept | done |
 | 5 | The public page: throughput, sailors active, reach, highscore, voyages | done |
 | 6 | Expeditions and strikes in the office | done |
-| 7 | Docs, changelog, a check with many sailors on drydock | open |
+| 7 | Docs, changelog, a check with many sailors on drydock | done |
 
 ## 1. Gangs: the sailor's option, `Hello`, counted by the captain
 
@@ -236,9 +236,39 @@ run from its start to its end in about 96 bars of whole minutes.
 
 ## 7. Docs, changelog, a check with many sailors on drydock
 
-Status: open
+Status: done
 
 - `docs/protocol.md` (`Hello`, the statistics report), `docs/harbour.md`,
   the sailor's README; CHANGELOG.
 - A check: drydock, the captain and 20 sailors in three gangs for an
   hour, the page read.
+
+Done. `docs/protocol.md` had `Hello` and the statistics with the parts
+that changed them; `docs/harbour.md` gained a section on the statistics:
+what harbour keeps, its size, a backup, what is public. The sailor has
+no README; `--gang` is in its `--help`. The changelog's lines of the
+statistics became three: gangs, what harbour keeps, the page, and the
+office's.
+
+The check, on 2026-12-19: harbour on this host, drydock with fog, the
+captain with Tracer as figurehead and Pixel Pirates from GitHub, and 20
+sailors, 7 in each of two gangs, 5 in a third and one in none, for an
+hour; six games of Pixel Pirates were played through the input port,
+two expeditions entered and a sailor and a gang struck in the office.
+harbour kept 1 140 minutes, 21 soundings and 6 voyages, nothing went
+wrong in any log, and the database was 192 KB. The page at a phone's
+width read as meant: 20 sailors active throughout, the struck name and
+gang out of every highscore, each expedition with its board and its
+link. Found:
+
+- Four sailors starting at once with the others were turned away by the
+  captain's limit of 16 logging in at once from one address
+  (plan [0015](0015-hardening-completed.md)) and saw only "unexpected
+  end of file"; they came in at the next try. A connection closed during
+  the TLS handshake is now `LinkError::Closed`, and the sailor says why
+  and that it tries again; seen so again with 20 more at once.
+- An expedition that has not begun is not among the stretches and its
+  charts are empty, though its link answers.
+- The top of a chart reads "100.00 M px/s", and rises from 2.06 M to
+  5 M, the next of 1, 2, 5; the scene of these games, some hundred
+  pixels, lies flat beside a reach of two million.

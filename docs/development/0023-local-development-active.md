@@ -211,6 +211,35 @@ run there.
   Ctrl+C, the cache directory.
 - CI: build and test on macOS and Windows runners.
 
+Note on the C parts, looked into on 2026-12-19 (versions of then):
+
+- AWS-LC stays in the captain and gangway whatever we change: str0m-rust-crypto 0.7
+  turns on dimpl 0.9's feature `rcgen`, which pulls in `aws-lc-rs`, only
+  to make the DTLS certificate; dimpl's DTLS itself runs on RustCrypto.
+  A way out needs str0m or dimpl to make that certificate without
+  AWS-LC, or a fork.
+- Keeping AWS-LC is easy: aws-lc-sys 0.47 builds with `cc`, without
+  cmake, for `*-apple-darwin` and `*-pc-windows-msvc`; on Windows x86_64
+  it needs NASM unless aws-lc-rs's feature `prebuilt-nasm` (or
+  `AWS_LC_SYS_PREBUILT_NASM=1`) takes the objects it ships. aarch64
+  Windows needs clang-cl. macOS needs the Xcode command line tools,
+  which Rust needs as the linker anyway.
+- Our own uses could move to pure Rust with little work: the captain's
+  key and harbour's HMAC to `ed25519-dalek`, `hmac` + `sha2` and
+  `getrandom`; `rcgen` without default features and a small `SigningKey`
+  over `ed25519-dalek`; ureq with `rustls-no-provider`. The provider of
+  rustls is the hard part: `rustls-rustcrypto` is a pre-release, not
+  audited and marked as not for production; `rustls-graviola` is very
+  new and runs only on x86_64 with AVX2/ADX/BMI2 and on aarch64. With
+  both done, sailor and spyglass would be free of C.
+- Luau: no pure-Rust Luau is usable (the ones there call themselves
+  experimental, none has mlua's sandbox and limits). mlua builds and
+  tests `luau,vendored` on macOS and Windows in its own CI; a C++
+  compiler, MSVC or Xcode's clang, is the price. Keep it.
+- minifb compiles Objective-C on macOS and C on Linux, nothing on
+  Windows; `winit` with `softbuffer` would be the pure-Rust way, medium
+  work. SQLite is harbour's only, on Linux.
+
 ## 8. Releases for macOS and Windows
 
 Status: open
