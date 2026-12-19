@@ -209,7 +209,7 @@ run there.
   compilers on each platform.
 - Paths, the helm beside the captain's executable (`.exe`), signals and
   Ctrl+C, the cache directory.
-- CI: build and test on macOS and Windows runners.
+- CI: build and test on macOS and Windows runners, as noted below.
 
 Note on the C parts, looked into on 2026-12-19 (versions of then):
 
@@ -240,14 +240,45 @@ Note on the C parts, looked into on 2026-12-19 (versions of then):
   Windows; `winit` with `softbuffer` would be the pure-Rust way, medium
   work. SQLite is harbour's only, on Linux.
 
+Note on building and testing there, looked into on 2026-12-19 (not tried
+on either yet):
+
+- Windows does not build today: `crates/captain/src/key.rs` uses
+  `std::os::unix` (the key's file modes) without a `cfg`, and so does
+  `scratch()` in `crates/harbour/src/games.rs` (a directory of mode
+  0700). harbour is not ported, but gangway, the captain and shipyard
+  have it as a dev-dependency, so their tests need it to build there.
+- Tests only for Unix: the cache's test of a file that cannot be removed
+  (`loader/trim.rs`), the child processes of shipyard (`fleet.rs`) and
+  all of `crates/shipyard/tests/run.rs`, which ends the run with `kill`;
+  that one, shipyard from end to end, needs a way for Windows.
+- What only the target shows is where the code meets the system: the
+  build itself, starting and stopping processes (the helm as `.exe`
+  beside the captain, shipyard's children), sockets (Windows tells a
+  timeout as `TimedOut`, which the code takes beside `WouldBlock`), files
+  (Windows removes no file that is open, paths, the key's directory, the
+  default cache) and coarse timers (some 15 ms), which would make tests
+  with ticks of 10 ms flaky without the code being wrong.
+- So the CI: on Windows, build and clippy for the target and only the
+  tests that use real processes, sockets and files
+  (`drydock/tests/headless.rs`, `sailor/tests/staying.rs`,
+  `captain/tests/crew.rs`, `captain/tests/dev.rs`,
+  `shipyard/tests/run.rs`); the logic's tests add nothing there. On
+  macOS, a Unix, the whole suite, cut down to the same few if timing
+  makes it flaky. The NixOS modules' VM tests stay on Linux. GitHub's
+  standard runners for macOS (Apple Silicon) and Windows cost a public
+  repository nothing; the jobs run without Nix, with the toolchain set
+  another way (e.g. `rust-toolchain.toml`).
+
 ## 8. Releases for macOS and Windows
 
 Status: open
 
 Goal: the release has an archive for each.
 
-- The release workflow builds macOS (aarch64, perhaps x86_64) and
-  Windows (x86_64) on their runners, with the games, the changelog and a
+- The release workflow builds macOS (aarch64 only: Intel Macs are not
+  supported, decided on 2026-12-19) and Windows (x86_64) on their
+  runners, with the games, the changelog and a
   README for unsigned binaries; `tools/release/` and `release.md`
   follow.
 - Tests of the release tools where they change.
