@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use clap::Parser;
 
 use shipyard::config::Config;
-use shipyard::fleet::{Event, Fleet};
+use shipyard::fleet::{self, Event, Fleet};
 use shipyard::run::{self, Ended};
 
 fn main() -> ExitCode {
@@ -16,6 +16,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Before the first child, so all are bound.
+    if let Err(e) = fleet::bind() {
+        eprintln!("shipyard: binding the children to it: {e}");
+        return ExitCode::FAILURE;
+    }
     let (send, events) = mpsc::channel();
     {
         // Ctrl+C reaches the children in the terminal too; shipyard waits

@@ -4,8 +4,9 @@
 //! logs in by signing harbour's challenge with it. The private key never
 //! leaves the file.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, Metadata, OpenOptions};
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,8 @@ use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use gangway::dock::Signer;
 use pixelgischt::link::Captain;
 use pixelgischt::login::PUBLIC_KEY;
+
+use crate::places::{self, Os};
 
 /// The key file's name in its directory, by default.
 const FILE: &str = "captain.key";
@@ -30,7 +33,7 @@ pub enum KeyError {
     Bad(PathBuf),
     #[error("making a key failed")]
     Make,
-    #[error("no place for the key: set XDG_STATE_HOME or HOME, or give --key")]
+    #[error("no place for the key: set HOME (LOCALAPPDATA on Windows), or give --key")]
     NoPlace,
     #[error("making the certificate for the sailors: {0}")]
     Certificate(String),
@@ -81,24 +84,44 @@ impl Signer for Key {
     }
 }
 
-/// Where the key is kept when no `--key` is given:
-/// `$XDG_STATE_HOME/pixelgischt/captain.key`, or under
-/// `~/.local/state` without that variable. `state` and `home` are those two
-/// variables.
-pub fn default_path(state: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = match (state, home) {
-        (Some(state), _) if !state.is_empty() => PathBuf::from(state),
-        (_, Some(home)) if !home.is_empty() => Path::new(home).join(".local/state"),
-        _ => return None,
-    };
-    Some(base.join("pixelgischt").join(FILE))
+/// Where the key is kept when no `--key` is given: `captain.key` in the
+/// captain's state directory on `os` ([`places::state`]), with the
+/// environment `var`.
+pub fn default_path(os: Os, var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(places::state(os, var)?.join(FILE))
 }
 
-/// [`default_path`] from the environment.
+/// [`default_path`] here.
 pub fn default_path_here() -> Result<PathBuf, KeyError> {
-    let state = std::env::var("XDG_STATE_HOME").ok();
-    let home = std::env::var("HOME").ok();
-    default_path(state.as_deref(), home.as_deref()).ok_or(KeyError::NoPlace)
+    default_path(Os::HERE, &places::env).ok_or(KeyError::NoPlace)
+}
+
+/// Whether others than its owner may read or write a file. On Unix by its
+/// mode; elsewhere the place keeps others out (`%LOCALAPPDATA%` is the
+/// user's own on Windows), and nothing is checked.
+#[cfg(unix)]
+fn open_to_others(metadata: &Metadata) -> bool {
+    metadata.permissions().mode() & 0o077 != 0
+}
+
+#[cfg(not(unix))]
+fn open_to_others(_: &Metadata) -> bool {
+    false
+}
+
+/// Directories made for the key are their owner's alone: mode 0700 on
+/// Unix.
+fn private_dirs(builder: &mut DirBuilder) -> &mut DirBuilder {
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+}
+
+/// The key's file is its owner's alone: mode 0600 on Unix.
+fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    options.mode(0o600);
+    options
 }
 
 /// The key in the file at `path`, made there first if there is none; and
@@ -117,7 +140,7 @@ fn load(path: &Path) -> Result<Key, KeyError> {
     if !metadata.is_file() {
         return Err(KeyError::NotAFile(path.into()));
     }
-    if metadata.permissions().mode() & 0o077 != 0 {
+    if open_to_others(&metadata) {
         return Err(KeyError::Open(path.into()));
     }
     let pkcs8 = fs::read(path).map_err(|e| KeyError::Io(path.into(), e))?;
@@ -126,7 +149,8 @@ fn load(path: &Path) -> Result<Key, KeyError> {
 }
 
 /// Makes a key and keeps it at `path`, and whether it was made now: in
-/// directories made with mode 0700, with mode 0600, written under another
+/// directories its owner's alone (mode 0700 on Unix), itself its owner's
+/// alone (mode 0600), written under another
 /// name first and then linked to `path`, so the file is whole or not
 /// there. A key another process put there meanwhile is kept and taken, as
 /// `captain key` may run beside the captain's first start.
@@ -135,9 +159,7 @@ fn make(path: &Path) -> Result<(Key, bool), KeyError> {
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| KeyError::Make)?;
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| KeyError::Make)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
+        private_dirs(DirBuilder::new().recursive(true))
             .create(dir)
             .map_err(io)?;
     }
@@ -152,11 +174,8 @@ fn make(path: &Path) -> Result<(Key, bool), KeyError> {
     let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let temporary = path.with_file_name(format!(".{name}.{nonce}.new"));
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut file =
+            private_file(OpenOptions::new().write(true).create_new(true)).open(&temporary)?;
         file.write_all(pkcs8.as_ref())?;
         file.sync_all()?;
         // A link, unlike a rename, never replaces what is there.
@@ -193,9 +212,12 @@ mod tests {
         let path = dir.join("state/pixelgischt/captain.key");
         let (key, made) = load_or_make(&path).unwrap();
         assert!(made);
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&path), 0o600);
-        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        #[cfg(unix)]
+        {
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
         // Nothing left over of the writing.
         let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(names.len(), 1);
@@ -266,10 +288,13 @@ mod tests {
         let dir = temp("refuse");
         let path = dir.join("captain.key");
         load_or_make(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(matches!(load_or_make(&path), Err(KeyError::Open(_))));
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(matches!(load_or_make(&path), Err(KeyError::Open(_))));
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
         fs::write(&path, b"nonsense").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(matches!(load_or_make(&path), Err(KeyError::Bad(_))));
         assert!(matches!(load_or_make(&dir), Err(KeyError::NotAFile(_))));
         fs::remove_dir_all(&dir).unwrap();
@@ -277,22 +302,26 @@ mod tests {
 
     #[test]
     fn the_key_is_kept_in_the_state_directory_by_default() {
+        let home = |name: &str| (name == "HOME").then(|| "/home/anna".to_string());
         assert_eq!(
-            default_path(Some("/var/lib/x"), Some("/home/anna")),
-            Some(PathBuf::from("/var/lib/x/pixelgischt/captain.key"))
+            default_path(Os::Unix, &home),
+            Some(
+                [
+                    "/home/anna",
+                    ".local",
+                    "state",
+                    "pixelgischt",
+                    "captain.key"
+                ]
+                .iter()
+                .collect()
+            )
         );
+        let local = |name: &str| (name == "LOCALAPPDATA").then(|| "C:\\L".to_string());
         assert_eq!(
-            default_path(None, Some("/home/anna")),
-            Some(PathBuf::from(
-                "/home/anna/.local/state/pixelgischt/captain.key"
-            ))
+            default_path(Os::Windows, &local),
+            Some(Path::new("C:\\L").join("pixelgischt").join("captain.key"))
         );
-        assert_eq!(
-            default_path(Some(""), Some("/home/anna")),
-            Some(PathBuf::from(
-                "/home/anna/.local/state/pixelgischt/captain.key"
-            ))
-        );
-        assert_eq!(default_path(None, None), None);
+        assert_eq!(default_path(Os::Unix, &|_| None), None);
     }
 }
