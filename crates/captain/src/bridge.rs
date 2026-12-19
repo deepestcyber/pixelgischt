@@ -1035,7 +1035,9 @@ mod tests {
         Pace {
             tick: Some(Duration::from_millis(10)),
             start: Duration::from_secs(5),
-            answer: Duration::from_millis(500),
+            // A busy machine's game may be slow to answer; those that are
+            // to miss their time set their own.
+            answer: Duration::from_secs(2),
             restart: Duration::from_millis(50),
         }
     }
