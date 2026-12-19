@@ -21,6 +21,7 @@ use serde::Serialize;
 use pixelgischt::stats::{Ending, Sounded, Stats};
 
 use crate::db::Database;
+use crate::expeditions::{self, Expedition};
 use crate::installations::Id;
 
 /// A captain's sailing: one start of it, until it ends.
@@ -464,7 +465,9 @@ pub struct Score {
 /// The `limit` sailors, or gangs when `gangs`, that sent the most pixels
 /// on installation `installation` from `from` to before `to`, in seconds
 /// since the Unix epoch, the most first; a sailor apart in each gang, a
-/// sailor in no gang no gang. Who sent nothing has no place.
+/// sailor in no gang no gang. Who sent nothing has no place, nor what the
+/// installation struck: a sailor name in every gang, a gang with its
+/// sailors.
 pub fn highscore(
     db: &Database,
     installation: Id,
@@ -477,10 +480,13 @@ pub fn highscore(
     let query = if gangs {
         "SELECT '', gang, sum(pixels) AS sent FROM minutes
          WHERE installation = ?1 AND minute >= ?2 AND minute < ?3 AND gang != ''
+             AND gang NOT IN (SELECT name FROM strikes WHERE installation = ?1 AND kind = 'gang')
          GROUP BY gang HAVING sent > 0 ORDER BY sent DESC, gang LIMIT ?4"
     } else {
         "SELECT sailor, gang, sum(pixels) AS sent FROM minutes
          WHERE installation = ?1 AND minute >= ?2 AND minute < ?3
+             AND NOT EXISTS (SELECT 1 FROM strikes s WHERE s.installation = ?1
+                 AND ((s.kind = 'sailor' AND s.name = sailor) OR (s.kind = 'gang' AND s.name = gang)))
          GROUP BY sailor, gang HAVING sent > 0 ORDER BY sent DESC, sailor, gang LIMIT ?4"
     };
     let mut statement = connection.prepare(query)?;
@@ -503,21 +509,18 @@ pub enum Over {
     Hour,
     /// The last 24 hours, by the quarter hour.
     Day,
+    /// An expedition, from its start to its end, in about 96 stretches;
+    /// asked for by its id, not by this name.
+    #[serde(skip_deserializing)]
+    Expedition,
 }
 
 impl Over {
-    /// Its length and the stretch summed for each bar, in seconds.
-    pub fn seconds(self) -> (u64, u64) {
-        match self {
-            Over::Hour => (3600, 60),
-            Over::Day => (86_400, 900),
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Over::Hour => "hour",
             Over::Day => "day",
+            Over::Expedition => "expedition",
         }
     }
 }
@@ -547,7 +550,25 @@ pub struct History {
     /// how long it was played today.
     pub voyages: Vec<Voyage>,
     pub games: Vec<Played>,
+    /// The expedition looked back over, if one is.
+    pub expedition: Option<Expedition>,
+    /// The highscores of the latest expeditions that started, the latest
+    /// first.
+    pub expeditions: Vec<Voyaged>,
 }
+
+/// An expedition with its highscore.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Voyaged {
+    pub expedition: Expedition,
+    pub board: Board,
+}
+
+/// Expeditions whose highscores a history brings, at most.
+pub const EXPEDITIONS_SHOWN: usize = 10;
+
+/// Stretches an expedition's charts are summed in, about.
+const EXPEDITION_BARS: u64 = 96;
 
 /// The scene in a stretch: the mean of its minutes and their highest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -576,30 +597,86 @@ pub struct Played {
 /// Installation `installation`'s history over `over` up to `now`, in
 /// seconds since the Unix epoch.
 pub fn history(db: &Database, installation: Id, over: Over, now: u64) -> rusqlite::Result<History> {
-    let (length, bucket) = over.seconds();
+    let (length, bucket) = match over {
+        Over::Day => (86_400, 900),
+        Over::Hour | Over::Expedition => (3600, 60),
+    };
     // Whole stretches, the last one the one now.
     let to = now - now % bucket + bucket;
     let from = to.saturating_sub(length);
-    let board = |from| -> rusqlite::Result<Board> {
+    let over = if over == Over::Expedition {
+        Over::Hour
+    } else {
+        over
+    };
+    gather(db, installation, over, (from, to, bucket), None, now)
+}
+
+/// Installation `installation`'s history over its expedition `id`, from
+/// its start to its end; none when it has no such expedition.
+pub fn expedition_history(
+    db: &Database,
+    installation: Id,
+    id: i64,
+    now: u64,
+) -> rusqlite::Result<Option<History>> {
+    let Some(expedition) = expeditions::expedition(db, installation, id)? else {
+        return Ok(None);
+    };
+    let length = expedition.end - expedition.start;
+    let bucket = length.div_ceil(EXPEDITION_BARS).div_ceil(60).max(1) * 60;
+    let stretch = (expedition.start, expedition.end, bucket);
+    gather(
+        db,
+        installation,
+        Over::Expedition,
+        stretch,
+        Some(expedition),
+        now,
+    )
+    .map(Some)
+}
+
+/// The history over `from` to `to` in stretches of `bucket` seconds.
+fn gather(
+    db: &Database,
+    installation: Id,
+    over: Over,
+    (from, to, bucket): (u64, u64, u64),
+    expedition: Option<Expedition>,
+    now: u64,
+) -> rusqlite::Result<History> {
+    let board = |from, to| -> rusqlite::Result<Board> {
         Ok(Board {
-            sailors: highscore(db, installation, from, u64::MAX, false, PLACES)?,
-            gangs: highscore(db, installation, from, u64::MAX, true, PLACES)?,
+            sailors: highscore(db, installation, from, to, false, PLACES)?,
+            gangs: highscore(db, installation, from, to, true, PLACES)?,
         })
     };
     let today = now - now % 86_400;
     let voyages = voyages(db, installation, today, u64::MAX, now)?;
+    let mut expeditions = Vec::new();
+    for e in expeditions::expeditions(db, installation)? {
+        if e.start <= now && expeditions.len() < EXPEDITIONS_SHOWN {
+            expeditions.push(Voyaged {
+                board: board(e.start, e.end)?,
+                expedition: e,
+            });
+        }
+    }
     Ok(History {
         over,
         now,
         from,
         to,
         bucket,
+        expedition,
+        expeditions,
         sent: sent(db, installation, from, to, bucket)?,
         soundings: soundings(db, installation, from, to)?,
         scenes: scenes_over(&scenes(db, installation, from, to)?, from, bucket),
-        hour: board(minute_of(now).saturating_sub(3600 - 60))?,
-        today: board(today)?,
-        all: board(0)?,
+        hour: board(minute_of(now).saturating_sub(3600 - 60), u64::MAX)?,
+        today: board(today, u64::MAX)?,
+        all: board(0, u64::MAX)?,
         games: played(&voyages, now),
         voyages,
     })
@@ -1178,6 +1255,117 @@ mod tests {
             highscore(&db, hall, T + 60, u64::MAX, false, 1).unwrap(),
             [score("anna", "", 40)]
         );
+    }
+
+    #[test]
+    fn struck_names_and_gangs_have_no_place_but_keep_their_numbers() {
+        use crate::expeditions::{Kind, lift, strike};
+        let (db, hall, foyer) = db();
+        grow(
+            &db,
+            hall,
+            SAILING,
+            T,
+            &[
+                ("anna", "", 50),
+                ("anna", "deck", 40),
+                ("bo", "galley", 30),
+                ("cy", "galley", 5),
+                ("dee", "", 1),
+            ],
+        );
+        let board = |gangs| -> Vec<(String, String)> {
+            highscore(&db, hall, 0, u64::MAX, gangs, 10)
+                .unwrap()
+                .into_iter()
+                .map(|s| (s.name, s.gang))
+                .collect()
+        };
+        let place = |name: &str, gang: &str| (name.to_string(), gang.to_string());
+        strike(&db, hall, Kind::Sailor, "anna").unwrap();
+        strike(&db, hall, Kind::Gang, "galley").unwrap();
+        // anna in every gang; galley's sailors with it.
+        assert_eq!(board(false), [place("dee", "")]);
+        assert_eq!(board(true), [place("", "deck")]);
+        // Another installation's strikes are its own.
+        strike(&db, foyer, Kind::Sailor, "dee").unwrap();
+        assert_eq!(board(false), [place("dee", "")]);
+        // The numbers stay.
+        assert_eq!(sent(&db, hall, T, T + 60, 60).unwrap()[0].pixels, 126);
+        lift(&db, hall, Kind::Sailor, "anna").unwrap();
+        lift(&db, hall, Kind::Gang, "galley").unwrap();
+        assert_eq!(board(false).len(), 5);
+        assert_eq!(board(true), [place("", "deck"), place("", "galley")]);
+    }
+
+    #[test]
+    fn an_expedition_has_its_own_highscore_and_history() {
+        use crate::expeditions::add;
+        let (db, hall, foyer) = db();
+        let now = T + 86_400;
+        grow(&db, hall, SAILING, T, &[("anna", "", 10)]);
+        grow(
+            &db,
+            hall,
+            SAILING,
+            T + 3600,
+            &[("anna", "", 10), ("bo", "", 7)],
+        );
+        grow(&db, hall, SAILING, now, &[("anna", "", 30), ("bo", "", 7)]);
+        let first = add(&db, hall, "First hour", T, T + 3600).unwrap();
+        let second = add(&db, hall, "Second hour", T + 3600, T + 7200).unwrap();
+        // Not yet started: no highscore of it.
+        add(&db, hall, "Tomorrow", now + 3600, now + 7200).unwrap();
+        let history = history(&db, hall, Over::Hour, now).unwrap();
+        let boards: Vec<_> = history
+            .expeditions
+            .iter()
+            .map(|v| {
+                (
+                    v.expedition.name.as_str(),
+                    v.board
+                        .sailors
+                        .iter()
+                        .map(|s| (s.name.as_str(), s.pixels))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            boards,
+            [
+                ("Second hour", vec![("bo", 7)]),
+                ("First hour", vec![("anna", 10)]),
+            ]
+        );
+        assert_eq!(history.expedition, None);
+        let over = expedition_history(&db, hall, first, now).unwrap().unwrap();
+        assert_eq!(over.over, Over::Expedition);
+        assert_eq!((over.from, over.to), (T, T + 3600));
+        // An hour in 96 stretches: a minute each.
+        assert_eq!(over.bucket, 60);
+        assert_eq!(over.sent.iter().map(|s| s.pixels).collect::<Vec<_>>(), [10]);
+        assert_eq!(over.expedition.as_ref().map(|e| e.id), Some(first));
+        // A day in 96: a quarter hour; four days: an hour.
+        let day = add(&db, hall, "Day", T, T + 86_400).unwrap();
+        assert_eq!(
+            expedition_history(&db, hall, day, now)
+                .unwrap()
+                .unwrap()
+                .bucket,
+            900
+        );
+        let event = add(&db, hall, "Event", T, T + 4 * 86_400).unwrap();
+        assert_eq!(
+            expedition_history(&db, hall, event, now)
+                .unwrap()
+                .unwrap()
+                .bucket,
+            3600
+        );
+        // Another installation's, or none.
+        assert_eq!(expedition_history(&db, foyer, second, now).unwrap(), None);
+        assert_eq!(expedition_history(&db, hall, 999, now).unwrap(), None);
     }
 
     #[test]

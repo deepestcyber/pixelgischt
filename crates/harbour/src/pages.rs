@@ -95,13 +95,16 @@ pub(crate) struct IndexPage {
 #[template(path = "stats.html")]
 pub(crate) struct StatsPage {
     news: Option<News>,
-    /// The stretch the history looks back over, and the history.
-    over: &'static str,
     history: Option<HistoryShown>,
 }
 
 /// The history of the installation, ready to show (ADR 43).
 struct HistoryShown {
+    /// The stretches to choose from: their names, their links, and
+    /// whether each is the one shown.
+    stretches: Vec<(String, String, bool)>,
+    /// The same as JSON.
+    json: String,
     /// The charts, as SVG.
     sent: String,
     sailors: String,
@@ -112,7 +115,7 @@ struct HistoryShown {
 }
 
 struct BoardShown {
-    title: &'static str,
+    title: String,
     sailors: Vec<Place>,
     gangs: Vec<Place>,
 }
@@ -249,15 +252,13 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
     });
     StatsPage {
         news,
-        over: Over::Hour.name(),
         history: None,
     }
 }
 
-/// `page` with `history`, over `over`.
-pub(crate) fn with_history(page: StatsPage, over: Over, history: Option<&History>) -> StatsPage {
+/// `page` with `history`.
+pub(crate) fn with_history(page: StatsPage, history: Option<&History>) -> StatsPage {
     StatsPage {
-        over: over.name(),
         history: history.map(history_shown),
         ..page
     }
@@ -339,20 +340,52 @@ fn history_shown(h: &History) -> HistoryShown {
             })
             .collect()
     };
-    let board = |title, board: &yeoman::Board| BoardShown {
+    let board = |title: String, board: &yeoman::Board| BoardShown {
         title,
         sailors: places(&board.sailors, false),
         gangs: places(&board.gangs, true),
     };
+    let mut boards = vec![
+        board("The last hour".into(), &h.hour),
+        board("Today".into(), &h.today),
+    ];
+    boards.extend(
+        h.expeditions
+            .iter()
+            .map(|v| board(expedition_title(&v.expedition), &v.board)),
+    );
+    boards.push(board("All time".into(), &h.all));
+    let shown = h.expedition.as_ref().map(|e| e.id);
+    let mut stretches = vec![
+        (
+            "The last hour".into(),
+            "/stats?over=hour".into(),
+            h.over == Over::Hour,
+        ),
+        (
+            "The last day".into(),
+            "/stats?over=day".into(),
+            h.over == Over::Day,
+        ),
+    ];
+    stretches.extend(h.expeditions.iter().map(|v| {
+        (
+            v.expedition.name.clone(),
+            format!("/stats?expedition={}", v.expedition.id),
+            shown == Some(v.expedition.id),
+        )
+    }));
+    let json = match &h.expedition {
+        Some(e) => format!("/api/stats/history?expedition={}", e.id),
+        None => format!("/api/stats/history?over={}", h.over.name()),
+    };
     HistoryShown {
+        json,
+        stretches,
         sent,
         sailors,
         reach,
-        boards: vec![
-            board("The last hour", &h.hour),
-            board("Today", &h.today),
-            board("All time", &h.all),
-        ],
+        boards,
         voyages: h
             .voyages
             .iter()
@@ -386,6 +419,17 @@ fn history_shown(h: &History) -> HistoryShown {
             })
             .collect(),
     }
+}
+
+/// An expedition's name with its stretch, in UTC.
+fn expedition_title(e: &crate::expeditions::Expedition) -> String {
+    let field = crate::expeditions::to_field;
+    format!(
+        "{}, {} to {} UTC",
+        e.name,
+        field(e.start).replace('T', " "),
+        field(e.end).replace('T', " ")
+    )
 }
 
 /// The pixels a reach stands for; none for a sounding without sailors.
@@ -660,17 +704,36 @@ mod tests {
                 voyages: 2,
                 seconds: 890,
             }],
+            expedition: None,
+            expeditions: vec![crate::yeoman::Voyaged {
+                expedition: expedition(),
+                board: Board {
+                    sailors: vec![score("cy", "", 9_000)],
+                    gangs: vec![],
+                },
+            }],
+        }
+    }
+
+    fn expedition() -> crate::expeditions::Expedition {
+        crate::expeditions::Expedition {
+            id: 7,
+            name: "<i>Day 1</i>".into(),
+            start: 1_764_979_200,
+            end: 1_765_065_600,
         }
     }
 
     #[test]
     fn the_stats_page_shows_the_history_and_escapes_it() {
-        let page = with_history(stats_page(None, 0), Over::Hour, Some(&history()))
+        let page = with_history(stats_page(None, 0), Some(&history()))
             .render()
             .unwrap();
         for fact in [
             "No news from the captain yet.",
-            "<strong>The last hour</strong> <a href=\"/stats?over=day\">The last day</a>",
+            "<strong>The last hour</strong>\n<a href=\"/stats?over=day\">The last day</a>\n<a href=\"/stats?expedition=7\">&#60;i&#62;Day 1&#60;/i&#62;</a>",
+            "<header>&#60;i&#62;Day 1&#60;/i&#62;, 2025-12-06 00:00 to 2025-12-07 00:00 UTC</header>",
+            "<li>cy: 9.0 k</li>",
             // A thousand pixels a second at 06:30.
             "<title>06:30 UTC: 1.0 k px/s</title>",
             "<title>06:30 UTC: 3 sailors</title>",
@@ -694,16 +757,34 @@ mod tests {
         assert!(!page.contains("<b>Pirates"));
         // One square: the sounding without sailors has none.
         assert_eq!(page.matches("<rect class=\"reach\"").count(), 1);
-        let day = with_history(stats_page(None, 0), Over::Day, Some(&history()))
-            .render()
-            .unwrap();
+        let day = with_history(
+            stats_page(None, 0),
+            Some(&History {
+                over: Over::Day,
+                ..history()
+            }),
+        )
+        .render()
+        .unwrap();
         assert!(day.contains(
-            "<a href=\"/stats?over=hour\">The last hour</a> <strong>The last day</strong>"
+            "<a href=\"/stats?over=hour\">The last hour</a>\n<strong>The last day</strong>"
         ));
+        assert!(day.contains("href=\"/api/stats/history?over=day\""));
+        // Over an expedition: it is the one shown, and its JSON is linked.
+        let over = with_history(
+            stats_page(None, 0),
+            Some(&History {
+                over: Over::Expedition,
+                expedition: Some(expedition()),
+                ..history()
+            }),
+        )
+        .render()
+        .unwrap();
+        assert!(over.contains("<a href=\"/stats?over=day\">The last day</a>\n<strong>&#60;i&#62;Day 1&#60;/i&#62;</strong>"), "{over}");
+        assert!(over.contains("href=\"/api/stats/history?expedition=7\""));
         // Without a history, nothing of it.
-        let none = with_history(stats_page(None, 0), Over::Hour, None)
-            .render()
-            .unwrap();
+        let none = with_history(stats_page(None, 0), None).render().unwrap();
         assert!(!none.contains("Over time"));
     }
 

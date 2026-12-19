@@ -21,6 +21,7 @@ use serde::Deserialize;
 
 use crate::admins::{self, Admin, AdminError};
 use crate::displays::{self, DisplayError, Fields};
+use crate::expeditions::{self, ExpeditionError, Kind};
 use crate::games::{self, GameError};
 use crate::http::{self, Client, Reply, blocking};
 use crate::installations::{self, InstallationError};
@@ -154,6 +155,23 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             post(set_figurehead),
         )
         .route("/admin/installations/{name}/own", post(set_own))
+        .route(
+            "/admin/installations/{name}/expeditions",
+            post(add_expedition),
+        )
+        .route(
+            "/admin/installations/{name}/expeditions/{id}",
+            post(change_expedition),
+        )
+        .route(
+            "/admin/installations/{name}/expeditions/{id}/remove",
+            post(remove_expedition),
+        )
+        .route("/admin/installations/{name}/strikes", post(strike))
+        .route(
+            "/admin/installations/{name}/strikes/lift",
+            post(lift_strike),
+        )
         .route("/admin/dev", post(set_dev))
         .route("/admin/games", get(games_page).post(add_game))
         .route("/admin/games/{id}/load", post(load_game))
@@ -789,6 +807,188 @@ async fn set_own(
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+struct ExpeditionForm {
+    name: String,
+    /// As a `datetime-local` field sends it, in UTC.
+    start: String,
+    end: String,
+}
+
+impl ExpeditionForm {
+    /// The start and end, if both are times.
+    fn stretch(&self) -> Result<(u64, u64), ExpeditionError> {
+        match (
+            expeditions::from_field(&self.start),
+            expeditions::from_field(&self.end),
+        ) {
+            (Some(start), Some(end)) => Ok((start, end)),
+            _ => Err(ExpeditionError::Checked(
+                "an expedition's start and end are times, YYYY-MM-DDTHH:MM".into(),
+            )),
+        }
+    }
+}
+
+/// The id of installation `name`; a reply for none.
+fn installation_id(harbour: &Harbour, name: &str) -> Result<installations::Id, Reply> {
+    match installations::by_name(&harbour.db, name) {
+        Ok(Some((id, _))) => Ok(id),
+        Ok(None) => Err(not_here("No such installation.")),
+        Err(e) => Err(trouble(e)),
+    }
+}
+
+/// What an expedition's form came to: back to the installation, or its
+/// page again with what was wrong.
+fn expedition_done(
+    harbour: &Harbour,
+    admin: &Admin,
+    name: &str,
+    origin: &str,
+    form: ExpeditionForm,
+    done: Result<(), ExpeditionError>,
+) -> Reply {
+    match done {
+        Ok(()) => Reply::see_other(&installation_url(name)),
+        Err(ExpeditionError::Db(e)) => trouble(e),
+        Err(ExpeditionError::Unknown) => not_here("No such expedition."),
+        Err(e) => {
+            let shown = Shown {
+                status: 400,
+                message: e.to_string(),
+                expedition: (form.name, form.start, form.end),
+                expedition_failed: true,
+                ..Shown::default()
+            };
+            installation_page(harbour, admin, name, origin, shown)
+        }
+    }
+}
+
+/// Adds an expedition to installation `name`.
+async fn add_expedition(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<ExpeditionForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        let id = match installation_id(harbour, &name) {
+            Ok(id) => id,
+            Err(reply) => return reply,
+        };
+        let done = form
+            .stretch()
+            .and_then(|(start, end)| expeditions::add(&harbour.db, id, &form.name, start, end))
+            .map(|_| ());
+        expedition_done(harbour, admin, &name, &origin, form, done)
+    })
+    .await
+}
+
+/// Changes expedition `id` of installation `name`.
+async fn change_expedition(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path((name, expedition)): Path<(String, i64)>,
+    headers: HeaderMap,
+    Form(form): Form<ExpeditionForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        let id = match installation_id(harbour, &name) {
+            Ok(id) => id,
+            Err(reply) => return reply,
+        };
+        let done = form.stretch().and_then(|(start, end)| {
+            expeditions::change(&harbour.db, id, expedition, &form.name, start, end)
+        });
+        expedition_done(harbour, admin, &name, &origin, form, done)
+    })
+    .await
+}
+
+/// Removes expedition `id` of installation `name`.
+async fn remove_expedition(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path((name, expedition)): Path<(String, i64)>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        let id = match installation_id(harbour, &name) {
+            Ok(id) => id,
+            Err(reply) => return reply,
+        };
+        match expeditions::remove(&harbour.db, id, expedition) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(ExpeditionError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such expedition."),
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct StrikeForm {
+    kind: Kind,
+    #[serde(default)]
+    name: String,
+}
+
+/// Strikes a sailor name or a gang from installation `name`'s highscore.
+async fn strike(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<StrikeForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        let id = match installation_id(harbour, &name) {
+            Ok(id) => id,
+            Err(reply) => return reply,
+        };
+        match expeditions::strike(&harbour.db, id, form.kind, &form.name) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(ExpeditionError::Db(e)) => trouble(e),
+            Err(e) => {
+                let shown = Shown {
+                    status: 400,
+                    message: e.to_string(),
+                    ..Shown::default()
+                };
+                installation_page(harbour, admin, &name, &origin, shown)
+            }
+        }
+    })
+    .await
+}
+
+/// Lifts a strike of installation `name`.
+async fn lift_strike(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    Form(form): Form<StrikeForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        let id = match installation_id(harbour, &name) {
+            Ok(id) => id,
+            Err(reply) => return reply,
+        };
+        match expeditions::lift(&harbour.db, id, form.kind, &form.name) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(e) => trouble(e),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct DevForm {
     /// `yes` to allow dev routes; anything else forbids them.
     dev: String,
@@ -1075,6 +1275,20 @@ struct Shown {
     fields: Fields,
     key_failed: bool,
     display_failed: bool,
+    /// A new expedition's name, start and end, as entered.
+    expedition: (String, String, String),
+    expedition_failed: bool,
+}
+
+/// An expedition, ready to show and change: its times as the fields
+/// take them.
+struct ExpeditionShown {
+    id: i64,
+    name: String,
+    /// From when to when, to read.
+    stretch: String,
+    start: String,
+    end: String,
 }
 
 #[derive(Template)]
@@ -1101,6 +1315,12 @@ struct InstallationPage<'a> {
     own: bool,
     /// Its captain's last sailings, the latest first (ADR 43).
     sailings: Vec<SailingShown>,
+    /// Its expeditions, the latest first, and the names struck from its
+    /// highscore (ADR 43).
+    expeditions: Vec<ExpeditionShown>,
+    strikes: Vec<expeditions::Strike>,
+    expedition: (String, String, String),
+    expedition_failed: bool,
 }
 
 /// A captain's sailing, ready to show.
@@ -1157,6 +1377,29 @@ fn installation_page(
             .collect(),
         Err(e) => return trouble(e),
     };
+    let (expeditions, strikes) = match (
+        expeditions::expeditions(db, id),
+        expeditions::strikes(db, id),
+    ) {
+        (Ok(expeditions), Ok(strikes)) => (
+            expeditions
+                .into_iter()
+                .map(|e| ExpeditionShown {
+                    id: e.id,
+                    name: e.name,
+                    stretch: format!(
+                        "{} to {}",
+                        expeditions::to_field(e.start).replace('T', " "),
+                        expeditions::to_field(e.end).replace('T', " ")
+                    ),
+                    start: expeditions::to_field(e.start),
+                    end: expeditions::to_field(e.end),
+                })
+                .collect(),
+            strikes,
+        ),
+        (Err(e), _) | (_, Err(e)) => return trouble(e),
+    };
     let page = InstallationPage {
         title: format!("Installation {name}"),
         message: &shown.message,
@@ -1173,6 +1416,10 @@ fn installation_page(
         figurehead,
         own,
         sailings,
+        expeditions,
+        strikes,
+        expedition: shown.expedition,
+        expedition_failed: shown.expedition_failed,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)

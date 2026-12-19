@@ -32,7 +32,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | Voyages: the games played, reported and kept | done |
 | 4 | Soundings: each one reported and kept | done |
 | 5 | The public page: throughput, sailors active, reach, highscore, voyages | done |
-| 6 | Expeditions and strikes in the office | open |
+| 6 | Expeditions and strikes in the office | done |
 | 7 | Docs, changelog, a check with many sailors on drydock | open |
 
 ## 1. Gangs: the sailor's option, `Hello`, counted by the captain
@@ -211,7 +211,7 @@ edge and the scene's steps broke apart; both fixed.
 
 ## 6. Expeditions and strikes in the office
 
-Status: open
+Status: done
 
 Goal: admins set the stretches a highscore is kept for, and keep names
 out of the ranking.
@@ -221,6 +221,18 @@ out of the ranking.
 - Strikes: a sailor name or a gang left out of the highscore, kept in
   the numbers; lifted again.
 - Tests: the forms, the rights, the highscore with a strike.
+
+Done. harbour's module `expeditions` keeps, in migration 13,
+`expeditions` (name, start, end, unique by name in each installation,
+100 at most) and `strikes` (a sailor name or a gang per installation).
+The office's installation page lists, adds, changes and removes the
+expeditions, the times entered as UTC in `datetime-local` fields,
+converted without a date crate, and strikes and lifts names. A struck
+sailor name has no place in any gang; a struck gang has none in the
+gangs' highscore, nor have its sailors in the sailors'; the numbers stay.
+The public page shows the highscore of each of the latest 10 expeditions
+that started, and links each as a stretch, `?expedition=ID`, whose charts
+run from its start to its end in about 96 bars of whole minutes.
 
 ## 7. Docs, changelog, a check with many sailors on drydock
 

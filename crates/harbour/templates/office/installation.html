@@ -96,4 +96,57 @@
 <button>Add</button>
 </form>
 </details>
+<h2>Statistics</h2>
+<p><small>Times in UTC.</small></p>
+{%- for e in expeditions %}
+<article class="card">
+<header>{{ e.name }}</header>
+<p>{{ e.stretch }}</p>
+<details>
+<summary>Change</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}">
+<label>Name <input name="name" value="{{ e.name }}" required maxlength="40"></label>
+<label>Start <input name="start" type="datetime-local" value="{{ e.start }}" required></label>
+<label>End <input name="end" type="datetime-local" value="{{ e.end }}" required></label>
+<button>Change</button>
+</form>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}/remove">
+<button class="secondary">Remove</button>
+</form>
+</details>
+</article>
+{%- else %}
+<p>No expedition yet.</p>
+{%- endfor %}
+<details{% if expedition_failed %} open{% endif %}>
+<summary>New expedition</summary>
+<p><small>An expedition keeps a highscore of its own, for its stretch of time.</small></p>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions">
+<label>Name <input name="name" value="{{ expedition.0 }}" required maxlength="40"></label>
+<label>Start <input name="start" type="datetime-local" value="{{ expedition.1 }}" required></label>
+<label>End <input name="end" type="datetime-local" value="{{ expedition.2 }}" required></label>
+<button>Add</button>
+</form>
+</details>
+<article class="card">
+<header>Struck from the highscore</header>
+{%- for s in strikes %}
+<form method="post" action="/admin/installations/{{ name|urlencode }}/strikes/lift" class="struck">
+<input type="hidden" name="kind" value="{{ s.kind.name() }}">
+<input type="hidden" name="name" value="{{ s.name }}">
+<p>{% if s.kind.name() == "gang" %}Gang{% else %}Sailor{% endif %} <code>{{ s.name }}</code> <button class="secondary">Lift</button></p>
+</form>
+{%- else %}
+<p>Nobody.</p>
+{%- endfor %}
+<form method="post" action="/admin/installations/{{ name|urlencode }}/strikes">
+<select name="kind" aria-label="What to strike">
+<option value="sailor">Sailor</option>
+<option value="gang">Gang</option>
+</select>
+<label>Name <input name="name" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<button>Strike</button>
+</form>
+<p><small>A struck sailor name has no place in any gang; a struck gang has none, nor have its sailors. Their numbers stay.</small></p>
+</article>
 {% endblock %}

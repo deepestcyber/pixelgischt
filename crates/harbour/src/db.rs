@@ -180,6 +180,22 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (sailing, n)
     ) WITHOUT ROWID;
     CREATE INDEX soundings_by_installation ON soundings (installation, at);",
+    // 13: expeditions, the stretches a highscore is kept for, and the
+    // names struck from the highscore (ADR 43, plan 0024 part 6).
+    "CREATE TABLE expeditions (
+        id INTEGER PRIMARY KEY,
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        start INTEGER NOT NULL,
+        end INTEGER NOT NULL,
+        UNIQUE (installation, name)
+    );
+    CREATE TABLE strikes (
+        installation INTEGER NOT NULL REFERENCES installations (id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (installation, kind, name)
+    ) WITHOUT ROWID;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -276,6 +292,7 @@ mod tests {
                 "admins",
                 "blocked",
                 "displays",
+                "expeditions",
                 "games",
                 "installations",
                 "minutes",
@@ -285,6 +302,7 @@ mod tests {
                 "scenes",
                 "sessions",
                 "soundings",
+                "strikes",
                 "voyages"
             ]
         );

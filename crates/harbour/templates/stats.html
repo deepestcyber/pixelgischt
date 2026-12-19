@@ -27,11 +27,13 @@
 {%- if let Some(history) = history %}
 <h2>Over time</h2>
 <nav class="over" aria-label="Stretch of time">
-{%- if over == "hour" %}
-<strong>The last hour</strong> <a href="/stats?over=day">The last day</a>
+{%- for (name, link, shown) in history.stretches %}
+{%- if *shown %}
+<strong>{{ name }}</strong>
 {%- else %}
-<a href="/stats?over=hour">The last hour</a> <strong>The last day</strong>
+<a href="{{ link }}">{{ name }}</a>
 {%- endif %}
+{%- endfor %}
 </nav>
 <article class="card">
 <header>Pixels a second</header>
@@ -89,7 +91,7 @@
 {%- endfor %}
 </ol>
 {%- endif %}
-<p><small>Times in UTC. The same as <a href="/api/stats/history?over={{ over }}">JSON</a>, the minutes as <a href="/api/stats/minutes.csv">CSV</a>.</small></p>
+<p><small>Times in UTC. The same as <a href="{{ history.json }}">JSON</a>, the minutes as <a href="/api/stats/minutes.csv">CSV</a>.</small></p>
 {%- endif %}
 {%- if let Some(news) = news %}
 <h2>Aboard</h2>

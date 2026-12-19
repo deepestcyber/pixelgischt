@@ -22,6 +22,7 @@ pub mod config;
 pub mod db;
 pub mod dev;
 pub mod displays;
+pub mod expeditions;
 pub mod games;
 pub mod http;
 pub mod installations;
@@ -897,26 +898,43 @@ fn shown(harbour: &Harbour) -> rusqlite::Result<Option<Id>> {
 struct Asked {
     #[serde(default)]
     over: yeoman::Over,
+    /// An expedition's id, in place of `over`.
+    expedition: Option<i64>,
 }
 
-/// The history of the installation shown, over `over`; none before any
+/// What a history came to.
+enum Found {
+    History(Option<Box<yeoman::History>>),
+    /// The installation shown has no such expedition.
+    NoExpedition,
+}
+
+/// The history of the installation shown, as `asked`; none before any
 /// captain reported.
-fn history(harbour: &Harbour, over: yeoman::Over) -> rusqlite::Result<Option<yeoman::History>> {
-    match shown(harbour)? {
-        Some(installation) => {
-            yeoman::history(&harbour.db, installation, over, unix_now()).map(Some)
-        }
-        None => Ok(None),
-    }
+fn history(harbour: &Harbour, asked: &Asked) -> rusqlite::Result<Found> {
+    let Some(installation) = shown(harbour)? else {
+        return Ok(Found::History(None));
+    };
+    let db = &harbour.db;
+    Ok(match asked.expedition {
+        Some(id) => match yeoman::expedition_history(db, installation, id, unix_now())? {
+            Some(history) => Found::History(Some(Box::new(history))),
+            None => Found::NoExpedition,
+        },
+        None => Found::History(Some(Box::new(yeoman::history(
+            db,
+            installation,
+            asked.over,
+            unix_now(),
+        )?))),
+    })
 }
 
 /// The history as JSON (ADR 43); `null` before any captain reported.
-async fn history_json(
-    State(harbour): State<Arc<Harbour>>,
-    Query(Asked { over }): Query<Asked>,
-) -> Reply {
-    match blocking(&harbour, move |h| history(h, over)).await {
-        Ok(history) => Reply::json(200, &history),
+async fn history_json(State(harbour): State<Arc<Harbour>>, Query(asked): Query<Asked>) -> Reply {
+    match blocking(&harbour, move |h| history(h, &asked)).await {
+        Ok(Found::History(history)) => Reply::json(200, &history),
+        Ok(Found::NoExpedition) => Reply::error(404, "no such expedition"),
         Err(e) => {
             eprintln!("harbour: reading the history: {e}");
             Reply::error(500, "database")
@@ -977,12 +995,10 @@ async fn stats_json(State(harbour): State<Arc<Harbour>>) -> Reply {
 
 /// The public page with the sailors' statistics and their history over
 /// `over`; it reloads itself.
-async fn stats_page(
-    State(harbour): State<Arc<Harbour>>,
-    Query(Asked { over }): Query<Asked>,
-) -> Reply {
-    let history = match blocking(&harbour, move |h| history(h, over)).await {
-        Ok(history) => history,
+async fn stats_page(State(harbour): State<Arc<Harbour>>, Query(asked): Query<Asked>) -> Reply {
+    let history = match blocking(&harbour, move |h| history(h, &asked)).await {
+        Ok(Found::History(history)) => history,
+        Ok(Found::NoExpedition) => return Reply::error(404, "no such expedition"),
         Err(e) => {
             // The page still shows what came last.
             eprintln!("harbour: reading the history: {e}");
@@ -990,7 +1006,7 @@ async fn stats_page(
         }
     };
     let page = pages::stats_page(latest(&harbour), unix_now());
-    Reply::page(200, &pages::with_history(page, over, history.as_ref()))
+    Reply::page(200, &pages::with_history(page, history.as_deref()))
 }
 
 /// Now, in seconds since the Unix epoch.

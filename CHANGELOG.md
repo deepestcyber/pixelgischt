@@ -82,6 +82,9 @@ in.
   time, and the games played today. The same comes as JSON at
   `/api/stats/history`, and the minutes as CSV at
   `/api/stats/minutes.csv`.
+- In the office, admins set an installation's expeditions, stretches of
+  time with a highscore of their own on the statistics page, and strike
+  sailor names or gangs from the highscore, and lift them again.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

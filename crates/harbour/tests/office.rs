@@ -1388,3 +1388,148 @@ fn admins_see_each_sailing_of_a_captain_with_its_version() {
     // The latest first.
     assert!(new < old, "{shown}");
 }
+
+/// The id of the first expedition on an installation's page.
+fn expedition_in(page: &str) -> String {
+    let at = page.find("/expeditions/").expect("an expedition") + "/expeditions/".len();
+    page[at..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect()
+}
+
+#[test]
+fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(page().contains("No expedition yet."), "{}", page());
+    let expeditions = format!("{base}/admin/installations/hall/expeditions");
+    let day = "name=Day+1&start=2026-12-01T10:00&end=2026-12-02T10:00";
+    let added = post(&expeditions, Some(&session), day);
+    assert_eq!(added.status, 303, "{}", added.body);
+    assert_eq!(added.location.as_deref(), Some("/admin/installations/hall"));
+    let shown = page();
+    assert!(shown.contains("<header>Day 1</header>"), "{shown}");
+    assert!(
+        shown.contains("2026-12-01 10:00 to 2026-12-02 10:00"),
+        "{shown}"
+    );
+    assert!(shown.contains(r#"value="2026-12-01T10:00""#), "{shown}");
+    let id = expedition_in(&shown);
+    // What does not fit comes back with what was entered.
+    let again = post(&expeditions, Some(&session), day);
+    assert_eq!(again.status, 400);
+    assert!(
+        again
+            .body
+            .contains("there is an expedition &#34;Day 1&#34; already"),
+        "{}",
+        again.body
+    );
+    let backwards = post(
+        &expeditions,
+        Some(&session),
+        "name=Night&start=2026-12-02T10:00&end=2026-12-01T10:00",
+    );
+    assert_eq!(backwards.status, 400);
+    assert!(
+        backwards
+            .body
+            .contains("an expedition ends after it starts")
+    );
+    assert!(
+        backwards.body.contains(r#"value="Night""#),
+        "{}",
+        backwards.body
+    );
+    let garbled = post(
+        &expeditions,
+        Some(&session),
+        "name=Night&start=tomorrow&end=x",
+    );
+    assert_eq!(garbled.status, 400);
+    assert!(garbled.body.contains("YYYY-MM-DDTHH:MM"));
+    // Changed, then removed.
+    let one = format!("{expeditions}/{id}");
+    let changed = post(
+        &one,
+        Some(&session),
+        "name=Opening&start=2026-12-01T09:00&end=2026-12-02T10:00",
+    );
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert!(page().contains("<header>Opening</header>"));
+    assert_eq!(
+        post(&format!("{expeditions}/999"), Some(&session), day).status,
+        404
+    );
+    // Strikes, and lifting them.
+    let strikes = format!("{base}/admin/installations/hall/strikes");
+    assert_eq!(
+        post(&strikes, Some(&session), "kind=sailor&name=bo").status,
+        303
+    );
+    assert_eq!(
+        post(&strikes, Some(&session), "kind=gang&name=galley").status,
+        303
+    );
+    let bad = post(&strikes, Some(&session), "kind=sailor&name=%3Cb%3E");
+    assert_eq!(bad.status, 400);
+    assert!(!bad.body.contains("<b>"));
+    let shown = page();
+    assert!(shown.contains("Sailor <code>bo</code>"), "{shown}");
+    assert!(shown.contains("Gang <code>galley</code>"), "{shown}");
+    assert_eq!(
+        post(
+            &format!("{strikes}/lift"),
+            Some(&session),
+            "kind=sailor&name=bo"
+        )
+        .status,
+        303
+    );
+    let shown = page();
+    assert!(
+        !shown.contains("Sailor <code>bo</code>") && shown.contains("Gang <code>galley</code>")
+    );
+    // The public page has the expedition once a captain reported.
+    let token = hall.log_in(&base);
+    assert_eq!(post_stats(&base, &token, "0123456789abcdef", "0.1.0"), 200);
+    let public = get(&format!("{base}/stats"), None).body;
+    assert!(
+        public.contains(&format!(r#"<a href="/stats?expedition={id}">Opening</a>"#)),
+        "{public}"
+    );
+    assert!(
+        public.contains("<header>Opening, 2026-12-01 09:00 to 2026-12-02 10:00 UTC</header>"),
+        "{public}"
+    );
+    let over = get(&format!("{base}/stats?expedition={id}"), None).body;
+    assert!(over.contains("<strong>Opening</strong>"), "{over}");
+    assert_eq!(
+        get(&format!("{base}/stats?expedition=999"), None).status,
+        404
+    );
+    assert_eq!(
+        get(&format!("{base}/api/stats/history?expedition=999"), None).status,
+        404
+    );
+    let json = get(&format!("{base}/api/stats/history?expedition={id}"), None).body;
+    assert!(json.contains(r#""over":"expedition""#), "{json}");
+    assert_eq!(
+        post(&format!("{one}/remove"), Some(&session), "").status,
+        303
+    );
+    assert!(page().contains("No expedition yet."));
+    assert_eq!(
+        post(&format!("{one}/remove"), Some(&session), "").status,
+        404
+    );
+    // Admins only; no such installation.
+    assert_eq!(post(&expeditions, None, day).status, 403);
+    assert_eq!(post(&strikes, None, "kind=sailor&name=bo").status, 403);
+    let cellar = format!("{base}/admin/installations/cellar/expeditions");
+    assert_eq!(post(&cellar, Some(&session), day).status, 404);
+}

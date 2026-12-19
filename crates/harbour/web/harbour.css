@@ -424,6 +424,7 @@ ul.legend .key.scene {
 }
 nav.over {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
   margin-bottom: 1rem;
 }
