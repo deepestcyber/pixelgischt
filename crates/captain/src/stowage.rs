@@ -322,11 +322,25 @@ mod tests {
 
     /// A stand-in for GitHub: each load of a reference makes a game of its
     /// own, named after the reference and the count of its loads, unless
-    /// the reference is to fail.
-    #[derive(Default)]
+    /// the reference is to fail. Each stand-in writes its games into a
+    /// folder of its own, as tests run side by side in one process.
     struct Github {
         loads: Mutex<HashMap<String, u32>>,
         failing: Mutex<BTreeSet<String>>,
+        folder: PathBuf,
+    }
+
+    impl Default for Github {
+        fn default() -> Self {
+            static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let made = MADE.fetch_add(1, Ordering::Relaxed);
+            Github {
+                loads: Mutex::default(),
+                failing: Mutex::default(),
+                folder: std::env::temp_dir()
+                    .join(format!("captain-stowage-{}-{made}", std::process::id())),
+            }
+        }
     }
 
     impl Github {
@@ -342,8 +356,8 @@ mod tests {
                 *n
             };
             let name = format!("{text} #{n}");
-            let dir = std::env::temp_dir()
-                .join(format!("captain-stowage-{}", std::process::id()))
+            let dir = self
+                .folder
                 .join(text.replace(['/', '@'], "_"))
                 .join(n.to_string());
             std::fs::create_dir_all(&dir).unwrap();
