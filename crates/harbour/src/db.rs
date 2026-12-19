@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 /// The schema, step by step: each migration runs once, in order, and the
 /// database's `user_version` counts those done. Only ever append.
@@ -249,24 +249,30 @@ fn version(connection: &Connection) -> Result<u32, DbError> {
 }
 
 /// Runs the migrations not yet done, each in a transaction of its own.
+/// Another process may migrate the same file at once (harbour starting
+/// while its admin command runs): each step takes the write lock first and
+/// then looks at the version, so it runs once, by whoever comes first.
 fn migrate(connection: &mut Connection, migrations: &[&str]) -> Result<(), DbError> {
     let known = migrations.len() as u32;
-    let found = version(connection)?;
-    if found > known {
-        return Err(DbError::Newer { found, known });
-    }
-    for (step, sql) in (found + 1..).zip(&migrations[found as usize..]) {
-        let transaction = connection.transaction()?;
+    loop {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = version(&transaction)?;
+        if found > known {
+            return Err(DbError::Newer { found, known });
+        }
+        let Some(sql) = migrations.get(found as usize) else {
+            return Ok(());
+        };
         transaction.execute_batch(sql)?;
-        transaction.pragma_update(None, "user_version", step)?;
+        transaction.pragma_update(None, "user_version", found + 1)?;
         transaction.commit()?;
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn temp(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("harbour-db-{}-{name}", std::process::id()));
@@ -329,6 +335,37 @@ mod tests {
         assert!(migrate(&mut connection, &broken).is_err());
         assert_eq!(version(&connection).unwrap(), 2);
         drop(connection);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn two_that_migrate_at_once_do_each_step_once() {
+        // harbour starting while its admin command opens the same file: one
+        // migrates while the other waits for the lock, and then finds the
+        // steps done.
+        let path = temp("race");
+        let steps = ["CREATE TABLE a (x INTEGER)", "CREATE TABLE b (y INTEGER)"];
+        let first = Connection::open(&path).unwrap();
+        first.busy_timeout(Duration::from_secs(10)).unwrap();
+        first.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let other = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let mut second = Connection::open(&path).unwrap();
+                second.busy_timeout(Duration::from_secs(10)).unwrap();
+                migrate(&mut second, &steps).map(|()| version(&second).unwrap())
+            })
+        };
+        // Time for the other to look and wait; were it slower, it would
+        // find the steps done anyway.
+        std::thread::sleep(Duration::from_millis(300));
+        first.execute_batch(&steps.join(";")).unwrap();
+        first
+            .pragma_update(None, "user_version", steps.len() as u32)
+            .unwrap();
+        first.execute_batch("COMMIT").unwrap();
+        assert_eq!(other.join().unwrap().unwrap(), 2);
+        drop(first);
         std::fs::remove_file(&path).unwrap();
     }
 
