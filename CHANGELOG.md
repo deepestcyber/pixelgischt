@@ -76,6 +76,12 @@ in.
   restarted or failed.
 - harbour keeps every sounding of a display, with the pixels the crew
   sent a second and the sailors logged in while it was taken.
+- harbour's statistics page shows the last hour or day: charts of the
+  pixels a second, the sailors active and the reach beside the scene,
+  the highscores of sailors and gangs for the last hour, today and all
+  time, and the games played today. The same comes as JSON at
+  `/api/stats/history`, and the minutes as CSV at
+  `/api/stats/minutes.csv`.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

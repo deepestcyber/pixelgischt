@@ -17,6 +17,7 @@
 //! See `docs/development/0005-gangway-completed.md`.
 
 pub mod admins;
+pub mod chart;
 pub mod config;
 pub mod db;
 pub mod dev;
@@ -366,6 +367,8 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/crew/{name}", get(crew))
         .route("/api/operator", post(operator))
         .route("/stats", get(stats_page))
+        .route("/api/stats/history", get(history_json))
+        .route("/api/stats/minutes.csv", get(minutes_csv))
         .merge(pages::routes())
         .merge(dev::routes())
 }
@@ -862,16 +865,99 @@ async fn crew(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> 
     .await
 }
 
-/// The statistics as posted last, if any yet, with how many seconds ago:
-/// of any installation, while there is one.
-fn latest(harbour: &Harbour) -> Option<(Arc<Stats>, u64)> {
+/// The statistics as posted last, if any yet, with how many seconds ago
+/// and the installation they are of: of any installation, while there
+/// is one.
+fn latest_of(harbour: &Harbour) -> Option<(Id, Arc<Stats>, u64)> {
     let state = harbour.lock();
-    let (stats, at) = state
+    let (installation, (stats, at)) = state
         .docks
-        .values()
-        .filter_map(|d| d.stats.as_ref())
-        .max_by_key(|(_, at)| *at)?;
-    Some((Arc::clone(stats), at.elapsed().as_secs()))
+        .iter()
+        .filter_map(|(id, d)| Some((*id, d.stats.as_ref()?)))
+        .max_by_key(|(_, (_, at))| *at)?;
+    Some((installation, Arc::clone(stats), at.elapsed().as_secs()))
+}
+
+fn latest(harbour: &Harbour) -> Option<(Arc<Stats>, u64)> {
+    latest_of(harbour).map(|(_, stats, age)| (stats, age))
+}
+
+/// The installation whose history is shown: the one whose statistics
+/// came last since harbour started, else the one whose captain reported
+/// last before.
+fn shown(harbour: &Harbour) -> rusqlite::Result<Option<Id>> {
+    match latest_of(harbour) {
+        Some((installation, _, _)) => Ok(Some(installation)),
+        None => yeoman::latest_installation(&harbour.db),
+    }
+}
+
+/// What a history is asked for with.
+#[derive(Deserialize)]
+struct Asked {
+    #[serde(default)]
+    over: yeoman::Over,
+}
+
+/// The history of the installation shown, over `over`; none before any
+/// captain reported.
+fn history(harbour: &Harbour, over: yeoman::Over) -> rusqlite::Result<Option<yeoman::History>> {
+    match shown(harbour)? {
+        Some(installation) => {
+            yeoman::history(&harbour.db, installation, over, unix_now()).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+/// The history as JSON (ADR 43); `null` before any captain reported.
+async fn history_json(
+    State(harbour): State<Arc<Harbour>>,
+    Query(Asked { over }): Query<Asked>,
+) -> Reply {
+    match blocking(&harbour, move |h| history(h, over)).await {
+        Ok(history) => Reply::json(200, &history),
+        Err(e) => {
+            eprintln!("harbour: reading the history: {e}");
+            Reply::error(500, "database")
+        }
+    }
+}
+
+/// A stretch of minutes asked for, in seconds since the Unix epoch.
+#[derive(Deserialize)]
+struct Stretch {
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+/// The longest stretch of minutes given at once as CSV.
+const LONGEST_CSV: u64 = 7 * 86_400;
+
+/// The minutes of the installation shown as CSV, from `from` to before
+/// `to`, in seconds since the Unix epoch: the last hour unless asked, a
+/// week at most.
+async fn minutes_csv(
+    State(harbour): State<Arc<Harbour>>,
+    Query(Stretch { from, to }): Query<Stretch>,
+) -> Reply {
+    let to = to.unwrap_or_else(|| unix_now() + 60);
+    let from = from.unwrap_or_else(|| to.saturating_sub(3600));
+    if from > to || to - from > LONGEST_CSV {
+        return Reply::error(400, "from must come before to, at most a week before");
+    }
+    let minutes = blocking(&harbour, move |h| match shown(h)? {
+        Some(installation) => yeoman::minutes(&h.db, installation, from, to),
+        None => Ok(Vec::new()),
+    })
+    .await;
+    match minutes {
+        Ok(minutes) => Reply::csv(yeoman::csv(&minutes)),
+        Err(e) => {
+            eprintln!("harbour: reading the minutes: {e}");
+            Reply::error(500, "database")
+        }
+    }
 }
 
 /// The statistics as JSON, with their age in seconds; `null` before any
@@ -889,9 +975,22 @@ async fn stats_json(State(harbour): State<Arc<Harbour>>) -> Reply {
     }
 }
 
-/// The public page with the sailors' statistics; it reloads itself.
-async fn stats_page(State(harbour): State<Arc<Harbour>>) -> Reply {
-    Reply::page(200, &pages::stats_page(latest(&harbour), unix_now()))
+/// The public page with the sailors' statistics and their history over
+/// `over`; it reloads itself.
+async fn stats_page(
+    State(harbour): State<Arc<Harbour>>,
+    Query(Asked { over }): Query<Asked>,
+) -> Reply {
+    let history = match blocking(&harbour, move |h| history(h, over)).await {
+        Ok(history) => history,
+        Err(e) => {
+            // The page still shows what came last.
+            eprintln!("harbour: reading the history: {e}");
+            None
+        }
+    };
+    let page = pages::stats_page(latest(&harbour), unix_now());
+    Reply::page(200, &pages::with_history(page, over, history.as_ref()))
 }
 
 /// Now, in seconds since the Unix epoch.

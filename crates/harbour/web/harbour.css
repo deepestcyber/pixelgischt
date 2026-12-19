@@ -358,3 +358,72 @@ article.card > dl.facts + .links {
 article.card > [role="button"] {
   width: 100%;
 }
+
+/* Charts (ADR 43): drawn by harbour as SVG, one axis each, square marks.
+   Teal and orange stay apart for colour-blind eyes too; the reach is
+   squares and the scene a line, so they differ in shape as well. */
+svg.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+svg.chart .grid {
+  stroke: var(--pg-forest);
+  stroke-width: 1;
+  fill: none;
+}
+svg.chart .axis {
+  fill: var(--pg-sage);
+  font-family: "Hack", ui-monospace, monospace;
+  font-size: 9px;
+}
+svg.chart .sent {
+  fill: var(--pg-primary);
+}
+svg.chart .reach {
+  fill: var(--pg-teal);
+}
+svg.chart .scene {
+  stroke: var(--pg-orange);
+  stroke-width: 2;
+  fill: none;
+}
+svg.chart .hit {
+  fill: transparent;
+}
+svg.chart rect:hover {
+  fill: var(--pg-neutral);
+}
+svg.chart .hit:hover {
+  fill: transparent;
+}
+ul.legend {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+  font-size: 0.85em;
+}
+ul.legend li {
+  list-style: none;
+  display: inline-block;
+  margin-right: 1rem;
+}
+ul.legend .key {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.4em;
+  vertical-align: middle;
+}
+ul.legend .key.reach {
+  background: var(--pg-teal);
+}
+ul.legend .key.scene {
+  background: var(--pg-orange);
+  height: var(--pg-line);
+}
+nav.over {
+  display: flex;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}

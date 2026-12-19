@@ -163,6 +163,16 @@ impl Reply {
         }
     }
 
+    /// CSV text.
+    pub(crate) fn csv(body: String) -> Reply {
+        Reply {
+            status: 200,
+            kind: "text/csv; charset=utf-8",
+            body: body.into_bytes(),
+            headers: Vec::new(),
+        }
+    }
+
     /// A PNG file.
     pub(crate) fn png(body: Vec<u8>) -> Reply {
         Reply {

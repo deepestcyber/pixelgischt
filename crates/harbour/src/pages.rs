@@ -9,10 +9,13 @@ use axum::Router;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use pixelgischt::stats::{Stats, Too};
+use pixelgischt::stats::{Ending, Stats, Too};
+use pixelgischt::telemetry::Reach;
 
 use crate::Harbour;
+use crate::chart::{self, Mark, Series};
 use crate::displays::Display;
+use crate::yeoman::{self, History, Over};
 
 /// Pico, unchanged; its version is in its name.
 const PICO: &str = include_str!("../web/pico-2.1.1.min.css");
@@ -92,6 +95,49 @@ pub(crate) struct IndexPage {
 #[template(path = "stats.html")]
 pub(crate) struct StatsPage {
     news: Option<News>,
+    /// The stretch the history looks back over, and the history.
+    over: &'static str,
+    history: Option<HistoryShown>,
+}
+
+/// The history of the installation, ready to show (ADR 43).
+struct HistoryShown {
+    /// The charts, as SVG.
+    sent: String,
+    sailors: String,
+    reach: String,
+    boards: Vec<BoardShown>,
+    voyages: Vec<VoyageShown>,
+    games: Vec<GameShown>,
+}
+
+struct BoardShown {
+    title: &'static str,
+    sailors: Vec<Place>,
+    gangs: Vec<Place>,
+}
+
+struct Place {
+    name: String,
+    gang: Option<String>,
+    pixels: String,
+}
+
+struct VoyageShown {
+    started: String,
+    name: String,
+    display: String,
+    /// How long it ran, or runs.
+    length: String,
+    most: u32,
+    players: u32,
+    ending: &'static str,
+}
+
+struct GameShown {
+    name: String,
+    voyages: u32,
+    length: String,
 }
 
 /// What the captain said last, ready to show.
@@ -201,7 +247,153 @@ pub(crate) fn stats_page(latest: Option<(Arc<Stats>, u64)>, now: u64) -> StatsPa
             })
             .collect(),
     });
-    StatsPage { news }
+    StatsPage {
+        news,
+        over: Over::Hour.name(),
+        history: None,
+    }
+}
+
+/// `page` with `history`, over `over`.
+pub(crate) fn with_history(page: StatsPage, over: Over, history: Option<&History>) -> StatsPage {
+    StatsPage {
+        over: over.name(),
+        history: history.map(history_shown),
+        ..page
+    }
+}
+
+fn history_shown(h: &History) -> HistoryShown {
+    let per_second = |pixels: u64| pixels / h.bucket.max(1);
+    let sent = chart::draw(
+        "Pixels a second the crew sent",
+        "px/s",
+        h.from,
+        h.to,
+        &[Series {
+            label: "pixels a second",
+            class: "sent",
+            mark: Mark::Bars,
+            points: h
+                .sent
+                .iter()
+                .map(|s| (s.start, h.bucket, per_second(s.pixels)))
+                .collect(),
+        }],
+    );
+    let sailors = chart::draw(
+        "Sailors active",
+        "sailors",
+        h.from,
+        h.to,
+        &[Series {
+            label: "sailors",
+            class: "sent",
+            mark: Mark::Bars,
+            points: h
+                .sent
+                .iter()
+                .map(|s| (s.start, h.bucket, u64::from(s.sailors)))
+                .collect(),
+        }],
+    );
+    let reach = chart::draw(
+        "The reach of each sounding beside the scene",
+        "px",
+        h.from,
+        h.to,
+        &[
+            Series {
+                label: "reach, by sounding",
+                class: "reach",
+                mark: Mark::Dots,
+                points: h
+                    .soundings
+                    .iter()
+                    .filter_map(|s| Some((s.at, 0, reached(s.reach?)?)))
+                    .collect(),
+            },
+            Series {
+                label: "scene, the mean of each stretch",
+                class: "scene",
+                mark: Mark::Steps,
+                points: h
+                    .scenes
+                    .iter()
+                    .map(|s| (s.start, h.bucket, s.mean))
+                    .collect(),
+            },
+        ],
+    );
+    let places = |scores: &[yeoman::Score], gangs: bool| -> Vec<Place> {
+        scores
+            .iter()
+            .map(|s| Place {
+                name: if gangs {
+                    s.gang.clone()
+                } else {
+                    s.name.clone()
+                },
+                gang: if gangs { None } else { gang(&s.gang) },
+                pixels: count(s.pixels),
+            })
+            .collect()
+    };
+    let board = |title, board: &yeoman::Board| BoardShown {
+        title,
+        sailors: places(&board.sailors, false),
+        gangs: places(&board.gangs, true),
+    };
+    HistoryShown {
+        sent,
+        sailors,
+        reach,
+        boards: vec![
+            board("The last hour", &h.hour),
+            board("Today", &h.today),
+            board("All time", &h.all),
+        ],
+        voyages: h
+            .voyages
+            .iter()
+            .rev()
+            .map(|v| VoyageShown {
+                started: chart::clock(v.started),
+                name: v.name.clone(),
+                display: v.display.clone(),
+                length: span(v.ended.unwrap_or(h.now).saturating_sub(v.started)),
+                most: v.most,
+                players: v.players,
+                ending: match v.ending {
+                    None if v.ended.is_none() => "playing",
+                    None => "lost with its captain",
+                    Some(e) => match e {
+                        Ending::Over => "played to its end",
+                        Ending::Closed => "closed",
+                        Ending::Restarted => "restarted",
+                        Ending::Failed => "failed",
+                    },
+                },
+            })
+            .collect(),
+        games: h
+            .games
+            .iter()
+            .map(|g| GameShown {
+                name: g.name.clone(),
+                voyages: g.voyages,
+                length: span(g.seconds),
+            })
+            .collect(),
+    }
+}
+
+/// The pixels a reach stands for; none for a sounding without sailors.
+fn reached(reach: Reach) -> Option<u64> {
+    match reach {
+        Reach::Less(n) | Reach::About(n) | Reach::All(n) => Some(n),
+        Reach::Empty => None,
+    }
 }
 
 /// A count, short: 950, 12.3 k, 4.56 M, 7.89 G.
@@ -392,6 +584,127 @@ mod tests {
         assert!(!page.contains("10.0.0.5"));
         let empty = IndexPage { displays: vec![] }.render().unwrap();
         assert!(empty.contains("No display yet."));
+    }
+
+    /// A history of an hour from 06:00 UTC, with what it should show.
+    fn history() -> History {
+        use crate::yeoman::{Board, Played, SceneOver, Score, Sent, Voyage};
+        let from = 1_765_000_800;
+        let score = |name: &str, gang: &str, pixels| Score {
+            name: name.into(),
+            gang: gang.into(),
+            pixels,
+        };
+        let sounded = |at, reach| pixelgischt::stats::Sounded {
+            n: 1,
+            at,
+            display: "hall".into(),
+            threshold: 0.35,
+            steps: vec![],
+            reach,
+            pixels: 2_073_600,
+            rate: 0,
+            sailors: 0,
+        };
+        let voyage = |n, started, ended, ending| Voyage {
+            sailing: "0123456789abcdef".into(),
+            n,
+            game: "pirates".into(),
+            name: "<b>Pirates</b>".into(),
+            source: None,
+            display: "hall".into(),
+            started,
+            ended,
+            ending,
+            most: 2,
+            players: 3,
+        };
+        History {
+            over: Over::Hour,
+            now: from + 3590,
+            from,
+            to: from + 3600,
+            bucket: 60,
+            sent: vec![Sent {
+                start: from + 1800,
+                pixels: 60_000,
+                bytes: 1_200_000,
+                sailors: 3,
+            }],
+            soundings: vec![
+                sounded(from + 600, Some(Reach::About(4000))),
+                // Without sailors: no square.
+                sounded(from + 700, Some(Reach::Empty)),
+            ],
+            scenes: vec![SceneOver {
+                start: from,
+                mean: 2000,
+                highest: 3000,
+            }],
+            hour: Board {
+                sailors: vec![score("anna", "galley", 60_000)],
+                gangs: vec![score("", "galley", 60_000)],
+            },
+            today: Board::default(),
+            all: Board {
+                sailors: vec![score("anna", "galley", 70_000), score("bo", "", 5)],
+                gangs: vec![],
+            },
+            voyages: vec![
+                voyage(1, from + 100, Some(from + 400), Some(Ending::Over)),
+                voyage(2, from + 3000, None, None),
+            ],
+            games: vec![Played {
+                game: "pirates".into(),
+                name: "<b>Pirates</b>".into(),
+                voyages: 2,
+                seconds: 890,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_stats_page_shows_the_history_and_escapes_it() {
+        let page = with_history(stats_page(None, 0), Over::Hour, Some(&history()))
+            .render()
+            .unwrap();
+        for fact in [
+            "No news from the captain yet.",
+            "<strong>The last hour</strong> <a href=\"/stats?over=day\">The last day</a>",
+            // A thousand pixels a second at 06:30.
+            "<title>06:30 UTC: 1.0 k px/s</title>",
+            "<title>06:30 UTC: 3 sailors</title>",
+            "<title>06:10 UTC: 4.0 k px</title>",
+            "<path class=\"scene\"",
+            "<li><span class=\"key reach\"></span>reach, by sounding</li>",
+            "<header>The last hour</header>",
+            "<li>anna <small>of galley</small>: 60.0 k</li>",
+            "<li>galley: 60.0 k</li>",
+            "<header>Today</header>\n<p>Nothing sent.</p>",
+            "<li>bo: 5</li>",
+            "<header>&#60;b&#62;Pirates&#60;/b&#62;</header>",
+            "<dt>Played for</dt><dd>14 min</dd>",
+            // The latest first, the one running so far.
+            "<li>06:50 &#60;b&#62;Pirates&#60;/b&#62; <small>on hall</small>: 9 min, 2 at once, 3 over all, playing</li>",
+            "<li>06:01 &#60;b&#62;Pirates&#60;/b&#62; <small>on hall</small>: 5 min, 2 at once, 3 over all, played to its end</li>",
+            "href=\"/api/stats/history?over=hour\"",
+        ] {
+            assert!(page.contains(fact), "{fact}: {page}");
+        }
+        assert!(!page.contains("<b>Pirates"));
+        // One square: the sounding without sailors has none.
+        assert_eq!(page.matches("<rect class=\"reach\"").count(), 1);
+        let day = with_history(stats_page(None, 0), Over::Day, Some(&history()))
+            .render()
+            .unwrap();
+        assert!(day.contains(
+            "<a href=\"/stats?over=hour\">The last hour</a> <strong>The last day</strong>"
+        ));
+        // Without a history, nothing of it.
+        let none = with_history(stats_page(None, 0), Over::Hour, None)
+            .render()
+            .unwrap();
+        assert!(!none.contains("Over time"));
     }
 
     #[test]

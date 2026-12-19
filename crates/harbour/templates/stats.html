@@ -23,6 +23,75 @@
 <p class="stale">No news for {{ silence }}.</p>
 {%- endif %}
 </article>
+{%- endmatch %}
+{%- if let Some(history) = history %}
+<h2>Over time</h2>
+<nav class="over" aria-label="Stretch of time">
+{%- if over == "hour" %}
+<strong>The last hour</strong> <a href="/stats?over=day">The last day</a>
+{%- else %}
+<a href="/stats?over=hour">The last hour</a> <strong>The last day</strong>
+{%- endif %}
+</nav>
+<article class="card">
+<header>Pixels a second</header>
+{{ history.sent|safe }}
+</article>
+<article class="card">
+<header>Sailors active</header>
+{{ history.sailors|safe }}
+</article>
+<article class="card">
+<header>Reach and scene</header>
+{{ history.reach|safe }}
+<p><small>How many pixels the crew kept recognisable at each sounding, beside the pixels the games asked for each round; where the scene lies above the reach, the fog wins.</small></p>
+</article>
+<h2>Highscore</h2>
+{%- for board in history.boards %}
+<article class="card">
+<header>{{ board.title }}</header>
+{%- if board.sailors.is_empty() %}
+<p>Nothing sent.</p>
+{%- else %}
+<ol class="places">
+{%- for p in board.sailors %}
+<li>{{ p.name }}{% if let Some(gang) = p.gang %} <small>of {{ gang }}</small>{% endif %}: {{ p.pixels }}</li>
+{%- endfor %}
+</ol>
+{%- endif %}
+{%- if !board.gangs.is_empty() %}
+<p><strong>Gangs</strong></p>
+<ol class="places">
+{%- for p in board.gangs %}
+<li>{{ p.name }}: {{ p.pixels }}</li>
+{%- endfor %}
+</ol>
+{%- endif %}
+</article>
+{%- endfor %}
+<h2>Played today</h2>
+{%- for g in history.games %}
+<article class="card">
+<header>{{ g.name }}</header>
+<dl class="facts">
+<dt>Voyages</dt><dd>{{ g.voyages }}</dd>
+<dt>Played for</dt><dd>{{ g.length }}</dd>
+</dl>
+</article>
+{%- else %}
+<p>No game played today.</p>
+{%- endfor %}
+{%- if !history.voyages.is_empty() %}
+<h2>Voyages today</h2>
+<ol class="voyages">
+{%- for v in history.voyages %}
+<li>{{ v.started }} {{ v.name }} <small>on {{ v.display }}</small>: {{ v.length }}, {{ v.most }} at once, {{ v.players }} over all, {{ v.ending }}</li>
+{%- endfor %}
+</ol>
+{%- endif %}
+<p><small>Times in UTC. The same as <a href="/api/stats/history?over={{ over }}">JSON</a>, the minutes as <a href="/api/stats/minutes.csv">CSV</a>.</small></p>
+{%- endif %}
+{%- if let Some(news) = news %}
 <h2>Aboard</h2>
 {%- for s in news.aboard %}
 <article class="card">
@@ -73,5 +142,5 @@
 <p>Nothing sent yet.</p>
 {%- endfor %}
 <p><small>Scene: the pixels a round of what is shown, the lit world weighed by its light. Crew: the pixels a second all sailors send. Reach: how many pixels the crew keeps recognisable on the display, from the last sounding; a scene larger than that fades into the fog. The numbers are what the sailors say. The page renews every 10 s.</small></p>
-{%- endmatch %}
+{%- endif %}
 {% endblock %}

@@ -711,6 +711,10 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     let (status, page) = get(&format!("{base}/stats"), None);
     assert_eq!(status, 200);
     assert!(page.contains("No news from the captain yet."));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let stats = json!({
         "sailing": "0123456789abcdef",
         "version": "0.1.0",
@@ -739,14 +743,18 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
         "numbers": {"scene": 12000, "rate": 1200, "reach": null, "sounded": null, "sailors": 2, "pixels": 2073600},
         "refused": [{"name": "bo", "protocol": 2, "software": "0.2.0", "too": "new", "at": 1_765_000_000u64}],
         "voyages": [{"n": 1, "game": "pirates", "name": "Pixel Pirates", "source": null, "display": "hall",
-            "started": 1_765_000_000u64, "ended": null, "ending": null, "most": 2, "players": 2}],
-        "soundings": [{"n": 1, "at": 1_765_000_000u64, "display": "hall", "threshold": 0.35,
+            "started": now - 100, "ended": null, "ending": null, "most": 2, "players": 2}],
+        "soundings": [{"n": 1, "at": now - 10, "display": "hall", "threshold": 0.35,
             "steps": [{"pixels": 256, "share": 0.9}], "reach": {"less": 256}, "pixels": 2_073_600u64,
             "rate": 40_000, "sailors": 2}]
     });
     // Only gangway may post them.
     assert_eq!(post(&url, None, &stats.to_string()).0, 403);
     assert_eq!(post(&url, Some("wrong"), &stats.to_string()).0, 403);
+    // No history before any captain reported.
+    let history = format!("{base}/api/stats/history");
+    assert_eq!(get(&history, None), (200, "null".to_string()));
+    assert!(!get(&format!("{base}/stats"), None).1.contains("Over time"));
     assert_eq!(post(&url, Some(&session), &stats.to_string()).0, 200);
     // Everyone may see them.
     let (status, body) = get(&url, None);
@@ -769,6 +777,47 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     assert!(page.contains("<header>bo</header>") && page.contains("0.2.0, protocol 2"));
     assert_eq!(shown["refused"][0]["too"], "new");
     assert!(get(&format!("{base}/"), None).1.contains("/stats"));
+    // And over time (ADR 43): the page, the JSON and the minutes as CSV.
+    assert!(page.contains("<h2>Over time</h2>"), "{page}");
+    assert!(
+        page.contains("<li>anna <small>of galley</small>: 5.00 M</li>"),
+        "{page}"
+    );
+    assert!(page.contains("<header>Pixel Pirates</header>"), "{page}");
+    let (status, body) = get(&history, None);
+    assert_eq!(status, 200);
+    let over = json(&body);
+    assert_eq!(
+        (over["over"].as_str(), over["bucket"].as_u64()),
+        (Some("hour"), Some(60))
+    );
+    assert_eq!(over["sent"][0]["pixels"], 5_000_000);
+    assert_eq!(over["all"]["gangs"][0]["gang"], "galley");
+    assert_eq!(over["soundings"][0]["reach"]["less"], 256);
+    assert_eq!(over["voyages"][0]["name"], "Pixel Pirates");
+    let day = json(&get(&format!("{history}?over=day"), None).1);
+    assert_eq!(day["bucket"], 900);
+    assert!(
+        get(&format!("{base}/stats?over=day"), None)
+            .1
+            .contains("<strong>The last day</strong>")
+    );
+    assert_eq!(get(&format!("{history}?over=year"), None).0, 400);
+    let csv = format!("{base}/api/stats/minutes.csv");
+    let (status, body) = get(&csv, None);
+    assert_eq!(status, 200);
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines[0], "minute,display,sailor,gang,pixels,bytes,sessions");
+    assert!(
+        lines[1].ends_with(",hall,anna,galley,5000000,100000000,1"),
+        "{body}"
+    );
+    assert_eq!(
+        get(&format!("{csv}?from=0&to=60"), None).1.lines().count(),
+        1
+    );
+    assert_eq!(get(&format!("{csv}?from=60&to=0"), None).0, 400);
+    assert_eq!(get(&format!("{csv}?from=0&to={}", 8 * 86_400), None).0, 400);
     // What does not fit is turned away, and the last good ones stay.
     let mut bad = stats.clone();
     bad["sailors"][0]["name"] = json!("<script>");

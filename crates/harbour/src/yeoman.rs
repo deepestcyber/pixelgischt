@@ -16,6 +16,7 @@
 //! is kept once.
 
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::Serialize;
 
 use pixelgischt::stats::{Ending, Sounded, Stats};
 
@@ -60,7 +61,7 @@ pub struct Scene {
 }
 
 /// A game played, as the captain last reported it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Voyage {
     pub sailing: String,
     pub n: u64,
@@ -378,6 +379,289 @@ pub fn soundings(
         })
     })?;
     rows.collect()
+}
+
+/// What the crew sent in a stretch of time: from `start`, in seconds
+/// since the Unix epoch, the pixels and bytes, and the sailors active,
+/// each name and gang once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Sent {
+    pub start: u64,
+    pub pixels: u64,
+    pub bytes: u64,
+    pub sailors: u32,
+}
+
+/// Installation `installation`'s minutes from `from` to before `to`, in
+/// seconds since the Unix epoch, summed in stretches of `bucket` seconds
+/// from `from`; stretches without any are left out.
+pub fn sent(
+    db: &Database,
+    installation: Id,
+    from: u64,
+    to: u64,
+    bucket: u64,
+) -> rusqlite::Result<Vec<Sent>> {
+    let connection = db.lock();
+    let mut statement = connection.prepare(
+        "SELECT minute - (minute - ?2) % ?4 AS start, sum(pixels), sum(bytes),
+             count(DISTINCT sailor || char(31) || gang)
+         FROM minutes
+         WHERE installation = ?1 AND minute >= ?2 AND minute < ?3
+         GROUP BY start ORDER BY start",
+    )?;
+    let rows = statement.query_map(
+        params![installation, int(from), int(to), int(bucket.max(1))],
+        |r| {
+            Ok(Sent {
+                start: unsigned(r.get(0)?),
+                pixels: unsigned(r.get(1)?),
+                bytes: unsigned(r.get(2)?),
+                sailors: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+            })
+        },
+    )?;
+    rows.collect()
+}
+
+/// `minutes` as CSV, with a header: minute in seconds since the Unix
+/// epoch, display, sailor, gang, pixels, bytes, sessions.
+pub fn csv(minutes: &[Minute]) -> String {
+    let mut csv = String::from("minute,display,sailor,gang,pixels,bytes,sessions\n");
+    for m in minutes {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            m.minute,
+            quoted(&m.display),
+            quoted(&m.sailor),
+            quoted(&m.gang),
+            m.pixels,
+            m.bytes,
+            m.sessions
+        ));
+    }
+    csv
+}
+
+/// `field` for CSV: quoted when it holds what would break it.
+fn quoted(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+/// A place in a highscore: a sailor name in its gang, or a gang with its
+/// name empty, and the pixels sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Score {
+    pub name: String,
+    pub gang: String,
+    pub pixels: u64,
+}
+
+/// The `limit` sailors, or gangs when `gangs`, that sent the most pixels
+/// on installation `installation` from `from` to before `to`, in seconds
+/// since the Unix epoch, the most first; a sailor apart in each gang, a
+/// sailor in no gang no gang. Who sent nothing has no place.
+pub fn highscore(
+    db: &Database,
+    installation: Id,
+    from: u64,
+    to: u64,
+    gangs: bool,
+    limit: u32,
+) -> rusqlite::Result<Vec<Score>> {
+    let connection = db.lock();
+    let query = if gangs {
+        "SELECT '', gang, sum(pixels) AS sent FROM minutes
+         WHERE installation = ?1 AND minute >= ?2 AND minute < ?3 AND gang != ''
+         GROUP BY gang HAVING sent > 0 ORDER BY sent DESC, gang LIMIT ?4"
+    } else {
+        "SELECT sailor, gang, sum(pixels) AS sent FROM minutes
+         WHERE installation = ?1 AND minute >= ?2 AND minute < ?3
+         GROUP BY sailor, gang HAVING sent > 0 ORDER BY sent DESC, sailor, gang LIMIT ?4"
+    };
+    let mut statement = connection.prepare(query)?;
+    let rows = statement.query_map(params![installation, int(from), int(to), limit], |r| {
+        Ok(Score {
+            name: r.get(0)?,
+            gang: r.get(1)?,
+            pixels: unsigned(r.get(2)?),
+        })
+    })?;
+    rows.collect()
+}
+
+/// The stretch of time a history looks back over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Over {
+    /// The last hour, by the minute.
+    #[default]
+    Hour,
+    /// The last 24 hours, by the quarter hour.
+    Day,
+}
+
+impl Over {
+    /// Its length and the stretch summed for each bar, in seconds.
+    pub fn seconds(self) -> (u64, u64) {
+        match self {
+            Over::Hour => (3600, 60),
+            Over::Day => (86_400, 900),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Over::Hour => "hour",
+            Over::Day => "day",
+        }
+    }
+}
+
+/// Places in each highscore, at most.
+pub const PLACES: u32 = 10;
+
+/// An installation's history (ADR 43): what the crew sent, the reach of
+/// the soundings beside the scene, the highscores and today's voyages.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct History {
+    pub over: Over,
+    /// When it was read, from and to, in seconds since the Unix epoch, and
+    /// the seconds in each of `sent` and `scenes`.
+    pub now: u64,
+    pub from: u64,
+    pub to: u64,
+    pub bucket: u64,
+    pub sent: Vec<Sent>,
+    pub soundings: Vec<Sounded>,
+    pub scenes: Vec<SceneOver>,
+    /// The highscores of the last hour, of today (UTC) and of all time.
+    pub hour: Board,
+    pub today: Board,
+    pub all: Board,
+    /// Today's voyages, the earliest first, and per game how often and
+    /// how long it was played today.
+    pub voyages: Vec<Voyage>,
+    pub games: Vec<Played>,
+}
+
+/// The scene in a stretch: the mean of its minutes and their highest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SceneOver {
+    pub start: u64,
+    pub mean: u64,
+    pub highest: u64,
+}
+
+/// A highscore of sailors and of gangs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Board {
+    pub sailors: Vec<Score>,
+    pub gangs: Vec<Score>,
+}
+
+/// A game, how often and for how many seconds it was played.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Played {
+    pub game: String,
+    pub name: String,
+    pub voyages: u32,
+    pub seconds: u64,
+}
+
+/// Installation `installation`'s history over `over` up to `now`, in
+/// seconds since the Unix epoch.
+pub fn history(db: &Database, installation: Id, over: Over, now: u64) -> rusqlite::Result<History> {
+    let (length, bucket) = over.seconds();
+    // Whole stretches, the last one the one now.
+    let to = now - now % bucket + bucket;
+    let from = to.saturating_sub(length);
+    let board = |from| -> rusqlite::Result<Board> {
+        Ok(Board {
+            sailors: highscore(db, installation, from, u64::MAX, false, PLACES)?,
+            gangs: highscore(db, installation, from, u64::MAX, true, PLACES)?,
+        })
+    };
+    let today = now - now % 86_400;
+    let voyages = voyages(db, installation, today, u64::MAX, now)?;
+    Ok(History {
+        over,
+        now,
+        from,
+        to,
+        bucket,
+        sent: sent(db, installation, from, to, bucket)?,
+        soundings: soundings(db, installation, from, to)?,
+        scenes: scenes_over(&scenes(db, installation, from, to)?, from, bucket),
+        hour: board(minute_of(now).saturating_sub(3600 - 60))?,
+        today: board(today)?,
+        all: board(0)?,
+        games: played(&voyages, now),
+        voyages,
+    })
+}
+
+/// `scenes`, by the minute, in stretches of `bucket` seconds from `from`.
+fn scenes_over(scenes: &[Scene], from: u64, bucket: u64) -> Vec<SceneOver> {
+    let mut over: Vec<(SceneOver, u64)> = Vec::new();
+    for scene in scenes {
+        let start = scene.minute - (scene.minute - from) % bucket;
+        match over.last_mut() {
+            Some((last, minutes)) if last.start == start => {
+                // A running mean over the minutes.
+                last.mean = (last.mean * *minutes + scene.mean) / (*minutes + 1);
+                last.highest = last.highest.max(scene.highest);
+                *minutes += 1;
+            }
+            _ => over.push((
+                SceneOver {
+                    start,
+                    mean: scene.mean,
+                    highest: scene.highest,
+                },
+                1,
+            )),
+        }
+    }
+    over.into_iter().map(|(scene, _)| scene).collect()
+}
+
+/// Per game in `voyages`, how often and how long it was played, the
+/// longest first; one running counts up to `now`.
+fn played(voyages: &[Voyage], now: u64) -> Vec<Played> {
+    let mut games: Vec<Played> = Vec::new();
+    for voyage in voyages {
+        let seconds = voyage.ended.unwrap_or(now).saturating_sub(voyage.started);
+        match games.iter_mut().find(|p| p.game == voyage.game) {
+            Some(game) => {
+                game.voyages += 1;
+                game.seconds += seconds;
+            }
+            None => games.push(Played {
+                game: voyage.game.clone(),
+                name: voyage.name.clone(),
+                voyages: 1,
+                seconds,
+            }),
+        }
+    }
+    games.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.name.cmp(&b.name)));
+    games
+}
+
+/// The installation whose captain reported last, if any did.
+pub fn latest_installation(db: &Database) -> rusqlite::Result<Option<Id>> {
+    db.lock()
+        .query_row(
+            "SELECT installation FROM sailings ORDER BY last DESC, id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
 }
 
 /// The ending of `name`, as kept.
@@ -787,6 +1071,228 @@ mod tests {
         // Another installation's sailing keeps none.
         assert!(!record(&db, foyer, &sounded(SAILING, vec![first]), T + 130).unwrap());
         assert_eq!(soundings(&db, foyer, 0, u64::MAX).unwrap(), []);
+    }
+
+    /// Records `totals` as grown by `pixels` each, at `at`; the sailing's
+    /// counts carry on from the report before.
+    fn grow(db: &Database, installation: Id, sailing: &str, at: u64, totals: &[(&str, &str, u64)]) {
+        let totals = totals
+            .iter()
+            .map(|&(name, gang, pixels)| total("wall", name, gang, pixels, 1))
+            .collect();
+        assert!(record(db, installation, &report(sailing, totals, 0), at).unwrap());
+    }
+
+    #[test]
+    fn what_was_sent_is_summed_by_its_stretch_with_the_sailors_active() {
+        let (db, hall, foyer) = db();
+        // Minute 0: anna 10 and bo 20; minute 1: anna 15 more, bo in a
+        // gang 5; minute 3: anna again.
+        grow(&db, hall, SAILING, T, &[("anna", "", 10), ("bo", "", 20)]);
+        grow(
+            &db,
+            hall,
+            SAILING,
+            T + 60,
+            &[("anna", "", 25), ("bo", "", 20), ("bo", "galley", 5)],
+        );
+        grow(&db, hall, SAILING, T + 180, &[("anna", "", 26)]);
+        let by_minute = sent(&db, hall, T, T + 240, 60).unwrap();
+        let rows: Vec<_> = by_minute
+            .iter()
+            .map(|s| (s.start - T, s.pixels, s.sailors))
+            .collect();
+        // A minute without pixels is not there; bo came as a sailor of
+        // no growth in minute 1.
+        assert_eq!(rows, [(0, 30, 2), (60, 20, 3), (180, 1, 1)]);
+        assert_eq!(by_minute[0].bytes, 600);
+        let by_two = sent(&db, hall, T, T + 240, 120).unwrap();
+        let rows: Vec<_> = by_two
+            .iter()
+            .map(|s| (s.start - T, s.pixels, s.sailors))
+            .collect();
+        assert_eq!(rows, [(0, 50, 3), (120, 1, 1)]);
+        assert_eq!(sent(&db, hall, T + 60, T + 120, 60).unwrap().len(), 1);
+        assert_eq!(sent(&db, foyer, T, T + 240, 60).unwrap(), []);
+    }
+
+    #[test]
+    fn the_highscore_ranks_sailors_in_their_gangs_and_gangs() {
+        let (db, hall, _) = db();
+        grow(
+            &db,
+            hall,
+            SAILING,
+            T,
+            &[
+                ("anna", "", 10),
+                ("bo", "galley", 30),
+                ("cy", "galley", 5),
+                ("bo", "", 7),
+            ],
+        );
+        grow(
+            &db,
+            hall,
+            SAILING,
+            T + 60,
+            &[
+                ("anna", "", 50),
+                ("bo", "galley", 30),
+                ("cy", "galley", 5),
+                ("bo", "", 7),
+                ("dee", "deck", 1),
+            ],
+        );
+        let score = |name: &str, gang: &str, pixels| Score {
+            name: name.into(),
+            gang: gang.into(),
+            pixels,
+        };
+        assert_eq!(
+            highscore(&db, hall, 0, u64::MAX, false, 10).unwrap(),
+            [
+                score("anna", "", 50),
+                score("bo", "galley", 30),
+                score("bo", "", 7),
+                score("cy", "galley", 5),
+                score("dee", "deck", 1),
+            ]
+        );
+        assert_eq!(
+            highscore(&db, hall, 0, u64::MAX, false, 2).unwrap().len(),
+            2
+        );
+        // Logged in, but sent nothing since: no place.
+        grow(&db, hall, "fedcba9876543210", T + 120, &[("anna", "", 0)]);
+        assert_eq!(
+            highscore(&db, hall, T + 120, u64::MAX, false, 10).unwrap(),
+            []
+        );
+        assert_eq!(
+            highscore(&db, hall, 0, u64::MAX, true, 10).unwrap(),
+            [score("", "galley", 35), score("", "deck", 1)]
+        );
+        // Only the stretch asked for.
+        assert_eq!(
+            highscore(&db, hall, T + 60, u64::MAX, false, 1).unwrap(),
+            [score("anna", "", 40)]
+        );
+    }
+
+    #[test]
+    fn a_history_brings_it_all_over_its_stretch() {
+        let (db, hall, _) = db();
+        let now = T + 3600 * 2 + 30;
+        // Yesterday, an hour ago and now.
+        grow(&db, hall, SAILING, now - 86_400, &[("anna", "", 100)]);
+        grow(
+            &db,
+            hall,
+            SAILING,
+            now - 3600,
+            &[("anna", "", 110), ("bo", "galley", 4)],
+        );
+        grow(
+            &db,
+            hall,
+            SAILING,
+            now,
+            &[("anna", "", 111), ("bo", "galley", 4)],
+        );
+        let started = now - now % 86_400 + 60;
+        let stats = Stats {
+            voyages: vec![
+                voyage(1, started, Some((started + 100, Ending::Over))),
+                voyage(2, started + 200, None),
+            ],
+            soundings: vec![sounding(1, now - 10, "wall", 1)],
+            numbers: Numbers {
+                scene: 900,
+                ..Numbers::default()
+            },
+            ..report(SAILING, vec![], 900)
+        };
+        assert!(record(&db, hall, &stats, now).unwrap());
+        let hour = history(&db, hall, Over::Hour, now).unwrap();
+        assert_eq!((hour.to, hour.bucket), (minute_of(now) + 60, 60));
+        assert_eq!(hour.from, hour.to - 3600);
+        // An hour ago is just outside.
+        assert_eq!(hour.sent.iter().map(|s| s.pixels).collect::<Vec<_>>(), [1]);
+        assert_eq!(hour.soundings.len(), 1);
+        assert_eq!(
+            hour.scenes,
+            [SceneOver {
+                start: minute_of(now),
+                // With the report of scene 0 that grew the counts.
+                mean: 450,
+                highest: 900
+            }]
+        );
+        assert_eq!(hour.hour.sailors.len(), 1);
+        assert_eq!(hour.all.sailors[0].pixels, 111);
+        assert_eq!(hour.all.gangs[0].gang, "galley");
+        assert_eq!(hour.voyages.len(), 2);
+        assert_eq!(
+            hour.games,
+            [Played {
+                game: "anna/games/pirates@0123456".into(),
+                name: "Pixel Pirates".into(),
+                voyages: 2,
+                // 100 s, and the one running so far.
+                seconds: 100 + (now - started - 200),
+            }]
+        );
+        let day = history(&db, hall, Over::Day, now).unwrap();
+        assert_eq!(day.bucket, 900);
+        assert_eq!(day.sent.iter().map(|s| s.pixels).sum::<u64>(), 15);
+        let json = serde_json::to_string(&day).unwrap();
+        assert!(json.starts_with(r#"{"over":"day","now":"#), "{json}");
+    }
+
+    #[test]
+    fn the_scene_over_a_stretch_is_the_mean_of_its_minutes() {
+        let scene = |minute, mean, highest| Scene {
+            minute,
+            display: "wall".into(),
+            mean,
+            highest,
+        };
+        let over = scenes_over(
+            &[
+                scene(T, 100, 150),
+                scene(T + 60, 200, 400),
+                scene(T + 900, 50, 50),
+            ],
+            T,
+            900,
+        );
+        assert_eq!(
+            over,
+            [
+                SceneOver {
+                    start: T,
+                    mean: 150,
+                    highest: 400
+                },
+                SceneOver {
+                    start: T + 900,
+                    mean: 50,
+                    highest: 50
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_installation_that_reported_last_is_found() {
+        let (db, hall, foyer) = db();
+        assert_eq!(latest_installation(&db).unwrap(), None);
+        grow(&db, hall, SAILING, T, &[]);
+        grow(&db, foyer, "fedcba9876543210", T + 5, &[]);
+        assert_eq!(latest_installation(&db).unwrap(), Some(foyer));
+        grow(&db, hall, SAILING, T + 10, &[]);
+        assert_eq!(latest_installation(&db).unwrap(), Some(hall));
     }
 
     #[test]

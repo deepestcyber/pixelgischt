@@ -31,7 +31,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | yeoman in harbour: sailings, minutes, the captain's counts | done |
 | 3 | Voyages: the games played, reported and kept | done |
 | 4 | Soundings: each one reported and kept | done |
-| 5 | The public page: throughput, sailors active, reach, highscore, voyages | open |
+| 5 | The public page: throughput, sailors active, reach, highscore, voyages | done |
 | 6 | Expeditions and strikes in the office | open |
 | 7 | Docs, changelog, a check with many sailors on drydock | open |
 
@@ -172,7 +172,7 @@ reads them by when they were taken.
 
 ## 5. The public page: throughput, sailors active, reach, highscore, voyages
 
-Status: open
+Status: done
 
 Goal: anyone sees on the installation's page what was drawn and played.
 
@@ -187,6 +187,27 @@ Goal: anyone sees on the installation's page what was drawn and played.
 - Mobile first and in harbour's pixel style.
 - Tests: the queries on a known set of minutes, soundings and voyages;
   the page and its JSON; a check in a browser.
+
+Done, but for the expeditions, which come with part 6. `/stats` shows,
+below what came last, the history of the installation shown: the one
+whose statistics came last, else the one whose captain reported last
+(`yeoman::latest_installation`), as harbour has one public page for
+all. `?over=hour` (by the minute) or `?over=day` (by the quarter hour)
+choose the stretch through two links, no script. harbour's module
+`chart` draws the charts as SVG: one axis each, the top a round
+number, bars for the pixels a second and the sailors active, squares
+for the reach of each sounding and a line in steps for the scene's
+mean, teal and orange (apart for colour-blind eyes, checked with the
+dataviz validator; they differ in shape as well), a legend for two
+series, a `<title>` on each mark to tell its value. `yeoman::history`
+gathers them with the highscores (`yeoman::highscore`, 10 places,
+sailors in their gangs and gangs; who sent nothing has no place) of the
+last hour, today (UTC) and all time, today's voyages and per game how
+often and how long. `/api/stats/history` gives the same as JSON, and
+`/api/stats/minutes.csv` the minutes for a stretch of a week at most.
+Checked in Chromium at a phone's width, with a day of six sailors
+seeded in a scratch database: the top values first ran off the left
+edge and the scene's steps broke apart; both fixed.
 
 ## 6. Expeditions and strikes in the office
 
