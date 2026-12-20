@@ -39,6 +39,9 @@
 <header>Sailors</header>
 <p>Sailors follow the captain with</p>
 <p><code>sailor --harbour {{ sailors }}</code></p>
+{%- if let Some(short) = short %}
+<p>As the default installation, also with <code>sailor{{ short }}</code>.</p>
+{%- endif %}
 <p>{% match address %}{% when Some(address) %}It takes them at <code>{{ address }}</code>.{% when None %}The captain has not said where it takes them yet.{% endmatch %}</p>
 </article>
 <article class="card">

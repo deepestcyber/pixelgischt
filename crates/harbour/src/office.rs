@@ -1575,6 +1575,10 @@ struct InstallationPage<'a> {
     max_key_name: usize,
     /// The URL sailors follow the captain with.
     sailors: String,
+    /// For the default installation, what sailors follow it with in
+    /// short: harbour's address, empty on the default harbour, where a
+    /// sailor needs none (ADR 46); none for another installation.
+    short: Option<String>,
     /// Where the captain said it takes sailors.
     address: Option<String>,
     displays: Vec<displays::Display>,
@@ -1719,6 +1723,17 @@ fn installation_page(
         key_name,
         max_key_name: installations::MAX_KEY_NAME,
         sailors: format!("{origin}/api/crew/{name}"),
+        short: match installations::default(db) {
+            Ok(Some(default)) if default == id => {
+                Some(if origin == pixelgischt::login::DEFAULT_HARBOUR {
+                    String::new()
+                } else {
+                    format!(" --harbour {origin}")
+                })
+            }
+            Ok(_) => None,
+            Err(e) => return trouble(e),
+        },
         address,
         displays,
         fields: shown.fields,

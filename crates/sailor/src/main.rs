@@ -27,7 +27,7 @@ use sailor::output::{self, Aim, MAX_BACKOFF, MIN_BACKOFF, Tally};
 use sailor::watch::Lateness;
 
 fn main() -> anyhow::Result<()> {
-    let config = Config::parse();
+    let config = Config::parse().settled();
     if let Some(url) = &config.harbour {
         follow(&config, &Course::Harbour(Harbour::new(url)));
     }

@@ -21,6 +21,11 @@ in.
 - sailors: draw their share of the sprites on the display over a wired
   LAN, find their captain through harbour and log in over TLS, pinning
   its key.
+- Captains and sailors use `https://pg.deepcyber.de` unless told
+  otherwise: `sailor --name NAME` follows the installation its admins
+  chose as the default, `--harbour URL` without a path that harbour's
+  default; `captain --no-harbour`, or `--display`, `--game` or
+  `--figurehead`, runs a captain without harbour.
 - helm: runs one game, written in Luau, in a sandbox with limits on time
   and memory; each game says in its manifest what it is, how many it
   seats, its settings, its controller and its tick rate.

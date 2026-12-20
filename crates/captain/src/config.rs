@@ -1,7 +1,9 @@
-//! Command line options. With `--harbour`, the displays, the games and the
-//! figurehead come from harbour, where admins enter them (ADR 30, ADR 32);
-//! without, for development, from `--display`, `--game` and
-//! `--figurehead`. With `--dev`, they come from those options too, and the
+//! Command line options. With harbour, `https://pg.deepcyber.de` unless
+//! `--harbour` names another (ADR 46), the displays, the games and the
+//! figurehead come from harbour, where admins enter them (ADR 30, ADR 32).
+//! Without, for development, from `--display`, `--game` and
+//! `--figurehead`, which like `--no-harbour` run the captain without
+//! harbour. With `--dev`, they come from those options too, and the
 //! phones find the captain through a dev route on harbour (ADR 42).
 
 use std::collections::BTreeSet;
@@ -9,23 +11,23 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use crate::places::{self, Os};
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use pixelgischt::display::{check_address, check_name};
 
 /// Runs a game and directs the sailors that draw it.
 #[derive(Debug, PartialEq, Parser)]
-#[command(version, group(ArgGroup::new("phones").args(["harbour", "dev"])))]
+#[command(version)]
 pub struct Config {
     /// A Pixelflut display by name, as NAME=HOST:PORT, HOST an IP address
     /// (IPv6 in brackets) or a name; repeat for several. Only without
     /// harbour, which has the displays otherwise. The crew draws on one at
     /// a time, the first at start; the name is the one on the display's QR
     /// code. The captain asks the display for its size and hands the
-    /// address that answered to the sailors.
+    /// address that answered to the sailors. By default
+    /// drydock=127.0.0.1:1337.
     #[arg(
         long = "display",
         value_name = "NAME=HOST:PORT",
-        default_value = "drydock=127.0.0.1:1337",
         value_parser = display,
         conflicts_with = "harbour"
     )]
@@ -54,12 +56,7 @@ pub struct Config {
     /// `~/.cache` without that variable; on macOS
     /// `~/Library/Caches/pixelgischt/games`, on Windows
     /// `%LOCALAPPDATA%\pixelgischt\games`.
-    #[arg(
-        long,
-        value_name = "DIRECTORY",
-        requires = "harbour",
-        conflicts_with = "dev"
-    )]
+    #[arg(long, value_name = "DIRECTORY", conflicts_with_all = ["dev", "no_harbour", "displays", "games", "figurehead"])]
     pub cache: Option<PathBuf>,
 
     /// The most the games' cache may hold, in MiB (ADR 44): past it, the
@@ -69,8 +66,7 @@ pub struct Config {
         long,
         value_name = "MIB",
         default_value_t = DEFAULT_CACHE_LIMIT,
-        requires = "harbour",
-        conflicts_with = "dev"
+        conflicts_with_all = ["dev", "no_harbour", "displays", "games", "figurehead"]
     )]
     pub cache_limit: u64,
 
@@ -83,23 +79,29 @@ pub struct Config {
     #[arg(long, value_name = "HOST:PORT", default_value = "127.0.0.1:1341")]
     pub input: String,
 
-    /// harbour's URL, such as `https://harbour.example.org`: with it, the
+    /// harbour's URL, by default https://pg.deepcyber.de (ADR 46): the
     /// captain holds the players' phones, which find it through harbour,
-    /// and logs in there with its key. Without it, players play only
-    /// through the input port. Over HTTPS, but on this host.
-    #[arg(long, value_name = "URL", value_parser = harbour_url)]
+    /// and logs in there with its key, which an admin entered for its
+    /// installation. Over HTTPS, but on this host.
+    #[arg(long, value_name = "URL", value_parser = harbour_url, conflicts_with = "dev")]
     pub harbour: Option<String>,
+
+    /// Run without harbour: players play only through the input port, on
+    /// the displays and games of --display, --game and --figurehead, which
+    /// run it without harbour too.
+    #[arg(long, conflicts_with_all = ["harbour", "dev"])]
+    pub no_harbour: bool,
 
     /// Where sailors reach the captain in the LAN, as HOST:PORT, which
     /// harbour tells them. By default the address of the route to harbour,
     /// IPv6 first, with the port of --listen.
-    #[arg(long, value_name = "HOST:PORT", value_parser = announced, requires = "harbour",
-        conflicts_with = "dev")]
+    #[arg(long, value_name = "HOST:PORT", value_parser = announced,
+        conflicts_with_all = ["dev", "no_harbour", "displays", "games", "figurehead"])]
     pub announce: Option<String>,
 
     /// Where phones reach the captain in the LAN. By default the host of
     /// --announce, or in dev mode the address of the route to harbour.
-    #[arg(long, value_name = "IP", value_parser = phones, requires = "phones")]
+    #[arg(long, value_name = "IP", value_parser = phones, conflicts_with = "no_harbour")]
     pub announce_phones: Option<IpAddr>,
 
     /// Dev mode (ADR 42), for writing games: harbour's URL, such as
@@ -205,7 +207,38 @@ pub const DEFAULT_CACHE_LIMIT: u64 = 1024;
 /// The games on offer where none are given.
 const DEFAULT_GAMES: [&str; 3] = ["games/tracer", "games/pirates", "games/irrpixel"];
 
+/// The display where none is given.
+const DEFAULT_DISPLAY: (&str, &str) = ("drydock", "127.0.0.1:1337");
+
 impl Config {
+    /// The options with the defaults that depend on others (ADR 46): the
+    /// default harbour, unless `--no-harbour`, `--dev`, `--display`,
+    /// `--game` or `--figurehead` run the captain without; the default
+    /// display without harbour. The phones' address is refused without
+    /// harbour or dev mode.
+    pub fn settled(mut self) -> Result<Config, String> {
+        let local = self.no_harbour
+            || !self.displays.is_empty()
+            || !self.games.is_empty()
+            || self.figurehead.is_some();
+        if self.harbour.is_none() && self.dev.is_none() && !local {
+            self.harbour = Some(pixelgischt::login::DEFAULT_HARBOUR.to_string());
+        }
+        if self.harbour.is_none() {
+            if self.displays.is_empty() {
+                self.displays = vec![(DEFAULT_DISPLAY.0.into(), DEFAULT_DISPLAY.1.into())];
+            }
+            if self.announce_phones.is_some() && self.dev.is_none() {
+                return Err(
+                    "--announce-phones is only for a captain with harbour or in dev \
+                     mode; --display, --game and --figurehead run it without harbour"
+                        .into(),
+                );
+            }
+        }
+        Ok(self)
+    }
+
     /// How soundings go, as the options say.
     pub fn soundings(&self) -> crate::sounding::Rules {
         crate::sounding::Rules {
@@ -309,8 +342,57 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
-    fn parse(args: &[&str]) -> Result<Config, clap::Error> {
+    /// The options settled; a refusal of either kind as an error.
+    fn parse(args: &[&str]) -> Result<Config, String> {
         Config::try_parse_from(std::iter::once("captain").chain(args.iter().copied()))
+            .map_err(|e| e.to_string())?
+            .settled()
+    }
+
+    #[test]
+    fn harbour_is_pg_deepcyber_de_unless_told_otherwise() {
+        let config = parse(&[]).unwrap();
+        assert_eq!(config.harbour.as_deref(), Some("https://pg.deepcyber.de"));
+        assert!(config.displays.is_empty());
+        assert_eq!(config.listen(), "[::]:1339");
+        // The rest of an installation's captain needs no --harbour.
+        let config = parse(&["--announce", "10.0.0.5:1339", "--cache", "/var/c"]).unwrap();
+        assert_eq!(config.harbour.as_deref(), Some("https://pg.deepcyber.de"));
+        // Without harbour: asked for, or by the options for it.
+        for local in [
+            &["--no-harbour"][..],
+            &["--game", "games/tracer"],
+            &["--figurehead", "games/tracer"],
+            &["--display", "wall=wall:1"],
+        ] {
+            let config = parse(local).unwrap();
+            assert_eq!(config.harbour, None, "{local:?}");
+            assert_eq!(config.listen(), "127.0.0.1:1339", "{local:?}");
+            assert!(!config.displays.is_empty(), "{local:?}");
+        }
+        // Dev mode has its harbour for the phones only.
+        let dev = parse(&["--dev", "https://h.example"]).unwrap();
+        assert_eq!(
+            (dev.harbour, dev.dev.as_deref()),
+            (None, Some("https://h.example"))
+        );
+        // Not both.
+        assert!(parse(&["--no-harbour", "--harbour", "https://h.example"]).is_err());
+        assert!(parse(&["--no-harbour", "--dev", "https://h.example"]).is_err());
+        // What only harbour's captain takes.
+        for wrong in [
+            &["--no-harbour", "--announce", "10.0.0.5:1339"][..],
+            &["--game", "g", "--cache", "/var/c"],
+            &["--display", "a=b:1", "--cache-limit", "64"],
+            &["--no-harbour", "--announce-phones", "10.0.0.5"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+        let refused = parse(&["--game", "g", "--announce-phones", "10.0.0.5"]).unwrap_err();
+        assert!(
+            refused.contains("only for a captain with harbour or in dev mode"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -335,8 +417,8 @@ mod tests {
     }
 
     #[test]
-    fn defaults_fit_drydock() {
-        let config = parse(&[]).unwrap();
+    fn without_harbour_the_defaults_fit_drydock() {
+        let config = parse(&["--no-harbour"]).unwrap();
         assert_eq!(
             config.displays,
             [("drydock".to_string(), "127.0.0.1:1337".to_string())]
@@ -407,6 +489,7 @@ mod tests {
                 cache_limit: DEFAULT_CACHE_LIMIT,
                 input: "0.0.0.0:3".into(),
                 harbour: None,
+                no_harbour: false,
                 announce: None,
                 announce_phones: None,
                 dev: None,
@@ -429,7 +512,7 @@ mod tests {
             Some(Command::Key)
         );
         // No trace unless asked for.
-        assert_eq!(parse(&[]).unwrap().trace, None);
+        assert_eq!(parse(&["--no-harbour"]).unwrap().trace, None);
         let harboured = parse(&[
             "--harbour",
             "https://h.example",
@@ -474,8 +557,8 @@ mod tests {
             ])
             .is_err()
         );
-        // The phones' address wants one of them.
-        assert!(parse(&["--announce-phones", "192.168.1.5"]).is_err());
+        // The phones' address wants harbour or dev mode.
+        assert!(parse(&["--no-harbour", "--announce-phones", "192.168.1.5"]).is_err());
         // What only an installation's captain has.
         assert!(parse(&["--dev", "https://h.example", "--announce", "10.0.0.1:1339"]).is_err());
         assert!(parse(&["--dev", "https://h.example", "--cache", "/var/cache"]).is_err());
@@ -493,7 +576,12 @@ mod tests {
                 .listen(),
             "10.0.0.5:2"
         );
-        assert_eq!(parse(&["--listen", "[::]:2"]).unwrap().listen(), "[::]:2");
+        assert_eq!(
+            parse(&["--no-harbour", "--listen", "[::]:2"])
+                .unwrap()
+                .listen(),
+            "[::]:2"
+        );
     }
 
     #[test]
@@ -531,8 +619,8 @@ mod tests {
             );
         }
         // Only with harbour, which tells them.
-        assert!(parse(&["--announce", "10.0.0.5:1339"]).is_err());
-        assert!(parse(&["--announce-phones", "10.0.0.5"]).is_err());
+        assert!(parse(&["--no-harbour", "--announce", "10.0.0.5:1339"]).is_err());
+        assert!(parse(&["--no-harbour", "--announce-phones", "10.0.0.5"]).is_err());
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -615,7 +703,7 @@ mod tests {
         let config = parse(&[&harbour[..], &["--cache", "/var/cache/games"][..]].concat()).unwrap();
         assert_eq!(config.cache().unwrap(), PathBuf::from("/var/cache/games"));
         // Only with harbour, whose games it keeps.
-        assert!(parse(&["--cache", "/var/cache/games"]).is_err());
+        assert!(parse(&["--no-harbour", "--cache", "/var/cache/games"]).is_err());
     }
 
     #[test]
@@ -628,7 +716,7 @@ mod tests {
         let config = parse(&[&harbour[..], &["--cache-limit", "0"][..]].concat()).unwrap();
         assert_eq!(config.cache_limit(), None);
         // Only with harbour, whose games it keeps; a number of MiB.
-        assert!(parse(&["--cache-limit", "64"]).is_err());
+        assert!(parse(&["--no-harbour", "--cache-limit", "64"]).is_err());
         assert!(parse(&[&harbour[..], &["--cache-limit", "-1"][..]].concat()).is_err());
         assert!(parse(&[&harbour[..], &["--cache-limit", "1G"][..]].concat()).is_err());
     }

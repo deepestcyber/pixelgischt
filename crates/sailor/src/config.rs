@@ -16,7 +16,7 @@ pub struct Config {
     #[arg(
         long = "sprite",
         value_name = "FILE@X,Y",
-        required_unless_present_any = ["captain", "harbour"],
+        requires = "display",
         conflicts_with_all = ["captain", "harbour"]
     )]
     pub sprites: Vec<Placement>,
@@ -25,7 +25,7 @@ pub struct Config {
     #[arg(
         long,
         value_name = "HOST:PORT",
-        required_unless_present_any = ["captain", "harbour"],
+        requires = "sprites",
         conflicts_with_all = ["captain", "harbour"]
     )]
     pub display: Option<String>,
@@ -34,6 +34,9 @@ pub struct Config {
     /// `https://harbour.example.org/api/crew/hall`: harbour says where the
     /// captain is and the pin of its key, before each login, so the sailor
     /// follows the captain wherever it goes. Talks to the captain over TLS.
+    /// Harbour's address alone follows the installation its admins chose
+    /// as the default (ADR 46). Without this, --captain or --display, the
+    /// default installation of https://pg.deepcyber.de.
     #[arg(
         long,
         value_name = "URL",
@@ -173,9 +176,35 @@ fn parse_velocity(value: &str) -> Result<(f64, f64), String> {
     Ok((number(x)?, number(y)?))
 }
 
-/// harbour's URL, over HTTPS but on this host.
+/// harbour's URL, over HTTPS but on this host; harbour's address alone,
+/// without a path, stands for its default installation's crew (ADR 46).
 fn harbour_url(url: &str) -> Result<String, String> {
-    pixelgischt::login::check_harbour_url(url).map(|()| url.to_string())
+    pixelgischt::login::check_harbour_url(url)?;
+    Ok(crew_url(url))
+}
+
+/// The crew's URL of `url`: as given with a path, else its default
+/// installation's, `/api/crew`.
+fn crew_url(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let path = rest.find('/').map_or("", |at| &rest[at..]);
+    if path.trim_end_matches('/').is_empty() {
+        format!("{}/api/crew", url.trim_end_matches('/'))
+    } else {
+        url.to_string()
+    }
+}
+
+impl Config {
+    /// The options with the defaults that depend on others: a sailor told
+    /// neither a captain nor a display follows the default installation
+    /// of the default harbour (ADR 46).
+    pub fn settled(mut self) -> Config {
+        if self.harbour.is_none() && self.captain.is_none() && self.display.is_none() {
+            self.harbour = Some(crew_url(pixelgischt::login::DEFAULT_HARBOUR));
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -185,6 +214,44 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::try_parse_from(std::iter::once("sailor").chain(args.iter().copied()))
+            .map(Config::settled)
+    }
+
+    #[test]
+    fn without_a_course_the_default_installation_of_pg_deepcyber_de() {
+        let config = parse(&["--name", "deck"]).unwrap();
+        assert_eq!(
+            config.harbour.as_deref(),
+            Some("https://pg.deepcyber.de/api/crew")
+        );
+        assert_eq!(config.name, "deck");
+        assert_eq!(
+            parse(&[]).unwrap().harbour.as_deref(),
+            Some("https://pg.deepcyber.de/api/crew")
+        );
+        // A gang and the rest go with it.
+        assert!(parse(&["--gang", "galley", "--connections", "4"]).is_ok());
+    }
+
+    #[test]
+    fn harbours_address_alone_follows_its_default_installation() {
+        for (given, followed) in [
+            ("https://h.example", "https://h.example/api/crew"),
+            ("https://h.example/", "https://h.example/api/crew"),
+            ("https://h.example:8443", "https://h.example:8443/api/crew"),
+            ("http://127.0.0.1:8787", "http://127.0.0.1:8787/api/crew"),
+            (
+                "https://h.example/api/crew/hall",
+                "https://h.example/api/crew/hall",
+            ),
+            ("https://h.example/api/crew", "https://h.example/api/crew"),
+        ] {
+            assert_eq!(
+                parse(&["--harbour", given]).unwrap().harbour.as_deref(),
+                Some(followed),
+                "{given}"
+            );
+        }
     }
 
     fn placement(path: &str, x: i32, y: i32) -> Placement {
@@ -241,6 +308,7 @@ mod tests {
     #[test]
     fn display_is_required_and_connections_default_to_one() {
         assert!(parse(&["--sprite", "a.png@0,0"]).is_err());
+        assert!(parse(&["--display", "d:1"]).is_err());
         let config = parse(&["--sprite", "a.png@0,0", "--display", "wall.example:1234"]).unwrap();
         assert_eq!(config.display.as_deref(), Some("wall.example:1234"));
         assert_eq!(config.connections, 1);

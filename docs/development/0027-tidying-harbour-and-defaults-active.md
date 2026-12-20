@@ -24,7 +24,7 @@ URLs, pages or the database beyond the usual migration.
 | 5 | The last player leaving ends the game at once | done |
 | 6 | ADR: the default harbour and the default installation | done |
 | 7 | harbour: a default installation | done |
-| 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
+| 8 | Captain and sailor: `https://pg.deepcyber.de` by default | done |
 | 9 | Removing installations | open |
 | 10 | Remove the WebRTC prototype | open |
 | 11 | Docs, changelog, a check | open |
@@ -248,7 +248,7 @@ change.
 
 ## 8. Captain and sailor: `https://pg.deepcyber.de` by default
 
-Status: open
+Status: done
 
 As the ADR of part 6 decides:
 
@@ -261,6 +261,29 @@ As the ADR of part 6 decides:
   the same).
 - Tests: the defaults in the command line parsing; the sailor's URL
   without a path goes to `/api/crew`; the captain without harbour.
+
+Done. `pixelgischt::login::DEFAULT_HARBOUR` holds the address.
+
+- The sailor: `--display` and `--sprite` need each other instead of
+  being needed; `Config::settled` gives a sailor without a course the
+  default harbour's `/api/crew`, and a `--harbour` without a path gets
+  `/api/crew` added. harbour's 404 with its reason reaches the sailor's
+  log as before, and it tries again.
+- The captain: `--no-harbour` is new; `--display` lost its default
+  value, so that it counts as given only when given, and `settled` puts
+  `drydock=127.0.0.1:1337` back without harbour. `--announce`, `--cache`
+  and `--cache-limit` conflict with what runs the captain without
+  harbour, in place of requiring `--harbour`; `--announce-phones` wants
+  harbour or dev mode, checked in `settled`, and refused with clap's
+  usage error in `main`. The message when harbour does not know the key
+  already said to have an admin register it, with the key.
+- The NixOS modules: the captain's and each sailor's `harbour` default
+  to `https://pg.deepcyber.de`.
+- The installation's page in the office shows the short way for the
+  default installation: `sailor --harbour ORIGIN`, or `sailor` alone on
+  the default harbour.
+- Nothing that starts a captain or sailor in tests or shipyard reaches
+  the default: all name `--dev`, `--game`, `--captain` or a harbour.
 
 ## 9. Removing installations
 

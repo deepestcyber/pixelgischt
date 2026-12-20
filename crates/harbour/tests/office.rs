@@ -471,6 +471,20 @@ fn sailors_naming_no_installation_follow_the_default() {
         "{}",
         home()
     );
+    // Its page says the short way; the other's does not.
+    let page = |name: &str| {
+        get(
+            &format!("{base}/admin/installations/{name}"),
+            Some(&session),
+        )
+        .body
+    };
+    assert!(
+        page("hall").contains(&format!("also with <code>sailor --harbour {base}</code>")),
+        "{}",
+        page("hall")
+    );
+    assert!(!page("foyer").contains("As the default installation"));
     // Unknown: nothing changes.
     assert_eq!(choose("attic").status, 400);
     assert_eq!(crew().status, 200);
