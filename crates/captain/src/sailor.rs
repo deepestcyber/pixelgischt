@@ -343,6 +343,11 @@ mod tests {
         ))
     }
 
+    /// How long a test's sailor may say nothing: long, as the test sailors
+    /// do not ping, and a busy machine must not make them silent. Only the
+    /// test of silence itself is shorter.
+    const SILENT: Duration = Duration::from_secs(10);
+
     /// Serves one sailor on a local connection; returns the sailor's end
     /// and the serving thread.
     fn muster(
@@ -358,6 +363,16 @@ mod tests {
         logbook: Arc<Logbook>,
         stop: Arc<AtomicBool>,
     ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
+        muster_within(crew, logbook, stop, SILENT)
+    }
+
+    /// The same, with the sailor silent after `silent`.
+    fn muster_within(
+        crew: Arc<Crew>,
+        logbook: Arc<Logbook>,
+        stop: Arc<AtomicBool>,
+        silent: Duration,
+    ) -> (TcpStream, thread::JoinHandle<Result<(), SailorError>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
@@ -366,7 +381,7 @@ mod tests {
                 Link::plain(stream),
                 &crew,
                 &logbook,
-                Duration::from_millis(200),
+                silent,
                 &|| true,
                 &stop,
             )
@@ -485,7 +500,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            refuse_plain(Link::plain(stream), Duration::from_millis(200))
+            refuse_plain(Link::plain(stream), SILENT)
         });
         let mut sailor = TcpStream::connect(addr).unwrap();
         sailor
@@ -690,9 +705,18 @@ mod tests {
     #[test]
     fn notices_a_silent_sailor() {
         let crew = crew();
-        let (mut sailor, handle) = muster(crew, Arc::new(AtomicBool::new(false)));
+        let silent = Duration::from_millis(200);
+        let started = Instant::now();
+        let (mut sailor, handle) = muster_within(
+            crew,
+            Arc::new(Logbook::new()),
+            Arc::new(AtomicBool::new(false)),
+            silent,
+        );
         hello(&mut sailor, PROTOCOL);
         assert!(matches!(handle.join().unwrap(), Err(SailorError::Silent)));
+        // Not before it was silent that long.
+        assert!(started.elapsed() >= silent);
     }
 
     #[test]

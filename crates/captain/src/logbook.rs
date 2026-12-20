@@ -457,11 +457,12 @@ mod tests {
         assert!(logbook.soundings().is_empty());
         let before = crate::crew::unix_now();
         logbook.sounding(&sounding(), 50_000, 2);
+        let after = crate::crew::unix_now();
         let kept = logbook.soundings();
         assert_eq!(kept.len(), 1);
         let first = &kept[0];
         assert_eq!((first.n, first.rate, first.sailors), (1, 50_000, 2));
-        assert!((before..=before + 1).contains(&first.at), "{first:?}");
+        assert!((before..=after).contains(&first.at), "{first:?}");
         assert_eq!(first.display, "hall");
         assert_eq!(first.steps, sounding().telemetry(0).steps);
         assert_eq!(first.reach, Some(crate::sounding::Reach::About(400)));

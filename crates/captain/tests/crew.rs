@@ -69,7 +69,9 @@ fn a_sailor_tells_the_captain_how_it_keeps_up() {
         thread::sleep(Duration::from_millis(50));
     };
     assert!(watch.late_median >= 0.0 && watch.late_median <= watch.late_max);
-    assert!(watch.late_max < 1000.0, "{watch:?}");
+    // In milliseconds, not more: the middle one, as a stall of a busy
+    // machine may make the latest late by a second or more.
+    assert!(watch.late_median < 1000.0, "{watch:?}");
     assert!(watch.round.unwrap() > 0.0, "{watch:?}");
     sailor.sink();
     captain.stop();

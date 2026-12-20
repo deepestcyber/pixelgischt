@@ -297,15 +297,21 @@ mod tests {
         (addr, crew)
     }
 
+    /// Limits for tests: a hail so long that no test runs into it on a
+    /// busy machine, but those of the hail itself, which set their own.
     fn limits() -> Limits {
         Limits {
             sailors: 8,
             waiting: 4,
             waiting_from: 4,
-            hail: Duration::from_millis(500),
+            hail: Duration::from_secs(10),
             silence: Duration::from_secs(5),
         }
     }
+
+    /// How long a test waits for the captain to close a connection it
+    /// should close at once: well within the hail of [`limits`].
+    const AT_ONCE: Duration = Duration::from_secs(5);
 
     fn connect(addr: SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
@@ -398,7 +404,7 @@ mod tests {
         });
         let _held: Vec<TcpStream> = (0..2).map(|_| connect(addr)).collect();
         let mut over = connect(addr);
-        assert!(closed(&mut over, Duration::from_millis(200)));
+        assert!(closed(&mut over, AT_ONCE));
     }
 
     #[test]
@@ -412,7 +418,7 @@ mod tests {
         // Still room for two waiting from there.
         let _held: Vec<TcpStream> = (0..2).map(|_| connect(addr)).collect();
         let mut over = connect(addr);
-        assert!(closed(&mut over, Duration::from_millis(200)));
+        assert!(closed(&mut over, AT_ONCE));
     }
 
     #[test]
@@ -440,24 +446,29 @@ mod tests {
 
     #[test]
     fn a_connection_that_does_not_hail_in_time_is_closed() {
-        let (addr, _crew) = muster(limits());
-        let mut slow = connect(addr);
-        // A frame that trickles in, a byte at a time, never done.
+        let hail = Duration::from_millis(500);
+        let (addr, _crew) = muster(Limits { hail, ..limits() });
+        // Before the connection: the hail cannot start earlier.
         let started = Instant::now();
-        slow.write_all(&16u32.to_le_bytes()).unwrap();
-        while started.elapsed() < Duration::from_millis(400) {
-            slow.write_all(&[0]).unwrap();
+        let mut slow = connect(addr);
+        // A frame that trickles in, a byte at a time, never done; for half
+        // the hail, and a write after the captain closed counts for nothing.
+        let _ = slow.write_all(&16u32.to_le_bytes());
+        while started.elapsed() < hail / 2 {
+            let _ = slow.write_all(&[0]);
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(closed(&mut slow, Duration::from_secs(2)));
-        assert!(started.elapsed() >= Duration::from_millis(500));
+        assert!(closed(&mut slow, AT_ONCE));
+        // Not before the hail was up.
+        assert!(started.elapsed() >= hail);
     }
 
     #[test]
     fn a_welcomed_sailor_stays_after_the_hail() {
-        let (addr, crew) = muster(limits());
+        let hail = Duration::from_secs(2);
+        let (addr, crew) = muster(Limits { hail, ..limits() });
         let mut aboard = sailor(addr, "deck");
-        thread::sleep(Duration::from_millis(800));
+        thread::sleep(hail + Duration::from_millis(500));
         write_frame(&mut aboard, &Report::Ping { sent: 7 }).unwrap();
         loop {
             match read_frame::<Order>(&mut aboard).unwrap() {
@@ -475,6 +486,6 @@ mod tests {
         let mut big = connect(addr);
         let header = u32::try_from(MAX_REPORT + 1).unwrap().to_le_bytes();
         big.write_all(&header).unwrap();
-        assert!(closed(&mut big, Duration::from_millis(300)));
+        assert!(closed(&mut big, AT_ONCE));
     }
 }

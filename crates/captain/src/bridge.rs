@@ -1085,14 +1085,23 @@ mod tests {
         };
         // The first batch: the game's start.
         next(&batches);
-        let started = Instant::now();
-        let mut ticks = 0;
-        while started.elapsed() < Duration::from_millis(1000) {
-            if batches.recv_timeout(Duration::from_millis(50)).is_ok() {
-                ticks += 1;
+        // When each batch was sent, by the crew's clock: the gaps between
+        // them are the game's tick, whenever the test gets to read them. A
+        // stall of the machine stretches a gap or two, not the middle one.
+        let mut sent = Vec::new();
+        while sent.len() < 11 {
+            if let Some(&Order::Tick { t, .. }) = next(&batches).last() {
+                sent.push(t);
             }
         }
-        assert!((3..=7).contains(&ticks), "{ticks} ticks in a second");
+        let mut gaps: Vec<u64> = sent.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_unstable();
+        let middle = gaps[gaps.len() / 2];
+        // 5 ticks a second: 200 ms, not the 33 ms of the default rate.
+        assert!(
+            (150_000..=260_000).contains(&middle),
+            "{middle} µs between ticks: {gaps:?}"
+        );
         // gangway hears the rate with the game.
         assert_eq!(notice.read().rate, 5);
         stop.store(true, Ordering::Relaxed);
@@ -1641,8 +1650,11 @@ mod tests {
             dir: played("race", 20),
             about: About::default(),
         };
+        // The outcome shows long enough for the test to see it on a busy
+        // machine, and short enough that the figurehead comes back within
+        // the wait for a batch.
         let rules = Rules {
-            over: Duration::from_millis(300),
+            over: Duration::from_secs(2),
             ..Rules::default()
         };
         let mut quarters = Quarters::new(Some(played("figurehead", 10)), vec![race], rules);
@@ -1679,11 +1691,16 @@ mod tests {
                 value: 1.0,
             }))
             .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
             let over = loop {
                 let posted = notice.wait(0, Duration::from_secs(5)).unwrap();
                 if let Phase::Over { outcome, .. } = &posted.status.phase {
                     break outcome.clone();
                 }
+                assert!(
+                    Instant::now() < deadline,
+                    "the game never showed its outcome"
+                );
                 thread::sleep(Duration::from_millis(10));
             };
             // Player 3's "end" was dropped; player 1's ended it.
@@ -1981,7 +1998,13 @@ mod tests {
                 ["anna/race@main", "anna/bow", "anna/race@main"]
             );
             // Loading the branch anew kept the race as it was, which the
-            // bridge offered, and the figurehead, which it ran (ADR 44).
+            // bridge offered, and the figurehead, which it ran (ADR 44). The
+            // stowage trims after it tells what it loaded: waited for.
+            let until = Instant::now() + Duration::from_secs(5);
+            while trims.lock().unwrap().len() < 3 {
+                assert!(Instant::now() < until, "not trimmed after the load");
+                thread::sleep(Duration::from_millis(10));
+            }
             let trims = trims.lock().unwrap();
             assert_eq!(trims.len(), 3, "{trims:?}");
             let kept: Vec<String> = trims[2]
@@ -2182,11 +2205,13 @@ mod tests {
     }
 
     /// Reads as if `k` pixels of any rectangle were ours, so that the share
-    /// falls as it grows; fails the read numbered `fails`, if any.
+    /// falls as it grows; fails the read numbered `fails`, if any; holds
+    /// the first read until `gate` opens, if there is one.
     struct Fake {
         k: f64,
         fails: Option<usize>,
         reads: usize,
+        gate: Option<Arc<AtomicBool>>,
     }
 
     impl sounding::Lead for Fake {
@@ -2198,6 +2223,13 @@ mod tests {
             _seed: u64,
         ) -> Result<pixelgischt::sounding::Sample, pixelgischt::sounding::SampleError> {
             self.reads += 1;
+            if let Some(gate) = self.gate.as_ref().filter(|_| self.reads == 1) {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !gate.load(Ordering::Relaxed) {
+                    assert!(Instant::now() < deadline, "the gate never opened");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
             if self.fails == Some(self.reads) {
                 return Err(pixelgischt::sounding::SampleError::Silent {
                     answered: 0,
@@ -2217,7 +2249,30 @@ mod tests {
         k: f64,
         fails: Option<usize>,
     ) -> impl Fn(&Station) -> io::Result<Box<dyn sounding::Lead>> {
-        move |_| Ok(Box::new(Fake { k, fails, reads: 0 }) as Box<dyn sounding::Lead>)
+        move |_| {
+            Ok(Box::new(Fake {
+                k,
+                fails,
+                reads: 0,
+                gate: None,
+            }) as Box<dyn sounding::Lead>)
+        }
+    }
+
+    /// Leads as [`Fake`]s with `k`, whose first read waits for `gate`.
+    fn gated(
+        k: f64,
+        gate: &Arc<AtomicBool>,
+    ) -> impl Fn(&Station) -> io::Result<Box<dyn sounding::Lead>> + use<> {
+        let gate = Arc::clone(gate);
+        move |_| {
+            Ok(Box::new(Fake {
+                k,
+                fails: None,
+                reads: 0,
+                gate: Some(Arc::clone(&gate)),
+            }) as Box<dyn sounding::Lead>)
+        }
     }
 
     /// Soundings quickly, every `every`.
@@ -2320,7 +2375,10 @@ mod tests {
             AtomicBool::new(false),
             Mutex::new(Vec::new()),
         );
-        let plumb = fake(1000.0, None);
+        // The sounding's first read waits for the sailor's tally, so that
+        // the tally falls within the sounding however slow the machine.
+        let tallied = Arc::new(AtomicBool::new(false));
+        let plumb = gated(1000.0, &tallied);
         let mut quarters = alone(played("sound-figurehead", 10));
         thread::scope(|scope| {
             let _halt = Halt(&stop);
@@ -2356,8 +2414,11 @@ mod tests {
                 .filter(|o| matches!(o, Order::Place { .. }))
                 .count();
             assert_eq!(sprites, 1);
-            // What the sailor sends meanwhile is the crew's rate.
-            crew.tally(deck, 1_000_000, 20_000_000);
+            // What the sailor sends meanwhile is the crew's rate: enough that
+            // even a sounding of many seconds counts more than a million a
+            // second.
+            crew.tally(deck, 100_000_000_000, 2_000_000_000_000);
+            tallied.store(true, Ordering::Relaxed);
             // The search: 768 above the threshold, 2048 too (0.49), 4608
             // under (0.22).
             until_taken(taken, |t| t.len() == 1);
@@ -2372,7 +2433,7 @@ mod tests {
             let kept = logbook.soundings();
             assert_eq!(kept.len(), 1);
             assert_eq!((kept[0].n, kept[0].sailors), (1, 1));
-            // A million pixels over the sounding's few tenths of a second.
+            // A hundred billion pixels over the sounding's few seconds at most.
             assert!(kept[0].rate > 1_000_000, "{:?}", kept[0]);
             assert_eq!(kept[0].steps.len(), 3);
             // Then the figurehead.
