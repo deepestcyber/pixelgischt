@@ -1036,12 +1036,25 @@ mod tests {
         game_dir(&files)
     }
 
+    /// A budget for tests: times so long that a busy machine never runs
+    /// out of them, and little memory. Only the test of the time itself
+    /// uses [`strict`].
     fn quick() -> Budget {
+        Budget {
+            start: Duration::from_secs(10),
+            tick: Duration::from_secs(5),
+            memory: 16 << 20,
+            ..Budget::default()
+        }
+    }
+
+    /// Short times, for the test that a game is stopped when it takes too
+    /// long.
+    fn strict() -> Budget {
         Budget {
             start: Duration::from_millis(500),
             tick: Duration::from_millis(50),
-            memory: 16 << 20,
-            ..Budget::default()
+            ..quick()
         }
     }
 
@@ -1094,6 +1107,11 @@ mod tests {
     }
 
     fn load(script: &str) -> Result<(Game, String, Vec<Order>), GameError> {
+        load_within(script, quick())
+    }
+
+    /// The same, with `budget`.
+    fn load_within(script: &str, budget: Budget) -> Result<(Game, String, Vec<Order>), GameError> {
         Game::load(
             &game(script, &[]),
             (64, 48),
@@ -1101,7 +1119,7 @@ mod tests {
             &[],
             &Chosen::new(),
             Numbers::default(),
-            quick(),
+            budget,
         )
     }
 
@@ -1404,13 +1422,17 @@ mod tests {
 
     #[test]
     fn a_script_that_loops_is_stopped() {
-        let (mut game, _, _) = load("return { tick = function() while true do end end }").unwrap();
+        let (mut game, _, _) = load_within(
+            "return { tick = function() while true do end end }",
+            strict(),
+        )
+        .unwrap();
         let started = Instant::now();
         let failed = game.tick(START, &[], &[]).unwrap_err().to_string();
         assert!(failed.contains("took too long"), "{failed}");
         assert!(started.elapsed() < Duration::from_secs(2));
         // Also while loading.
-        assert!(load("while true do end").is_err());
+        assert!(load_within("while true do end", strict()).is_err());
     }
 
     #[test]

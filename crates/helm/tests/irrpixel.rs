@@ -9,6 +9,7 @@ use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use helm::game::{Budget, Game};
 use pixelgischt::controller::{Rig, Value};
@@ -36,6 +37,29 @@ const BODY: i32 = 5;
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
 const TICK: u64 = 33_333;
+
+/// A budget whose times a busy machine never runs out of: the tests are
+/// about the rules. How long a tick takes is checked by its own test, on
+/// the middle of many ticks.
+fn budget() -> Budget {
+    Budget {
+        start: Duration::from_secs(20),
+        tick: Duration::from_secs(5),
+        ..Budget::default()
+    }
+}
+
+/// What the middle tick may take, built without optimisation: under a
+/// third of the 33 ms a tick lasts, and some 30 times what it takes on an
+/// idle machine, so that a busy one passes and a game grown slow does not.
+const TICK_TIME: Duration = Duration::from_millis(10);
+
+/// The middle of `took`.
+fn median(took: &[Duration]) -> Duration {
+    let mut sorted = took.to_vec();
+    sorted.sort_unstable();
+    sorted[sorted.len() / 2]
+}
 
 /// The game, copied for test `name`, with its maze made by `seed`.
 fn irrpixel(name: &str, seed: u32) -> PathBuf {
@@ -71,6 +95,8 @@ struct Maze {
     over: Option<pixelgischt::game::Outcome>,
     /// The scale of the pictures, 1 to 4.
     scale: i32,
+    /// How long each tick took.
+    took: Vec<Duration>,
 }
 
 impl Maze {
@@ -90,7 +116,7 @@ impl Maze {
             &[player],
             &Default::default(),
             Default::default(),
-            Budget::default(),
+            budget(),
         )
         .unwrap();
         assert_eq!(name, "Irrpixel");
@@ -136,6 +162,7 @@ impl Maze {
             held: HashSet::new(),
             over: None,
             scale,
+            took: Vec::new(),
         }
     }
 
@@ -165,7 +192,9 @@ impl Maze {
                 value,
             })
             .collect();
+        let started = Instant::now();
         let orders = self.game.tick(START + self.n * TICK, &[], &input).unwrap();
+        self.took.push(started.elapsed());
         for change in self.game.changes() {
             self.rig.apply(&change);
         }
@@ -584,4 +613,16 @@ fn the_clock_shows_the_time() {
     }
     let frames: Vec<u32> = clock.iter().map(|s| shown[s]).collect();
     assert_eq!(frames, [0, 1, 10, 0, 5]);
+}
+
+#[test]
+fn a_tick_takes_little_time() {
+    // The largest maze, walked about in for 20 seconds.
+    let mut maze = Maze::sized("time", 1, (1920, 1080));
+    for buttons in [&["right"][..], &["down"], &["left"], &["up"], &["up_right"]] {
+        maze.hold(buttons);
+        maze.wait(4.0);
+    }
+    let middle = median(&maze.took);
+    assert!(middle < TICK_TIME, "the middle tick took {middle:?}");
 }

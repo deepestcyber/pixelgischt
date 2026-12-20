@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use helm::game::{Budget, Game};
 use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
@@ -33,6 +34,29 @@ const WIND: u32 = 47;
 const START: u64 = 1_000_000;
 /// Microseconds a tick, at 30 a second.
 const TICK: u64 = 33_333;
+
+/// A budget whose times a busy machine never runs out of: the tests are
+/// about the rules. How long a tick takes is checked by its own test, on
+/// the middle of many ticks.
+fn budget() -> Budget {
+    Budget {
+        start: Duration::from_secs(20),
+        tick: Duration::from_secs(5),
+        ..Budget::default()
+    }
+}
+
+/// What the middle tick may take, built without optimisation: under a
+/// third of the 33 ms a tick lasts, and some 30 times what it takes on an
+/// idle machine, so that a busy one passes and a game grown slow does not.
+const TICK_TIME: Duration = Duration::from_millis(10);
+
+/// The middle of `took`.
+fn median(took: &[Duration]) -> Duration {
+    let mut sorted = took.to_vec();
+    sorted.sort_unstable();
+    sorted[sorted.len() / 2]
+}
 
 /// The game, copied so that `rules.luau` can be changed by `rules`; ships
 /// that set sail are not protected, which the tests of protection change,
@@ -182,6 +206,8 @@ struct Sea {
     rig: Rig,
     /// Players the game let go, tick by tick.
     leaving: Vec<u32>,
+    /// How long each tick took.
+    took: Vec<Duration>,
 }
 
 impl Sea {
@@ -209,7 +235,7 @@ impl Sea {
             players,
             settings,
             Default::default(),
-            Budget::default(),
+            budget(),
         )
         .unwrap();
         assert_eq!(name, "Pixel Pirates");
@@ -224,6 +250,7 @@ impl Sea {
             log: orders,
             rig,
             leaving: Vec::new(),
+            took: Vec::new(),
         }
     }
 
@@ -239,11 +266,13 @@ impl Sea {
                 value,
             })
             .collect();
+        let started = Instant::now();
         let orders = self
             .game
             .set_waiting(waiting)
             .tick(START + self.n * TICK, events, &input)
             .unwrap();
+        self.took.push(started.elapsed());
         for change in self.game.changes() {
             self.rig.apply(&change);
         }
@@ -1377,4 +1406,27 @@ fn the_size_is_chosen_in_the_lobby_medium_by_default() {
     );
     assert_eq!(placed(&sea.log, SHIP_RED + 1).len(), 1);
     assert!(placed(&sea.log, SHIP_RED).is_empty());
+}
+
+#[test]
+fn a_tick_takes_little_time() {
+    // Four ships on the largest sea, sailing, turning and firing for 20
+    // seconds.
+    let dir = pirates("time", unchanged);
+    let players: Vec<Player> = ["Anna", "Bo", "Cem", "Dana"]
+        .iter()
+        .zip(1..)
+        .map(|(name, number)| player(number, name))
+        .collect();
+    let mut sea = Sea::set(&dir, (1920, 1080), &players, &many());
+    for second in 0..20u32 {
+        let turn = if second % 2 == 0 { 1.0 } else { -1.0 };
+        let input: Vec<(u32, &str, f32)> = (1..=4)
+            .flat_map(|p| [(p, "rudder", turn), (p, "starboard", 1.0), (p, "port", 1.0)])
+            .collect();
+        sea.tick(&input);
+        sea.wait(1.0);
+    }
+    let middle = median(&sea.took);
+    assert!(middle < TICK_TIME, "the middle tick took {middle:?}");
 }
