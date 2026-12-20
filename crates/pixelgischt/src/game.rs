@@ -44,12 +44,14 @@ pub enum Command {
 }
 
 /// The join code of a display (ADR 45), for the figurehead: the display's
-/// name, the page the code leads to, and the code as an image, `rgba`
-/// row by row, `width` × `height`.
+/// name, the page the code leads to, whether it is the plain code (else
+/// the generator's image, which may say more itself), and the code as an
+/// image, `rgba` row by row, `width` × `height`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinCode {
     pub display: String,
     pub url: String,
+    pub plain: bool,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -140,6 +142,7 @@ mod tests {
                 join: Some(JoinCode {
                     display: "hall".into(),
                     url: "https://harbour.example/d/hall".into(),
+                    plain: true,
                     width: 1,
                     height: 2,
                     rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],

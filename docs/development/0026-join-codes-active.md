@@ -35,7 +35,7 @@ Status values: `open`, `in progress`, `done`.
 | 1 | harbour: the template and `rotate`, in the office and to the captain | done |
 | 2 | The captain: fetching the images, keeping them, the plain code | done |
 | 3 | helm and the game interface: `pg.images.join` and `pg.join` | done |
-| 4 | The figurehead: tracer shows the wandering code | open |
+| 4 | The figurehead: tracer shows the wandering code | done |
 | 5 | The captain: displays in turn while nothing is played | open |
 | 6 | Docs, changelog, a check on drydock and on the generator | open |
 
@@ -175,7 +175,7 @@ so its figurehead gets no code and runs as with an older captain.
 
 ## 4. The figurehead: tracer shows the wandering code
 
-Status: open
+Status: done
 
 Goal: the code is on the display, moving, readable.
 
@@ -187,6 +187,30 @@ Goal: the code is on the display, moving, readable.
 - Its changelog says so.
 - Check: drydock headless with the plain code and with a generator
   image, screenshots; the code scanned from a screenshot.
+
+Done. tracer 0.2.0 draws `join` on layer 1, above the pattern, starting a
+quarter of the room from the top left and wandering at 8 pixels a second,
+bouncing at the edges with whatever goes with it. Only under the plain
+code goes the display's name, in letters of 5 × 7 on black cells of 6 × 9
+(`letters.png`, drawn by `draw.py`), so that it reads on any fog: the
+generator's image says what it says itself, with `{text}` for one. For
+that, `JoinCode` and `pg.join` got `plain`, whether the code is the plain
+one (decided with the user on 2026-12-20). A code larger than the display
+is left out; a name with no room, or wider than the display, too.
+`crates/helm/tests/tracer.rs` plays it.
+
+The check ran the bridge with the tracer on an in-process drydock of 640
+× 360 and a sailor, once with the plain code, once with an image from
+WYLTKM, and saved what drydock showed. Both are drawn pixel for pixel as
+given. The plain code (33 pixels) scans, `zbarimg` reading it once
+enlarged. WYLTKM's image did not scan at first: it has no quiet zone, its
+finder patterns touch its edges, and on the black display nothing light
+surrounds them. WYLTKM has the parameter for it, `border=1`; with it the
+image scans from the screenshot (around the code; on the whole
+screenshot `zbarimg`'s own search fails, on the same pixels). So the
+template needs `&border=1`; part 6 says so in `docs/harbour.md`. A tall
+design is as tall as it is: WYLTKM's default gives 120 × 230 for a width
+of 120, so on a display of 640 × 360 it takes two thirds of the height.
 
 ## 5. The captain: displays in turn while nothing is played
 

@@ -1429,10 +1429,12 @@ mod tests {
     #[test]
     fn the_tracer_runs_and_turns() {
         let (_crew, batches, send, stop, handle) = run(tracer());
+        // Its images first, then the pattern.
         let first = next(&batches);
+        let place = first.iter().find(|o| matches!(o, Order::Place { .. }));
         assert!(
-            matches!(first[1], Order::Place { vx, .. } if vx > 0.0),
-            "{first:?}"
+            matches!(place, Some(Order::Place { vx, .. }) if *vx > 0.0),
+            "{place:?}"
         );
         send.send(input("turn", 1.0)).unwrap();
         let turned = next(&batches);

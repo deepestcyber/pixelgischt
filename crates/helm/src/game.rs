@@ -652,6 +652,7 @@ impl Game {
             let shown = lua.create_table()?;
             shown.set("display", join.display.as_str())?;
             shown.set("url", join.url.as_str())?;
+            shown.set("plain", join.plain)?;
             shown.set_readonly(true);
             pg.set("join", shown)?;
         }
@@ -1180,6 +1181,7 @@ mod tests {
         JoinCode {
             display: "hall".into(),
             url: "https://harbour.example/d/hall".into(),
+            plain: false,
             width: 3,
             height: 2,
             rgba: [dark, light, dark, light, dark, light].concat(),
@@ -1208,6 +1210,7 @@ mod tests {
             r#"
             assert(pg.join.display == "hall", pg.join.display)
             assert(pg.join.url == "https://harbour.example/d/hall", pg.join.url)
+            assert(pg.join.plain == false)
             assert(not pcall(function() pg.join.url = "elsewhere" end), "pg.join is read-only")
             local j = pg.images.join
             assert(j.width == 3 and j.height == 2 and j.frames == 1)
