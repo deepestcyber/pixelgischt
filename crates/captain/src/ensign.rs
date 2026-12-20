@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,9 @@ pub struct Ensign {
     /// In dev mode, the dev route's page, where every display's code
     /// leads (ADR 42).
     route: Mutex<Option<String>>,
+    /// Seconds each display shows its code before the next one's turn,
+    /// while nothing is played; 0 for no turns.
+    rotate: AtomicU32,
     flags: Mutex<Flags>,
     /// Wakes the thread that fetches.
     wake: Condvar,
@@ -113,6 +116,7 @@ impl Ensign {
             harbour: harbour.trim_end_matches('/').to_string(),
             dir,
             route: Mutex::new(None),
+            rotate: AtomicU32::new(join::DEFAULT_ROTATE),
             flags: Mutex::new(Flags {
                 images,
                 ..Flags::default()
@@ -167,6 +171,18 @@ impl Ensign {
         flags.displays = displays;
         flags.template = template.to_string();
         self.wake.notify_all();
+    }
+
+    /// harbour says each display shows its code `seconds` before the next
+    /// one's turn.
+    pub fn set_rotate(&self, seconds: u32) {
+        self.rotate.store(seconds, Ordering::Relaxed);
+    }
+
+    /// How long each display shows its code before the next one's turn;
+    /// zero for no turns.
+    pub fn rotate(&self) -> Duration {
+        Duration::from_secs(u64::from(self.rotate.load(Ordering::Relaxed)))
     }
 
     /// Display `display` is of size `size`, as surveyed now.
@@ -625,6 +641,16 @@ mod tests {
             ensign.code("hall").unwrap().url,
             "https://harbour.example/dev/xyz"
         );
+    }
+
+    #[test]
+    fn the_turns_are_60_seconds_until_harbour_says_otherwise() {
+        let ensign = Ensign::new(HARBOUR, None);
+        assert_eq!(ensign.rotate(), Duration::from_secs(60));
+        ensign.set_rotate(0);
+        assert_eq!(ensign.rotate(), Duration::ZERO);
+        ensign.set_rotate(3600);
+        assert_eq!(ensign.rotate(), Duration::from_secs(3600));
     }
 
     #[test]

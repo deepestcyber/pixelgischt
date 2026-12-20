@@ -277,6 +277,7 @@ pub fn chart(displays: &Displays, ensign: &Ensign, listing: Listing) {
         listing.displays.iter().map(|d| d.name.clone()).collect(),
         &listing.join.template,
     );
+    ensign.set_rotate(listing.join.rotate);
     displays.set(
         listing
             .displays
@@ -382,6 +383,41 @@ mod tests {
     use pixelgischt::quarters::{Phase, Request};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    #[test]
+    fn harbours_list_goes_to_the_displays_and_the_ensign() {
+        use pixelgischt::display::{Listed, Listing};
+        use pixelgischt::join::JoinCodes;
+        let displays = Displays::new(Vec::new(), |_| Err("none".into()));
+        let ensign = Ensign::new("https://harbour.example", None);
+        let display = |name: &str| Listed {
+            name: name.into(),
+            address: format!("{name}:1337"),
+            title: name.into(),
+            description: String::new(),
+        };
+        chart(
+            &displays,
+            &ensign,
+            Listing {
+                displays: vec![display("hall"), display("foyer")],
+                join: JoinCodes {
+                    template: "https://qr.example/{url}".into(),
+                    rotate: 5,
+                },
+                version: "1".into(),
+            },
+        );
+        assert_eq!(displays.names(), ["hall", "foyer"]);
+        assert_eq!(ensign.rotate(), Duration::from_secs(5));
+        ensign.sized("foyer", (640, 360));
+        let due = ensign.due(Instant::now());
+        assert_eq!(due.len(), 1);
+        assert_eq!(
+            due[0].url,
+            "https://qr.example/https%3A%2F%2Fharbour.example%2Fd%2Ffoyer"
+        );
+    }
 
     fn turn(player: u32) -> Input {
         Input {

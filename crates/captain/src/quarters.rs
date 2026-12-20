@@ -216,6 +216,22 @@ pub struct Quarters {
     seated: BTreeSet<u32>,
     /// Now, in seconds since the Unix epoch: the clock of the voyages.
     clock: fn() -> u64,
+    /// While nothing is played, the active display turns to the next of
+    /// these, in their order, every so often (ADR 45).
+    turns: Turns,
+}
+
+/// The displays in turn while nothing is played: which, how often (zero
+/// for never), since when the active one is, whether a turn waits for a
+/// sounding to end, and the display turned to last, which the next turn
+/// goes on from, also when the crew could not get there.
+#[derive(Debug, Default)]
+struct Turns {
+    displays: Vec<String>,
+    every: Duration,
+    since: Option<Instant>,
+    held: bool,
+    tried: Option<String>,
 }
 
 impl Quarters {
@@ -240,7 +256,44 @@ impl Quarters {
             voyages: VecDeque::new(),
             seated: BTreeSet::new(),
             clock: crate::crew::unix_now,
+            turns: Turns::default(),
         }
+    }
+
+    /// While nothing is played, the active display is to turn to the next
+    /// of `displays` every `every`; never for zero, or fewer than two.
+    pub fn turn_among(&mut self, displays: Vec<String>, every: Duration) {
+        self.turns.displays = displays;
+        self.turns.every = every;
+    }
+
+    /// Whether a turn is to wait, as for a sounding running.
+    pub fn hold_turns(&mut self, held: bool) {
+        self.turns.held = held;
+    }
+
+    /// Turns to the next display when it is time at `now`: nothing played
+    /// for `every` since the active display became so, or since the play
+    /// ended. A display gone from the list turns to the first.
+    fn turn(&mut self, now: Instant) {
+        let quiet = self.state == State::Free && self.queue.is_empty();
+        let turns = &mut self.turns;
+        let since = *turns.since.get_or_insert(now);
+        if !quiet || turns.every.is_zero() || turns.displays.len() < 2 {
+            turns.since = Some(now);
+            return;
+        }
+        if turns.held || now.saturating_duration_since(since) < turns.every {
+            return;
+        }
+        let from = turns.tried.as_deref().unwrap_or(&self.active);
+        let next = match turns.displays.iter().position(|d| d == from) {
+            Some(at) => (at + 1) % turns.displays.len(),
+            None => 0,
+        };
+        self.active = turns.displays[next].clone();
+        turns.tried = Some(self.active.clone());
+        turns.since = Some(now);
     }
 
     /// The latest games played, the latest last (ADR 43).
@@ -520,8 +573,21 @@ impl Quarters {
         &self.active
     }
 
-    /// The crew is at `display` now.
+    /// The crew is at `display` now; a display it moved to is shown for a
+    /// whole turn.
     pub fn moved(&mut self, display: &str) {
+        if self.active != display {
+            self.turns.since = None;
+            self.turns.tried = None;
+        }
+        self.active = display.to_string();
+    }
+
+    /// The crew could not get to the active display and stays at
+    /// `display`, for a whole turn; the next turn goes on past the one it
+    /// could not get to.
+    pub fn unreached(&mut self, display: &str) {
+        self.turns.since = None;
         self.active = display.to_string();
     }
 
@@ -1006,6 +1072,8 @@ impl Quarters {
     fn free(&mut self, now: Instant) {
         if self.queue.is_empty() {
             self.state = State::Free;
+            // The display played on has a whole turn.
+            self.turns.since = Some(now);
         } else {
             self.next(now, None);
         }
@@ -1120,6 +1188,7 @@ impl Quarters {
             _ => {}
         }
         self.compact(now);
+        self.turn(now);
     }
 
     /// Game run `run` says it is over, with `outcome`.
@@ -1492,6 +1561,120 @@ mod tests {
         assert!(matches!(phase(&q), Phase::Lobby { .. }));
         q.tick(t + secs(220));
         assert_eq!(phase(&q), Phase::Free);
+    }
+
+    fn three() -> Vec<String> {
+        vec!["hall".into(), "foyer".into(), "cellar".into()]
+    }
+
+    #[test]
+    fn while_nothing_is_played_the_displays_take_turns_in_order() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), secs(60));
+        q.tick(t);
+        q.tick(t + secs(59));
+        assert_eq!(q.display(), "hall");
+        q.tick(t + secs(60));
+        assert_eq!(q.display(), "foyer");
+        assert_eq!(q.status().display, "foyer");
+        // A whole turn from when it came.
+        q.tick(t + secs(119));
+        assert_eq!(q.display(), "foyer");
+        q.tick(t + secs(120));
+        assert_eq!(q.display(), "cellar");
+        q.tick(t + secs(180));
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn no_turns_for_zero_seconds_or_a_single_display() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), Duration::ZERO);
+        q.tick(t);
+        q.tick(t + secs(3600));
+        assert_eq!(q.display(), "hall");
+        q.turn_among(vec!["hall".into()], secs(60));
+        q.tick(t + secs(7200));
+        assert_eq!(q.display(), "hall");
+        q.turn_among(Vec::new(), secs(60));
+        q.tick(t + secs(9000));
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn a_lobby_stops_the_turns_and_free_they_go_on_from_its_display() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), secs(60));
+        q.tick(t);
+        q.aboard(1, "cellar", "Anna");
+        q.request(1, open("race"), t + secs(30)).unwrap();
+        assert_eq!(q.display(), "cellar");
+        q.tick(t + secs(60));
+        q.tick(t + secs(90));
+        assert_eq!(q.display(), "cellar");
+        q.request(1, Request::Leave, t + secs(100)).unwrap();
+        assert_eq!(phase(&q), Phase::Free);
+        // A whole turn from when the lobby closed.
+        q.tick(t + secs(159));
+        assert_eq!(q.display(), "cellar");
+        q.tick(t + secs(160));
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn a_display_gone_turns_to_the_first_and_a_move_shows_a_whole_turn() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), secs(60));
+        q.tick(t);
+        q.tick(t + secs(60));
+        assert_eq!(q.display(), "foyer");
+        // Foyer is no longer listed: on to the first.
+        q.turn_among(vec!["hall".into(), "cellar".into()], secs(60));
+        q.tick(t + secs(120));
+        assert_eq!(q.display(), "hall");
+        // The operator moved the crew: that display has its whole turn.
+        q.tick(t + secs(150));
+        q.moved("cellar");
+        q.tick(t + secs(181));
+        assert_eq!(q.display(), "cellar");
+        q.tick(t + secs(209));
+        assert_eq!(q.display(), "cellar");
+        q.tick(t + secs(241));
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn a_display_the_crew_cannot_get_to_is_passed_by() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), secs(60));
+        q.tick(t);
+        q.tick(t + secs(60));
+        assert_eq!(q.display(), "foyer");
+        q.tick(t + secs(120));
+        assert_eq!(q.display(), "cellar");
+        // Cellar does not answer: the crew stays at foyer for a turn, and
+        // then goes on to hall, not to cellar again.
+        q.unreached("foyer");
+        q.tick(t + secs(121));
+        assert_eq!(q.display(), "foyer");
+        q.tick(t + secs(180));
+        assert_eq!(q.display(), "foyer");
+        q.tick(t + secs(181));
+        assert_eq!(q.display(), "hall");
+    }
+
+    #[test]
+    fn a_turn_waits_for_a_sounding_to_end() {
+        let (mut q, t) = quarters();
+        q.turn_among(three(), secs(60));
+        q.tick(t);
+        q.hold_turns(true);
+        q.tick(t + secs(60));
+        q.tick(t + secs(90));
+        assert_eq!(q.display(), "hall");
+        q.hold_turns(false);
+        q.tick(t + secs(91));
+        assert_eq!(q.display(), "foyer");
     }
 
     #[test]
