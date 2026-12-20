@@ -33,7 +33,7 @@ Status values: `open`, `in progress`, `done`.
 | # | Part | Status |
 | --- | --- | --- |
 | 1 | harbour: the template and `rotate`, in the office and to the captain | done |
-| 2 | The captain: fetching the images, keeping them, the plain code | open |
+| 2 | The captain: fetching the images, keeping them, the plain code | done |
 | 3 | helm and the game interface: `pg.images.join` and `pg.join` | open |
 | 4 | The figurehead: tracer shows the wandering code | open |
 | 5 | The captain: displays in turn while nothing is played | open |
@@ -85,7 +85,7 @@ Content-Security-Policy, so the browser loads the images.
 
 ## 2. The captain: fetching the images, keeping them, the plain code
 
-Status: open
+Status: done
 
 Goal: the captain has an image for each display at all times.
 
@@ -107,6 +107,35 @@ Goal: the captain has an image for each display at all times.
   server that answers a PNG, a narrower one (taken), too big an image,
   no PNG, an error, nothing; a changed display size fetches anew; the last image staying; the plain
   code's size and modules; a display that goes takes its image with it.
+
+Done. The captain's module `ensign` (the flag that tells who a ship is)
+holds the join codes: `Ensign` gets the displays and the template from
+harbour's list (`gangway::chart`, now with `Lists { displays, ensign,
+stowage }` for what harbour lists), and each display's size from
+`Displays::station` as it surveys one (`Displays::sizes_to`). Its thread
+(`Ensign::run`, named `ensign`) fetches what `due` says: a listed display
+of known size, with a template, whose filled-in address was never fetched,
+or last taken an hour ago (`REFRESH`), or last failed five minutes ago
+(`RETRY`, not in the plan: a generator down at the start should not leave
+the plain code for an hour). `take` checks the PNG (at most `MAX_PNG`, 1
+MiB, read with `pixelgischt::load::read_png`, no wider than asked, no
+larger than the display) and drops an answer for a display or template
+that changed meanwhile. `fetcher` fetches with ureq, 10 seconds, the body
+within the limit; ureq is now a dependency of the captain itself, already
+in the workspace.
+
+Kept images go to `join/NAME.png` in the captain's state directory
+(`places::state`), whole or not at all, and are read at start, so that the
+figurehead has them before harbour lists anything; other files there are
+left alone. `Ensign::join(display)` gives the image with its page,
+`HARBOUR/d/NAME`, or the plain code (`plain`, one pixel a module, black
+on white, 4 modules of quiet zone).
+
+In dev mode the captain has an `Ensign` without a directory, so plain
+codes only, but its pages are harbour's `/d/NAME`, not the dev route's;
+part 3 gives dev mode and shipyard the dev route's address. A captain
+without harbour has no `Ensign`; part 3 decides what its figurehead
+gets.
 
 ## 3. helm and the game interface: `pg.images.join` and `pg.join`
 
