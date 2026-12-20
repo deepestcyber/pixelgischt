@@ -32,7 +32,12 @@ pub enum InstallationError {
     KeyTaken,
     #[error("{0}")]
     Join(String),
+    #[error("the key's name: at most {MAX_KEY_NAME} characters, no control characters")]
+    KeyName,
 }
+
+/// The characters of a key's name, at most.
+pub const MAX_KEY_NAME: usize = 40;
 
 impl From<rusqlite::Error> for InstallationError {
     fn from(e: rusqlite::Error) -> Self {
@@ -151,6 +156,31 @@ pub fn keys(db: &Database) -> Result<BTreeMap<Id, Key>, InstallationError> {
     Ok(keys)
 }
 
+/// Names the key of installation `name`'s captain `key_name`, trimmed;
+/// empty for no name.
+pub fn name_key(db: &Database, name: &str, key_name: &str) -> Result<(), InstallationError> {
+    let key_name = key_name.trim();
+    if key_name.chars().count() > MAX_KEY_NAME || key_name.chars().any(char::is_control) {
+        return Err(InstallationError::KeyName);
+    }
+    let changed = db.lock().execute(
+        "UPDATE installations SET key_name = ?2 WHERE name = ?1",
+        params![name, key_name],
+    )?;
+    if changed == 0 {
+        return Err(InstallationError::Unknown(name.into()));
+    }
+    Ok(())
+}
+
+/// The names of the captains' keys, by installation; empty for none.
+pub fn key_names(db: &Database) -> Result<BTreeMap<Id, String>, InstallationError> {
+    let connection = db.lock();
+    let mut statement = connection.prepare("SELECT id, key_name FROM installations")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Installation `installation`'s join codes (ADR 45); the defaults for an
 /// installation that is not there.
 pub fn join_codes(db: &Database, installation: Id) -> Result<JoinCodes, InstallationError> {
@@ -250,6 +280,34 @@ mod tests {
             Err(InstallationError::Unknown(_))
         ));
         assert_eq!(join_codes(&db, 99).unwrap(), JoinCodes::default());
+    }
+
+    #[test]
+    fn a_key_has_a_name_trimmed_short_and_plain() {
+        let db = Database::in_memory().unwrap();
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "");
+        name_key(&db, "hall", "  laptop of the hall ").unwrap();
+        name_key(&db, "foyer", &"ä".repeat(MAX_KEY_NAME)).unwrap();
+        let names = key_names(&db).unwrap();
+        assert_eq!(names[&hall], "laptop of the hall");
+        assert_eq!(names[&foyer], "ä".repeat(MAX_KEY_NAME));
+        // A new key leaves the name to the admin.
+        register(&db, "hall", &[1; PUBLIC_KEY]).unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "laptop of the hall");
+        name_key(&db, "hall", "").unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "");
+        for bad in ["a".repeat(MAX_KEY_NAME + 1), "tab\there".into()] {
+            assert!(matches!(
+                name_key(&db, "hall", &bad),
+                Err(InstallationError::KeyName)
+            ));
+        }
+        assert!(matches!(
+            name_key(&db, "attic", "x"),
+            Err(InstallationError::Unknown(_))
+        ));
     }
 
     #[test]

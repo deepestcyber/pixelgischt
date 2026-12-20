@@ -147,6 +147,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations", post(make_installation))
         .route("/admin/installations/{name}", get(installation))
         .route("/admin/installations/{name}/key", post(register_key))
+        .route("/admin/installations/{name}/key/name", post(name_key))
         .route("/admin/installations/{name}/telemetry", get(telemetry))
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
@@ -333,6 +334,14 @@ async fn installation(
 #[serde(default)]
 struct KeyForm {
     key: String,
+    /// What admins call it, such as `laptop of the hall`; may be empty.
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeyNameForm {
+    name: String,
 }
 
 async fn register_key(
@@ -357,7 +366,14 @@ async fn register_key(
             Ok(key) => key,
             Err(e) => return failed(format!("The key: {e}.")),
         };
-        match installations::register(&harbour.db, &name, &key) {
+        if form.name.trim().chars().count() > installations::MAX_KEY_NAME
+            || form.name.chars().any(char::is_control)
+        {
+            return failed(format!("{}.", InstallationError::KeyName));
+        }
+        let registered = installations::register(&harbour.db, &name, &key)
+            .and_then(|id| installations::name_key(&harbour.db, &name, &form.name).map(|()| id));
+        match registered {
             Ok(id) => {
                 // The old key's sessions end now, and the address its
                 // captain told with them.
@@ -370,6 +386,36 @@ async fn register_key(
             Err(e) => failed(e.to_string()),
         }
     })
+    .await
+}
+
+/// Names the key of installation `name`'s captain anew, keeping the key.
+async fn name_key(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<KeyNameForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(
+        &harbour,
+        session,
+        move |harbour, admin| match installations::name_key(&harbour.db, &name, &form.name) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(InstallationError::Unknown(_)) => not_here("No such installation."),
+            Err(e) => {
+                let shown = Shown {
+                    status: 400,
+                    message: format!("{e}."),
+                    key_failed: true,
+                    ..Shown::default()
+                };
+                installation_page(harbour, admin, &name, &origin, shown)
+            }
+        },
+    )
     .await
 }
 
@@ -1265,6 +1311,8 @@ fn login_page(status: u16, message: &str) -> Reply {
 struct InstallationCard {
     name: String,
     keyed: bool,
+    /// The name of its captain's key, empty for none.
+    key_name: String,
     displays: usize,
 }
 
@@ -1295,11 +1343,16 @@ fn home_page(harbour: &Harbour, admin: &Admin, status: u16, message: &str, name:
         (Err(e), ..) | (_, Err(e), _) => return trouble(e),
         (.., Err(e)) => return trouble(e),
     };
+    let mut key_names = match installations::key_names(db) {
+        Ok(names) => names,
+        Err(e) => return trouble(e),
+    };
     let installations = all
         .iter()
         .map(|(id, name)| InstallationCard {
             name: name.clone(),
             keyed: keys.contains_key(id),
+            key_name: key_names.remove(id).unwrap_or_default(),
             displays: shown.iter().filter(|d| d.installation == *id).count(),
         })
         .collect();
@@ -1364,6 +1417,9 @@ struct InstallationPage<'a> {
     message: &'a str,
     name: &'a str,
     key: Option<String>,
+    /// The name of the captain's key, empty for none, and its longest.
+    key_name: String,
+    max_key_name: usize,
     /// The URL sailors follow the captain with.
     sailors: String,
     /// Where the captain said it takes sailors.
@@ -1422,6 +1478,10 @@ fn installation_page(
     let (id, key) = match installations::by_name(db, name) {
         Ok(Some(found)) => found,
         Ok(None) => return not_here("No such installation."),
+        Err(e) => return trouble(e),
+    };
+    let key_name = match installations::key_names(db) {
+        Ok(mut names) => names.remove(&id).unwrap_or_default(),
         Err(e) => return trouble(e),
     };
     let displays: Vec<displays::Display> = match displays::all(db) {
@@ -1503,6 +1563,8 @@ fn installation_page(
         message: &shown.message,
         name,
         key: key.as_ref().map(pixelgischt::login::write_key),
+        key_name,
+        max_key_name: installations::MAX_KEY_NAME,
         sailors: format!("{origin}/api/crew/{name}"),
         address,
         displays,

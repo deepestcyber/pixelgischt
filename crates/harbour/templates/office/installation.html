@@ -7,7 +7,18 @@
 <header>Key</header>
 {%- match key %}
 {%- when Some(key) %}
+{%- if !key_name.is_empty() %}
+<p><b>{{ key_name }}</b></p>
+{%- endif %}
 <p><code>{{ key }}</code></p>
+<details>
+<summary>{% if key_name.is_empty() %}Give it a name{% else %}Rename{% endif %}</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/key/name">
+<label>Name <input name="name" value="{{ key_name }}" placeholder="laptop of the hall" maxlength="{{ max_key_name }}">
+<small>for admins, to tell the keys apart; may be empty</small></label>
+<button>Rename</button>
+</form>
+</details>
 {%- when None %}
 <p class="warn">None yet: no captain logs in for {{ name }}. On the captain's computer, <code>captain key</code> prints it.</p>
 {%- endmatch %}
@@ -15,6 +26,8 @@
 <summary>{% if key.is_some() %}Another key{% else %}Register the key{% endif %}</summary>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/key">
 <label>Key <input name="key" placeholder="ed25519:…" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<label>Name <input name="name" placeholder="laptop of the hall" maxlength="{{ max_key_name }}">
+<small>for admins, to tell the keys apart; may be empty</small></label>
 {%- if key.is_some() %}
 <small>The old key's captain is logged out.</small>
 {%- endif %}

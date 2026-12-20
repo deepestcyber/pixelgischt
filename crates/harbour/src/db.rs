@@ -200,6 +200,9 @@ const MIGRATIONS: &[&str] = &[
     // generator's template, empty for none, and the seconds of a turn.
     "ALTER TABLE installations ADD COLUMN join_template TEXT NOT NULL DEFAULT '';
     ALTER TABLE installations ADD COLUMN rotate INTEGER NOT NULL DEFAULT 60;",
+    // 15: a name for the captain's key, which admins give it (plan 0027
+    // part 2); empty for none.
+    "ALTER TABLE installations ADD COLUMN key_name TEXT NOT NULL DEFAULT '';",
 ];
 
 #[derive(Debug, thiserror::Error)]

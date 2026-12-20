@@ -18,7 +18,7 @@ URLs, pages or the database beyond the usual migration.
 | Part | What | Status |
 | --- | --- | --- |
 | 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | done |
-| 2 | A name for the captain's key | open |
+| 2 | A name for the captain's key | done |
 | 3 | Hidden displays | open |
 | 4 | Games on offer: compact list, edit, order | open |
 | 5 | The last player leaving ends the game at once | open |
@@ -62,7 +62,7 @@ hand.
 
 ## 2. A name for the captain's key
 
-Status: open
+Status: done
 
 - An installation's captain key gets a name an admin gives with it, such
   as `laptop of the hall`, shown wherever the key is (installation page,
@@ -72,6 +72,15 @@ Status: open
 - The name may be changed without entering the key anew.
 - Tests: entering a key with a name, changing the name, an empty name,
   the length limit, HTML in the name is escaped.
+
+Done. Migration 15 adds `key_name`; the key is entered with a name, and
+renamed on its own form (`POST /admin/installations/NAME/key/name`). The
+name shows above the key on the installation's page and on the front
+page; a new key takes the name entered with it, empty if none. The key
+itself was shown whole already, so no fingerprint stands in for a
+missing name. The sailings list leaves the name out: an installation has
+one key, shown at the top of the same page. At most 40 characters, no
+control characters, trimmed.
 
 ## 3. Hidden displays
 

@@ -237,6 +237,7 @@ fn nothing_is_done_without_a_session() {
     for path in [
         "installations",
         "installations/hall/key",
+        "installations/hall/key/name",
         "installations/hall/displays",
         "installations/hall/join",
         "displays/foyer",
@@ -386,6 +387,80 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert!(!bad.body.contains("\"<b>\""));
     // What was entered stays in the form, open.
     assert!(bad.body.contains("<details open>"), "{}", bad.body);
+}
+
+#[test]
+fn an_admin_names_the_captains_key_and_renames_it() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    assert_eq!(install(&base, &session, "hall", &Captain::new()), 303);
+    let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    let home = || get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(home().contains("Captain's key registered"), "{}", home());
+    assert!(page().contains("Give it a name"), "{}", page());
+    // With a new key.
+    let key = Captain::new().written().replace(':', "%3A");
+    let keyed = post(
+        &format!("{base}/admin/installations/hall/key"),
+        Some(&session),
+        &format!("key={key}&name=laptop+%3Cb%3Eof%3C%2Fb%3E+the+hall"),
+    );
+    assert_eq!(keyed.status, 303, "{}", keyed.body);
+    // Escaped, on the installation's page and the front page.
+    let named = "laptop &#60;b&#62;of&#60;/b&#62; the hall";
+    assert!(
+        page().contains(&format!("<p><b>{named}</b></p>")),
+        "{}",
+        page()
+    );
+    assert!(
+        home().contains(&format!("Captain's key <b>{named}</b>")),
+        "{}",
+        home()
+    );
+    // Renamed, the key kept.
+    let rename = |name: &str| {
+        post(
+            &format!("{base}/admin/installations/hall/key/name"),
+            Some(&session),
+            &format!("name={name}"),
+        )
+    };
+    assert_eq!(rename("old+laptop").status, 303);
+    assert!(page().contains("<p><b>old laptop</b></p>"), "{}", page());
+    assert!(page().contains(&key.replace("%3A", ":")), "{}", page());
+    // Too long, here and with a key; the name stays.
+    let long = "x".repeat(harbour::installations::MAX_KEY_NAME + 1);
+    let refused = rename(&long);
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused.body.contains("the key&#39;s name"),
+        "{}",
+        refused.body
+    );
+    let refused = post(
+        &format!("{base}/admin/installations/hall/key"),
+        Some(&session),
+        &format!(
+            "key={}&name={long}",
+            Captain::new().written().replace(':', "%3A")
+        ),
+    );
+    assert_eq!(refused.status, 400);
+    assert!(page().contains("<p><b>old laptop</b></p>"), "{}", page());
+    assert!(page().contains(&key.replace("%3A", ":")), "{}", page());
+    // Emptied: no name shown.
+    assert_eq!(rename("").status, 303);
+    assert!(home().contains("Captain's key registered"), "{}", home());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/attic/key/name"),
+            Some(&session),
+            "name=x"
+        )
+        .status,
+        404
+    );
 }
 
 #[test]

@@ -7,7 +7,7 @@
 <article class="card">
 <header><a href="/admin/installations/{{ i.name|urlencode }}">{{ i.name }}</a></header>
 <p>
-{%- if i.keyed %}Captain's key registered{% else %}<span class="warn">No captain's key yet</span>{% endif %};
+{%- if i.keyed %}Captain's key {% if i.key_name.is_empty() %}registered{% else %}<b>{{ i.key_name }}</b>{% endif %}{% else %}<span class="warn">No captain's key yet</span>{% endif %};
 {% match i.displays %}{% when 0 %}no display{% when 1 %}1 display{% when n %}{{ n }} displays{% endmatch %}.</p>
 </article>
 {%- else %}
