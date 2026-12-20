@@ -205,6 +205,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE installations ADD COLUMN key_name TEXT NOT NULL DEFAULT '';",
     // 16: displays hidden from the front page (plan 0027 part 3).
     "ALTER TABLE displays ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    // 17: the games in an order of the admins' (plan 0027 part 4), at
+    // first the order they were entered in.
+    "ALTER TABLE games ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+    UPDATE games SET position = id;",
 ];
 
 #[derive(Debug, thiserror::Error)]

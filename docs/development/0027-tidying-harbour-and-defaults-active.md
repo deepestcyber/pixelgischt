@@ -20,7 +20,7 @@ URLs, pages or the database beyond the usual migration.
 | 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | done |
 | 2 | A name for the captain's key | done |
 | 3 | Hidden displays | done |
-| 4 | Games on offer: compact list, edit, order | open |
+| 4 | Games on offer: compact list, edit, order | done |
 | 5 | The last player leaving ends the game at once | open |
 | 6 | ADR: the default harbour and the default installation | open |
 | 7 | harbour: a default installation | open |
@@ -106,7 +106,7 @@ as proposed; the captain's list, and its version, do not change.
 
 ## 4. Games on offer: compact list, edit, order
 
-Status: open
+Status: done
 
 - The office's list of games shows each game as one compact row: icon,
   title, author (owner of the repository) and description. The rest of
@@ -126,6 +126,28 @@ Status: open
   anew and keeps the position; a failed load keeps the old game;
   moving up and down, at the ends; the captain's list comes in that
   order; the phones show it.
+
+Done. The games are harbour's, offered by every installation, so their
+order is one for all, not one per installation as planned. Migration 17
+adds `position`, at first the order of entry; a new game comes last.
+Up and Down (`POST /admin/games/ID/up`, `/down`) swap a game with its
+neighbour, in a transaction; the first has no Up, the last no Down. The
+captain's list comes in that order and changes its version with it; the
+captain keeps the order into the phones' list (stowage and quartermaster
+keep the list's order, unchanged).
+
+Each game is one row: its icon at up to 32 pixels, its name, who made it
+(its authors, else the owner of its repository) and its description;
+the row opens (`<details>`) to what the page showed before, with Change
+and Remove. Change (`POST /admin/games/ID`) takes a reference and the
+mode, loads the game first and keeps the entry, its place and whether
+it is hidden; what does not load, or another entry's reference, leaves
+it as it was and shows the form open with what was entered. The page
+was looked at in a headless browser at phone width; the boxes inside an
+open row needed their own rule to stay plain while closed.
+
+The figurehead stays as it was: each installation picks it on its own
+page from the same list.
 
 ## 5. The last player leaving ends the game at once
 

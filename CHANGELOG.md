@@ -31,7 +31,10 @@ in.
   and statistics, and the office where admins keep installations,
   displays and the games on offer, which the captain loads from GitHub;
   admins give each captain's key a name, to tell them apart, and hide
-  displays from the front page, which still work as any other.
+  displays from the front page, which still work as any other. The
+  office lists the games in compact rows that open for the rest; admins
+  change a game's reference in place and set the order the phones list
+  the games in.
 - Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
   three sizes, with edges that wrap around or walls, ramming and crates
   with power-ups, all chosen in the lobby.

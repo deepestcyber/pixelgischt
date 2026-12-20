@@ -1112,12 +1112,14 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
     assert_eq!(enter("anna/games/idle", "follow").status, 303);
     let page = get(&games_url, Some(&session)).body;
     for shown in [
-        "<header>Race</header>",
+        "<b>Race</b>",
         "anna/games/race@main",
         "0123456",
         "2 to 4 players",
         "pinned",
-        "<header>Idle</header>",
+        "<b>Idle</b>",
+        // Without authors, the owner of its repository.
+        "<small>by anna</small>",
         "follows its branch",
         "1 player",
         // What the games say of themselves (ADR 35).
@@ -1126,8 +1128,9 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         "<summary>How to play</summary>",
         "Steer.\nFire.",
         "<dt>Version</dt><dd>1.1</dd>",
-        "width=\"64\" height=\"64\"",
-        "<span class=\"icon none\">",
+        // In the row, small.
+        "width=\"32\" height=\"32\"",
+        "<span class=\"icon none small\">",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
     }
@@ -1316,6 +1319,141 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         .status,
         404
     );
+}
+
+#[test]
+fn admins_change_games_in_place_and_order_them() {
+    let (site, archives) = github();
+    for path in ["main", "dev"] {
+        archives.lock().unwrap().insert(
+            format!("/anna/games/archive/{path}.tar.gz"),
+            race(OLD, "Race"),
+        );
+    }
+    let base = start_at(false, &site);
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    let games_url = format!("{base}/admin/games");
+    let form = |reference: &str, mode: &str| {
+        format!(
+            "reference={}&mode={mode}",
+            reference.replace('/', "%2F").replace('@', "%40")
+        )
+    };
+    for reference in ["anna/games/race@main", "anna/games/idle@main"] {
+        assert_eq!(
+            post(&games_url, Some(&session), &form(reference, "pin")).status,
+            303
+        );
+    }
+    let token = hall.log_in(&base);
+    let names = || {
+        listed(&base, &token)["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), ["Race", "Idle"]);
+    let page = get(&games_url, Some(&session)).body;
+    let id_of = |page: &str, name: &str| -> String {
+        let at = page.find(&format!("<b>{name}</b>")).unwrap();
+        let before = &page[..at];
+        let from = before.rfind("id=\"game-").unwrap() + 9;
+        before[from..].split('"').next().unwrap().to_string()
+    };
+    let (race, idle) = (id_of(&page, "Race"), id_of(&page, "Idle"));
+    // The first has no Up, the last no Down.
+    assert!(!page.contains(&format!("/admin/games/{race}/up")), "{page}");
+    assert!(
+        page.contains(&format!("/admin/games/{race}/down")),
+        "{page}"
+    );
+    assert!(page.contains(&format!("/admin/games/{idle}/up")), "{page}");
+    assert!(
+        !page.contains(&format!("/admin/games/{idle}/down")),
+        "{page}"
+    );
+    // Idle up: the captain gets it first.
+    let version = listed(&base, &token)["version"].clone();
+    let up = post(&format!("{games_url}/{idle}/up"), Some(&session), "");
+    assert_eq!(up.status, 303);
+    assert_eq!(
+        up.location.as_deref(),
+        Some(format!("/admin/games#game-{idle}").as_str())
+    );
+    assert_eq!(names(), ["Idle", "Race"]);
+    assert_ne!(listed(&base, &token)["version"], version);
+    assert_eq!(
+        post(&format!("{games_url}/{race}/up"), Some(&session), "").status,
+        303
+    );
+    assert_eq!(names(), ["Race", "Idle"]);
+    assert_eq!(
+        post(&format!("{games_url}/99/up"), Some(&session), "").status,
+        404
+    );
+    // Changed in place: to another branch, following.
+    let changed = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/games/race@dev", "follow"),
+    );
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    let list = listed(&base, &token);
+    assert_eq!(list["games"][0]["reference"], "anna/games/race@dev");
+    assert_eq!(names(), ["Race", "Idle"]);
+    let page = get(&games_url, Some(&session)).body;
+    assert!(page.contains("follows its branch"), "{page}");
+    // What does not load leaves it as it was, the form open with what
+    // was entered.
+    let refused = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/nothing@main", "pin"),
+    );
+    assert_eq!(refused.status, 400);
+    assert!(refused.body.contains("does not load"), "{}", refused.body);
+    assert!(
+        refused.body.contains(r#"value="anna/nothing@main""#)
+            || refused.body.contains(r#"value="anna&#47;nothing@main""#),
+        "{}",
+        refused.body
+    );
+    assert!(
+        refused.body.contains("<details class=\"game\" open>"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        listed(&base, &token)["games"][0]["reference"],
+        "anna/games/race@dev"
+    );
+    // Nor another entry's reference.
+    let taken = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/games/idle@main", "pin"),
+    );
+    assert_eq!(taken.status, 400);
+    assert!(taken.body.contains("already"), "{}", taken.body);
+    assert_eq!(
+        post(
+            &format!("{games_url}/99"),
+            Some(&session),
+            &form("anna/games/race@main", "pin")
+        )
+        .status,
+        404
+    );
+    // Not without a session.
+    assert_eq!(
+        post(&format!("{games_url}/{race}/down"), None, "").status,
+        403
+    );
+    assert_eq!(post(&format!("{games_url}/{race}"), None, "").status, 403);
 }
 
 #[test]

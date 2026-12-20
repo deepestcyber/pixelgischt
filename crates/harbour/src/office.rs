@@ -178,6 +178,9 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         )
         .route("/admin/dev", post(set_dev))
         .route("/admin/games", get(games_page).post(add_game))
+        .route("/admin/games/{id}", post(change_game))
+        .route("/admin/games/{id}/up", post(game_up))
+        .route("/admin/games/{id}/down", post(game_down))
         .route("/admin/games/{id}/load", post(load_game))
         .route("/admin/games/{id}/icon", get(game_icon))
         .route("/admin/games/{id}/hidden", post(hide_game))
@@ -629,6 +632,33 @@ struct GamesPage<'a> {
     /// The sources blocked (ADR 40), and a new one as entered.
     blocked: Vec<games::Blocked>,
     source: &'a str,
+    /// An entry being changed, as entered, when that failed: its id, its
+    /// reference and whether it follows.
+    edit: Option<(i64, &'a str, bool)>,
+}
+
+impl GamesPage<'_> {
+    /// Whether entry `id` failed to change, to show it open.
+    fn editing(&self, id: &i64) -> bool {
+        self.edit.is_some_and(|(e, ..)| e == *id)
+    }
+
+    /// The reference in entry `entry`'s form: as entered, when changing it
+    /// failed, else as kept.
+    fn edit_reference(&self, entry: &games::Entry) -> String {
+        match self.edit {
+            Some((id, reference, _)) if id == entry.id => reference.to_string(),
+            _ => entry.reference.clone(),
+        }
+    }
+
+    /// Whether entry `entry`'s form says it follows its branch.
+    fn edit_following(&self, entry: &games::Entry) -> bool {
+        match self.edit {
+            Some((id, _, following)) if id == entry.id => following,
+            _ => entry.following,
+        }
+    }
 }
 
 /// The games page, with `message` and a new entry as entered.
@@ -639,7 +669,7 @@ fn games_list(
     reference: &str,
     following: bool,
 ) -> Reply {
-    games_page_with(harbour, status, message, reference, following, "")
+    games_page_with(harbour, status, message, reference, following, "", None)
 }
 
 /// The games page, with a new blocked source as entered too.
@@ -650,6 +680,7 @@ fn games_page_with(
     reference: &str,
     following: bool,
     source: &str,
+    edit: Option<(i64, &str, bool)>,
 ) -> Reply {
     match (games::all(&harbour.db), games::blocked(&harbour.db)) {
         (Ok(games), Ok(blocked)) => Reply::page(
@@ -662,6 +693,7 @@ fn games_page_with(
                 following,
                 blocked,
                 source,
+                edit,
             },
         ),
         (Err(e), _) | (_, Err(e)) => trouble(e),
@@ -700,6 +732,76 @@ async fn add_game(
             }
             Err(GameError::Db(e)) => trouble(e),
             Err(e) => games_list(harbour, 400, &e.to_string(), &form.reference, following),
+        }
+    })
+    .await
+}
+
+/// Changes entry `id` to the reference and mode entered: loads it from
+/// GitHub first, and keeps it as it was when that fails.
+async fn change_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+    Form(form): Form<GameForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::get(&harbour.db, id) {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_here("No such game."),
+            Err(e) => return trouble(e),
+        }
+        let following = form.mode == "follow";
+        let changed = games::check(&harbour.settings.github, &form.reference, following)
+            .and_then(|checked| games::change(&harbour.db, id, &checked, following));
+        match changed {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(GameError::Unknown) => not_here("No such game."),
+            Err(e) => games_page_with(
+                harbour,
+                400,
+                &e.to_string(),
+                "",
+                false,
+                "",
+                Some((id, &form.reference, following)),
+            ),
+        }
+    })
+    .await
+}
+
+/// Moves entry `id` one place towards the first.
+async fn game_up(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    shift_game(harbour, session, id, true).await
+}
+
+/// Moves entry `id` one place towards the last.
+async fn game_down(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    shift_game(harbour, session, id, false).await
+}
+
+async fn shift_game(harbour: Arc<Harbour>, session: Session, id: i64, up: bool) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::shift(&harbour.db, id, up) {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other(&format!("/admin/games#game-{id}"))
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such game."),
         }
     })
     .await
@@ -820,7 +922,7 @@ async fn block_source(
             Reply::see_other("/admin/games#blocked")
         }
         Err(GameError::Db(e)) => trouble(e),
-        Err(e) => games_page_with(harbour, 400, &e.to_string(), "", false, &form.source),
+        Err(e) => games_page_with(harbour, 400, &e.to_string(), "", false, &form.source, None),
     })
     .await
 }

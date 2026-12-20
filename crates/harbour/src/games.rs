@@ -115,6 +115,27 @@ impl Entry {
             .map_or(64, |side| side * (64 / side.max(1)).max(1))
     }
 
+    /// The side its icon is shown at in a list's row: as
+    /// [`Entry::icon_shown`], up to 32 pixels.
+    pub fn icon_small(&self) -> u32 {
+        self.icon
+            .map_or(32, |side| side * (32 / side.max(1)).max(1))
+    }
+
+    /// Who made it: its authors as the manifest names them, else the
+    /// owner of its repository.
+    pub fn by(&self) -> String {
+        if self.authors.is_empty() {
+            self.reference
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            self.authors.join(", ")
+        }
+    }
+
     /// How many play: `2 players`, `1 to 4 players`.
     pub fn players_text(&self) -> String {
         match self.players {
@@ -231,8 +252,9 @@ pub fn add(db: &Database, checked: &Checked, following: bool) -> Result<i64, Gam
     let about = &checked.about;
     let inserted = connection.execute(
         "INSERT INTO games (reference, following, commit_id, name, fewest, most, hidden, checked,
-             description, authors, instructions, icon, version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12)",
+             description, authors, instructions, icon, version, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12,
+             (SELECT COALESCE(MAX(position), 0) + 1 FROM games))",
         params![
             reference,
             following,
@@ -280,6 +302,88 @@ pub fn update(db: &Database, id: i64, checked: &Checked) -> Result<(), GameError
     if changed == 0 {
         return Err(GameError::Unknown);
     }
+    Ok(())
+}
+
+/// Entry `id` changed to `checked`, as entered anew, following or
+/// pinned; it keeps its place, and whether it is hidden. Nothing changes
+/// when another entry has that reference.
+pub fn change(db: &Database, id: i64, checked: &Checked, following: bool) -> Result<(), GameError> {
+    let reference = checked.reference.to_string();
+    let about = &checked.about;
+    let changed = db.lock().execute(
+        "UPDATE games SET reference = ?2, following = ?3, commit_id = ?4, name = ?5,
+             fewest = ?6, most = ?7, checked = ?8, description = ?9, authors = ?10,
+             instructions = ?11, icon = ?12, version = ?13
+         WHERE id = ?1",
+        params![
+            id,
+            reference,
+            following,
+            checked.commit,
+            checked.name,
+            checked.players[0],
+            checked.players[1],
+            now(),
+            about.description,
+            about.authors.join("\n"),
+            about.instructions,
+            about.icon.as_deref(),
+            about.version
+        ],
+    );
+    match changed {
+        Ok(0) => Err(GameError::Unknown),
+        Ok(_) => Ok(()),
+        Err(e) if taken(&e) => Err(GameError::Taken(reference)),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Moves entry `id` one place up, towards the first, or down; at the end
+/// it stays.
+pub fn shift(db: &Database, id: i64, up: bool) -> Result<(), GameError> {
+    let mut connection = db.lock();
+    let transaction = connection.transaction()?;
+    let position: i64 = transaction
+        .query_row("SELECT position FROM games WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or(GameError::Unknown)?;
+    let neighbour = if up {
+        "SELECT id, position FROM games WHERE position < ?1 OR (position = ?1 AND id < ?2)
+         ORDER BY position DESC, id DESC LIMIT 1"
+    } else {
+        "SELECT id, position FROM games WHERE position > ?1 OR (position = ?1 AND id > ?2)
+         ORDER BY position, id LIMIT 1"
+    };
+    let other: Option<(i64, i64)> = transaction
+        .query_row(neighbour, params![position, id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    if let Some((other, theirs)) = other {
+        // Equal places, which no entry gets but by hand, part first.
+        let (mine, theirs) = if theirs == position {
+            if up {
+                (position - 1, position)
+            } else {
+                (position + 1, position)
+            }
+        } else {
+            (theirs, position)
+        };
+        transaction.execute(
+            "UPDATE games SET position = ?2 WHERE id = ?1",
+            params![id, mine],
+        )?;
+        transaction.execute(
+            "UPDATE games SET position = ?2 WHERE id = ?1",
+            params![other, theirs],
+        )?;
+    }
+    transaction.commit()?;
     Ok(())
 }
 
@@ -343,10 +447,10 @@ pub fn icon(db: &Database, id: i64) -> Result<Option<Vec<u8>>, GameError> {
         .flatten())
 }
 
-/// All entries, the oldest first.
+/// All entries, in the admins' order.
 pub fn all(db: &Database) -> Result<Vec<Entry>, GameError> {
     let connection = db.lock();
-    let mut statement = connection.prepare(&format!("{COLUMNS} ORDER BY id"))?;
+    let mut statement = connection.prepare(&format!("{COLUMNS} ORDER BY position, id"))?;
     let rows = statement.query_map([], row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -659,6 +763,84 @@ mod tests {
         ] {
             assert!(matches!(missing, Err(GameError::Unknown)));
         }
+    }
+
+    #[test]
+    fn entries_keep_the_admins_order() {
+        let db = Database::in_memory().unwrap();
+        let hall = installations::add(&db, "hall").unwrap();
+        let a = add(&db, &checked("anna/games/a", COMMIT, "A"), false).unwrap();
+        let b = add(&db, &checked("anna/games/b", COMMIT, "B"), false).unwrap();
+        let c = add(&db, &checked("anna/games/c", COMMIT, "C"), false).unwrap();
+        let order = || {
+            all(&db)
+                .unwrap()
+                .iter()
+                .map(|e| e.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(), ["A", "B", "C"]);
+        shift(&db, c, true).unwrap();
+        assert_eq!(order(), ["A", "C", "B"]);
+        shift(&db, c, true).unwrap();
+        assert_eq!(order(), ["C", "A", "B"]);
+        // At the ends it stays.
+        shift(&db, c, true).unwrap();
+        shift(&db, b, false).unwrap();
+        assert_eq!(order(), ["C", "A", "B"]);
+        shift(&db, a, false).unwrap();
+        assert_eq!(order(), ["C", "B", "A"]);
+        // The captain gets them so; a new one comes last.
+        let names = |db: &Database| {
+            listing(db, hall)
+                .unwrap()
+                .games
+                .iter()
+                .map(|g| g.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&db), ["C", "B", "A"]);
+        let before = listing(&db, hall).unwrap().version;
+        add(&db, &checked("anna/games/d", COMMIT, "D"), false).unwrap();
+        assert_eq!(order(), ["C", "B", "A", "D"]);
+        assert_ne!(listing(&db, hall).unwrap().version, before);
+        // Removing one leaves the others in order.
+        remove(&db, b).unwrap();
+        assert_eq!(order(), ["C", "A", "D"]);
+        shift(&db, a, true).unwrap();
+        assert_eq!(order(), ["A", "C", "D"]);
+        assert!(matches!(shift(&db, b, true), Err(GameError::Unknown)));
+    }
+
+    #[test]
+    fn an_entry_is_changed_in_its_place() {
+        let db = Database::in_memory().unwrap();
+        let a = add(&db, &checked("anna/games/a", COMMIT, "A"), false).unwrap();
+        let b = add(&db, &checked("anna/games/b@main", COMMIT, "B"), false).unwrap();
+        add(&db, &checked("anna/games/c", COMMIT, "C"), false).unwrap();
+        hide(&db, b, true).unwrap();
+        let mut newer = checked("anna/games/b2@dev", NEWER, "B2");
+        newer.players = [2, 2];
+        change(&db, b, &newer, true).unwrap();
+        let entry = get(&db, b).unwrap().unwrap();
+        assert_eq!(entry.reference, "anna/games/b2@dev");
+        assert!(entry.following);
+        assert_eq!(entry.commit, NEWER);
+        assert_eq!((entry.name.as_str(), entry.players), ("B2", [2, 2]));
+        assert!(entry.hidden);
+        let order: Vec<_> = all(&db).unwrap().iter().map(|e| e.name.clone()).collect();
+        assert_eq!(order, ["A", "B2", "C"]);
+        // Another entry's reference: nothing changes.
+        assert!(matches!(
+            change(&db, b, &checked("anna/games/a", COMMIT, "A"), false),
+            Err(GameError::Taken(_))
+        ));
+        assert_eq!(get(&db, b).unwrap().unwrap().name, "B2");
+        assert_eq!(get(&db, a).unwrap().unwrap().name, "A");
+        assert!(matches!(
+            change(&db, 99, &newer, false),
+            Err(GameError::Unknown)
+        ));
     }
 
     #[test]
