@@ -231,6 +231,7 @@ fn nothing_is_done_without_a_session() {
         "installations",
         "installations/hall/key",
         "installations/hall/displays",
+        "installations/hall/join",
         "displays/foyer",
         "displays/foyer/remove",
         "admins",
@@ -1532,4 +1533,114 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
     assert_eq!(post(&strikes, None, "kind=sailor&name=bo").status, 403);
     let cellar = format!("{base}/admin/installations/cellar/expeditions");
     assert_eq!(post(&cellar, Some(&session), day).status, 404);
+}
+
+/// The displays as the captain with session `token` gets them.
+fn displays_listed(base: &str, token: &str) -> serde_json::Value {
+    let mut response = agent()
+        .get(format!("{base}/api/displays"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .call()
+        .expect("harbour answers");
+    assert_eq!(response.status().as_u16(), 200);
+    serde_json::from_str(&response.body_mut().read_to_string().expect("in the test"))
+        .expect("in the test")
+}
+
+#[test]
+fn admins_set_the_join_codes_which_the_captain_gets_with_its_displays() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(add_display(&base, &session, "hall", "main"), 303);
+    let token = hall.log_in(&base);
+    let before = displays_listed(&base, &token);
+    assert_eq!(before["join"]["template"], "");
+    assert_eq!(before["join"]["rotate"], 60);
+    // No template: no codes shown, the usual turn in the form.
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        page.contains("name=\"rotate\" type=\"number\" min=\"0\" max=\"3600\" value=\"60\""),
+        "{page}"
+    );
+    assert!(!page.contains("Join code of"), "{page}");
+    let set = |form: &str| {
+        post(
+            &format!("{base}/admin/installations/hall/join"),
+            Some(&session),
+            form,
+        )
+    };
+    let template = "https://qr.example/render.png?content={url}&text={display}&width={width}";
+    let encoded = template
+        .replace(':', "%3A")
+        .replace('/', "%2F")
+        .replace('?', "%3F")
+        .replace('{', "%7B")
+        .replace('}', "%7D")
+        .replace('=', "%3D")
+        .replace('&', "%26");
+    let done = set(&format!("template={encoded}&rotate=30"));
+    assert_eq!(done.status, 303, "{}", done.body);
+    assert_eq!(done.location.as_deref(), Some("/admin/installations/hall"));
+    // The captain gets them, under a new version.
+    let after = displays_listed(&base, &token);
+    assert_eq!(after["join"]["template"], template);
+    assert_eq!(after["join"]["rotate"], 30);
+    assert_ne!(after["version"], before["version"]);
+    // The office shows each display's code, as the generator draws it.
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    let image = format!(
+        "src=\"https://qr.example/render.png?content={}%2Fd%2Fmain&#38;text=main&#38;width=128\"",
+        base.replace(':', "%3A").replace('/', "%2F")
+    );
+    assert!(page.contains(&image), "{image} not in {page}");
+    assert!(page.contains("alt=\"Join code of Hall\""), "{page}");
+    // What does not fit is shown with what was entered, and nothing changes.
+    for (form, says) in [
+        (
+            "template=http%3A%2F%2Fqr.example%2F%7Burl%7D&rotate=30",
+            "not an https address",
+        ),
+        (
+            "template=https%3A%2F%2Fqr.example%2F%7Bname%7D&rotate=30",
+            "braces",
+        ),
+        ("template=&rotate=3601", "at most 3600 seconds"),
+        ("template=&rotate=soon", "whole number of seconds"),
+    ] {
+        let refused = set(form);
+        assert_eq!(refused.status, 400, "{form}");
+        assert!(refused.body.contains(says), "{form}: {}", refused.body);
+        assert!(refused.body.contains("aria-invalid=\"true\""), "{form}");
+    }
+    let refused = set("template=&rotate=soon");
+    assert!(refused.body.contains("value=\"soon\""), "{}", refused.body);
+    assert_eq!(displays_listed(&base, &token)["join"], after["join"]);
+    // None, and no turns.
+    assert_eq!(set("template=&rotate=0").status, 303);
+    let off = displays_listed(&base, &token);
+    assert_eq!(off["join"]["template"], "");
+    assert_eq!(off["join"]["rotate"], 0);
+    // Without a session, or for no installation: nothing.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/hall/join"),
+            None,
+            "template=&rotate=5"
+        )
+        .status,
+        403
+    );
+    assert_eq!(displays_listed(&base, &token)["join"]["rotate"], 0);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/cellar/join"),
+            Some(&session),
+            "template=&rotate=5"
+        )
+        .status,
+        404
+    );
 }

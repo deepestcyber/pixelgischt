@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pixelgischt::display::check_name;
+use pixelgischt::join::{JoinCodes, MAX_ROTATE, check_template};
 use pixelgischt::login::PUBLIC_KEY;
 use rusqlite::{OptionalExtension, params};
 
@@ -29,6 +30,8 @@ pub enum InstallationError {
     Unknown(String),
     #[error("this key belongs to another installation")]
     KeyTaken,
+    #[error("{0}")]
+    Join(String),
 }
 
 impl From<rusqlite::Error> for InstallationError {
@@ -148,9 +151,106 @@ pub fn keys(db: &Database) -> Result<BTreeMap<Id, Key>, InstallationError> {
     Ok(keys)
 }
 
+/// Installation `installation`'s join codes (ADR 45); the defaults for an
+/// installation that is not there.
+pub fn join_codes(db: &Database, installation: Id) -> Result<JoinCodes, InstallationError> {
+    Ok(db
+        .lock()
+        .query_row(
+            "SELECT join_template, rotate FROM installations WHERE id = ?1",
+            [installation],
+            |row| {
+                Ok(JoinCodes {
+                    template: row.get(0)?,
+                    rotate: row.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// Sets installation `name`'s join codes, once checked: the template as
+/// [`check_template`] takes it, the turn at most [`MAX_ROTATE`] seconds.
+pub fn set_join_codes(
+    db: &Database,
+    name: &str,
+    codes: &JoinCodes,
+) -> Result<(), InstallationError> {
+    check_template(&codes.template).map_err(InstallationError::Join)?;
+    if codes.rotate > MAX_ROTATE {
+        return Err(InstallationError::Join(format!(
+            "a turn takes at most {MAX_ROTATE} seconds"
+        )));
+    }
+    let changed = db.lock().execute(
+        "UPDATE installations SET join_template = ?2, rotate = ?3 WHERE name = ?1",
+        params![name, codes.template, codes.rotate],
+    )?;
+    if changed == 0 {
+        return Err(InstallationError::Unknown(name.into()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_codes_are_kept_once_checked() {
+        let db = Database::in_memory().unwrap();
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        // A new installation: no template, the usual turn.
+        assert_eq!(join_codes(&db, hall).unwrap(), JoinCodes::default());
+        let codes = JoinCodes {
+            template: "https://qr.example/render.png?content={url}&width={width}".into(),
+            rotate: 30,
+        };
+        set_join_codes(&db, "hall", &codes).unwrap();
+        assert_eq!(join_codes(&db, hall).unwrap(), codes);
+        assert_eq!(join_codes(&db, foyer).unwrap(), JoinCodes::default());
+        // The longest turn passes, a longer one or a wrong template not;
+        // what was kept stays.
+        let longest = JoinCodes {
+            rotate: MAX_ROTATE,
+            ..codes.clone()
+        };
+        set_join_codes(&db, "hall", &longest).unwrap();
+        for wrong in [
+            JoinCodes {
+                rotate: MAX_ROTATE + 1,
+                ..codes.clone()
+            },
+            JoinCodes {
+                template: "http://qr.example/{url}".into(),
+                ..codes.clone()
+            },
+            JoinCodes {
+                template: "https://qr.example/{name}".into(),
+                ..codes.clone()
+            },
+        ] {
+            assert!(matches!(
+                set_join_codes(&db, "hall", &wrong),
+                Err(InstallationError::Join(_))
+            ));
+        }
+        assert_eq!(join_codes(&db, hall).unwrap(), longest);
+        // None, and no turns: fine. No such installation: told.
+        let off = JoinCodes {
+            template: String::new(),
+            rotate: 0,
+        };
+        set_join_codes(&db, "hall", &off).unwrap();
+        assert_eq!(join_codes(&db, hall).unwrap(), off);
+        assert!(matches!(
+            set_join_codes(&db, "cellar", &off),
+            Err(InstallationError::Unknown(_))
+        ));
+        assert_eq!(join_codes(&db, 99).unwrap(), JoinCodes::default());
+    }
 
     #[test]
     fn a_key_registered_finds_its_installation() {

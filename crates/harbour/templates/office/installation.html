@@ -76,6 +76,27 @@
 <button class="secondary">{% if own %}Forbid them{% else %}Allow them{% endif %}</button>
 </form>
 </article>
+<article class="card" id="join">
+<header>Join codes</header>
+<p>While nothing is played, the figurehead shows each display's QR code, from an outside generator; with several displays, one after the other.</p>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/join">
+<label>Generator
+<input name="template" value="{{ join.0 }}" maxlength="{{ max_template }}" placeholder="https://qr.example/render.png?content={url}&amp;width={width}"{% if join_failed %} aria-invalid="true"{% endif %}>
+<small><code>{url}</code>: the display's page, <code>{display}</code>: its name, <code>{width}</code>: the width in pixels the captain asks for. Empty: a plain code.</small>
+</label>
+<label>Seconds per display
+<input name="rotate" type="number" min="0" max="{{ max_rotate }}" value="{{ join.1 }}"{% if join_failed %} aria-invalid="true"{% endif %}>
+<small>0: the crew stays on its display.</small>
+</label>
+<button>Set</button>
+</form>
+{%- for j in join_shown %}
+<figure>
+<img src="{{ j.image }}" alt="Join code of {{ j.title }}" width="{{ preview_width }}" loading="lazy">
+<figcaption>{{ j.title }}, {{ preview_width }} pixels wide</figcaption>
+</figure>
+{%- endfor %}
+</article>
 <h2>Displays</h2>
 {%- for d in displays %}
 <article class="card">

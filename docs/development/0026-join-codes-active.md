@@ -1,6 +1,6 @@
 # Join codes on the displays
 
-Status: planned
+Status: active
 
 While nothing is played, the display shows the figurehead
 ([ADR 20](../adr/0020-games-started-by-players-at-the-display.md)), which
@@ -32,7 +32,7 @@ Status values: `open`, `in progress`, `done`.
 
 | # | Part | Status |
 | --- | --- | --- |
-| 1 | harbour: the template and `rotate`, in the office and to the captain | open |
+| 1 | harbour: the template and `rotate`, in the office and to the captain | done |
 | 2 | The captain: fetching the images, keeping them, the plain code | open |
 | 3 | helm and the game interface: `pg.images.join` and `pg.join` | open |
 | 4 | The figurehead: tracer shows the wandering code | open |
@@ -41,7 +41,7 @@ Status values: `open`, `in progress`, `done`.
 
 ## 1. harbour: the template and `rotate`, in the office and to the captain
 
-Status: open
+Status: done
 
 Goal: an admin enters the generator's template and the turn time; the
 captain gets both.
@@ -59,6 +59,29 @@ captain gets both.
 - Tests: the migration on a database from before; the form's checks
   (http, other placeholders, too long, `rotate` out of range); filling in
   with percent-encoding; the dock's answer.
+
+Done. The shared module `pixelgischt::join` holds what harbour and the
+captain both need: `JoinCodes { template, rotate }` (no template and 60
+seconds by default), `check_template` (empty, or `https://` with a host,
+at most `MAX_TEMPLATE` bytes, no spaces or control characters, braces
+only around `{url}`, `{display}` and `{width}`) and `fill`, which
+percent-encodes `{url}` and `{display}` (all but letters, digits and
+`-._~`). Migration 14 adds `join_template` and `rotate` to installations;
+`installations::join_codes` and `set_join_codes` read and check them
+(`rotate` at most `MAX_ROTATE`, 3600). The captain's `Listing` carries
+them as `join` (`#[serde(default)]`), and the list's version hashes
+displays and join codes together, so a change reaches a waiting captain
+as a change of the displays does (`displays_changed`).
+
+The office has a card "Join codes" on the installation's page: the
+template and the seconds per display, posted to
+`/admin/installations/NAME/join`; what does not pass is shown with what
+was entered and status 400. With a template, each display's code shows
+as an `<img>` from the generator, filled in with harbour's origin as the
+browser reached it. harbour does not know the displays' sizes, so the
+office always asks for 128 pixels (`JOIN_PREVIEW_WIDTH`); the captain
+asks for each display's own (part 2). harbour sets no
+Content-Security-Policy, so the browser loads the images.
 
 ## 2. The captain: fetching the images, keeping them, the plain code
 

@@ -196,6 +196,10 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         PRIMARY KEY (installation, kind, name)
     ) WITHOUT ROWID;",
+    // 14: each installation's join codes (ADR 45, plan 0026 part 1): the
+    // generator's template, empty for none, and the seconds of a turn.
+    "ALTER TABLE installations ADD COLUMN join_template TEXT NOT NULL DEFAULT '';
+    ALTER TABLE installations ADD COLUMN rotate INTEGER NOT NULL DEFAULT 60;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -367,6 +371,28 @@ mod tests {
         assert_eq!(other.join().unwrap().unwrap(), 2);
         drop(first);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn installations_from_before_get_no_join_codes_and_the_usual_turn() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap();
+        migrate(&mut connection, &MIGRATIONS[..14]).unwrap();
+        connection
+            .execute(
+                "INSERT INTO installations (name, created) VALUES ('hall', 9)",
+                [],
+            )
+            .unwrap();
+        migrate(&mut connection, MIGRATIONS).unwrap();
+        let row: (String, u32) = connection
+            .query_row("SELECT join_template, rotate FROM installations", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, (String::new(), pixelgischt::join::DEFAULT_ROTATE));
     }
 
     #[test]
