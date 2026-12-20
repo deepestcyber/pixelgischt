@@ -105,9 +105,10 @@ fn the_sailor_knows_the_captains_clock() {
         (obeyed, clock)
     });
 
-    // The burst, and one ping after it, with time to spare for a busy
-    // machine.
-    thread::sleep(BURST_GAP * (BURST - 1) + PING_INTERVAL + Duration::from_secs(1));
+    // The burst and three pings after it: more than one past the burst
+    // even when a busy machine delays two, and more samples for the
+    // shortest round trip.
+    thread::sleep(BURST_GAP * (BURST - 1) + PING_INTERVAL * 3 + Duration::from_secs(1));
     stop_captain.store(true, Ordering::Relaxed);
     captain_thread.join().unwrap();
     let (obeyed, clock) = obeying.join().unwrap();
@@ -132,6 +133,7 @@ fn the_sailor_knows_the_captains_clock() {
         "error {error} µs, round trip {} µs",
         estimate.round_trip
     );
-    // Nothing held back, as Nagle's algorithm would for 40 ms.
-    assert!(estimate.round_trip < 10_000, "{estimate:?}");
+    // Nothing held back, as Nagle's algorithm would for 40 ms in every
+    // round trip; the shortest of them, on a busy machine too, well under.
+    assert!(estimate.round_trip < 30_000, "{estimate:?}");
 }

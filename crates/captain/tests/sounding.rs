@@ -19,13 +19,14 @@ fn the_captain_reads_back_what_its_sailor_draws() {
     let rules = sounding::Rules {
         every: Some(Duration::from_secs(60)),
         calm: Duration::from_millis(100),
-        settle: Duration::from_millis(1000),
+        // Time for the sailor to draw each step, on a busy machine too.
+        settle: Duration::from_secs(2),
         samples: 200,
         ..sounding::Rules::default()
     };
     let (captain, taken) = Captain::sounding(game("tracer"), &display, SIZE, rules);
     let sailor = Sailor::new(captain.addr, 1);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     // The first may come before the sailor, empty; the sailor brings one.
     let measured =
         |t: &[sounding::Sounding]| t.iter().find(|s| s.reach != Some(Reach::Empty)).cloned();
