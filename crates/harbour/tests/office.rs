@@ -238,6 +238,7 @@ fn nothing_is_done_without_a_session() {
         "installations",
         "installations/hall/key",
         "installations/hall/key/name",
+        "default",
         "installations/hall/displays",
         "installations/hall/join",
         "displays/foyer",
@@ -388,6 +389,94 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert!(!bad.body.contains("\"<b>\""));
     // What was entered stays in the form, open.
     assert!(bad.body.contains("<details open>"), "{}", bad.body);
+}
+
+#[test]
+fn sailors_naming_no_installation_follow_the_default() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let crew = || get(&format!("{base}/api/crew"), None);
+    // No installation, then none chosen.
+    let none = crew();
+    assert_eq!(none.status, 404);
+    assert!(
+        none.body.contains("no default installation"),
+        "{}",
+        none.body
+    );
+    assert!(
+        !get(&format!("{base}/admin"), Some(&session))
+            .body
+            .contains("Default for sailors")
+    );
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations"),
+            Some(&session),
+            "name=foyer"
+        )
+        .status,
+        303
+    );
+    assert_eq!(crew().status, 404);
+    let home = || get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(home().contains("Default for sailors"), "{}", home());
+    assert!(!home().contains("(default)"), "{}", home());
+    let choose = |name: &str| {
+        post(
+            &format!("{base}/admin/default"),
+            Some(&session),
+            &format!("installation={name}"),
+        )
+    };
+    // Foyer has no captain's key yet: said so.
+    assert_eq!(choose("foyer").status, 303);
+    assert!(
+        home().contains("foyer</a> <small>(default)</small>"),
+        "{}",
+        home()
+    );
+    let keyless = crew();
+    assert_eq!(keyless.status, 404);
+    assert!(
+        keyless.body.contains("no captain's key registered"),
+        "{}",
+        keyless.body
+    );
+    // Hall: as /api/crew/hall.
+    assert_eq!(choose("hall").status, 303);
+    let token = hall.log_in(&base);
+    let told = agent()
+        .post(format!("{base}/api/crew"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .send(r#"{"address":"10.0.0.9:1339"}"#)
+        .expect("harbour answers");
+    assert_eq!(told.status().as_u16(), 200);
+    let default = crew();
+    assert_eq!(default.status, 200);
+    assert!(default.body.contains("10.0.0.9:1339"), "{}", default.body);
+    assert_eq!(
+        default.body,
+        get(&format!("{base}/api/crew/hall"), None).body
+    );
+    assert!(
+        home().contains("hall</a> <small>(default)</small>"),
+        "{}",
+        home()
+    );
+    assert!(
+        home().contains(r#"<option value="hall" selected>"#),
+        "{}",
+        home()
+    );
+    // Unknown: nothing changes.
+    assert_eq!(choose("attic").status, 400);
+    assert_eq!(crew().status, 200);
+    // None again.
+    assert_eq!(choose("").status, 303);
+    assert_eq!(crew().status, 404);
 }
 
 #[test]

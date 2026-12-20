@@ -35,7 +35,8 @@ in.
   displays from the front page, which still work as any other. The
   office lists the games in compact rows that open for the rest; admins
   change a game's reference in place and set the order the phones list
-  the games in.
+  the games in. Admins choose a default installation, which sailors
+  that name none follow.
 - Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
   three sizes, with edges that wrap around or walls, ramming and crates
   with power-ups, all chosen in the lobby.

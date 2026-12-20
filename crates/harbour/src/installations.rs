@@ -181,6 +181,49 @@ pub fn key_names(db: &Database) -> Result<BTreeMap<Id, String>, InstallationErro
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The name of the default installation in `options`.
+const DEFAULT: &str = "default_installation";
+
+/// The installation sailors follow when they name none (ADR 46), if the
+/// admins chose one.
+pub fn default(db: &Database) -> Result<Option<Id>, InstallationError> {
+    Ok(db
+        .lock()
+        .query_row(
+            "SELECT i.id FROM options o JOIN installations i ON i.id = o.value
+             WHERE o.name = ?1",
+            [DEFAULT],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Makes installation `name` the default, or none.
+pub fn set_default(db: &Database, name: Option<&str>) -> Result<(), InstallationError> {
+    let connection = db.lock();
+    match name {
+        None => {
+            connection.execute("DELETE FROM options WHERE name = ?1", [DEFAULT])?;
+        }
+        Some(name) => {
+            let id: Id = connection
+                .query_row(
+                    "SELECT id FROM installations WHERE name = ?1",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| InstallationError::Unknown(name.into()))?;
+            connection.execute(
+                "INSERT INTO options (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                params![DEFAULT, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Installation `installation`'s join codes (ADR 45); the defaults for an
 /// installation that is not there.
 pub fn join_codes(db: &Database, installation: Id) -> Result<JoinCodes, InstallationError> {
@@ -280,6 +323,31 @@ mod tests {
             Err(InstallationError::Unknown(_))
         ));
         assert_eq!(join_codes(&db, 99).unwrap(), JoinCodes::default());
+    }
+
+    #[test]
+    fn the_admins_choose_a_default_installation_or_none() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        set_default(&db, Some("hall")).unwrap();
+        assert_eq!(default(&db).unwrap(), Some(hall));
+        set_default(&db, Some("foyer")).unwrap();
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        // An unknown one changes nothing.
+        assert!(matches!(
+            set_default(&db, Some("attic")),
+            Err(InstallationError::Unknown(_))
+        ));
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        set_default(&db, None).unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        set_default(&db, None).unwrap();
+        // Other options stay apart.
+        crate::dev::set_allowed(&db, true).unwrap();
+        assert_eq!(default(&db).unwrap(), None);
     }
 
     #[test]

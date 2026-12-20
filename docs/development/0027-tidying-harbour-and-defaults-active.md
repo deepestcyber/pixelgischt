@@ -23,7 +23,7 @@ URLs, pages or the database beyond the usual migration.
 | 4 | Games on offer: compact list, edit, order | done |
 | 5 | The last player leaving ends the game at once | done |
 | 6 | ADR: the default harbour and the default installation | done |
-| 7 | harbour: a default installation | open |
+| 7 | harbour: a default installation | done |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
 | 9 | Remove the WebRTC prototype | open |
 | 10 | Docs, changelog, a check | open |
@@ -220,7 +220,7 @@ An ADR, `Proposed`, for the user to accept, deciding:
 
 ## 7. harbour: a default installation
 
-Status: open
+Status: done
 
 - The office's front page chooses the default installation from those
   set up, or none; kept in the database.
@@ -232,6 +232,18 @@ Status: open
 - Deleting the default installation leaves no default.
 - Tests: choosing and clearing the default; the crew route with and
   without default; deleting it.
+
+Done. The choice is kept in harbour's `options`, as whether dev routes
+are allowed, by the installation's id; installations are not removed
+in harbour, so the point on removing the default fell away. The front
+page has a box "Default for sailors" with the installations and None
+(`POST /admin/default`), and marks the default one's card. `GET
+/api/crew` answers as `/api/crew/NAME` for it, with harbour's reasons
+when there is none or it has no captain's key yet. Tests: choosing,
+changing, an unknown one changes nothing, clearing; the route without
+installations, without a default, for one without a key, and equal to
+the named route once the captain told its address; no session, no
+change.
 
 ## 8. Captain and sailor: `https://pg.deepcyber.de` by default
 

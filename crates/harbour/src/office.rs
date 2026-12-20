@@ -177,6 +177,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             post(lift_strike),
         )
         .route("/admin/dev", post(set_dev))
+        .route("/admin/default", post(set_default))
         .route("/admin/games", get(games_page).post(add_game))
         .route("/admin/games/{id}", post(change_game))
         .route("/admin/games/{id}/up", post(game_up))
@@ -1208,6 +1209,31 @@ async fn lift_strike(
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+struct DefaultForm {
+    /// The installation's name; empty for none.
+    installation: String,
+}
+
+/// Makes an installation the one sailors follow when they name none
+/// (ADR 46), or none.
+async fn set_default(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<DefaultForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let name = Some(form.installation.as_str()).filter(|n| !n.is_empty());
+        match installations::set_default(&harbour.db, name) {
+            Ok(()) => Reply::see_other("/admin"),
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(e) => home_page(harbour, admin, 400, &format!("{e}."), ""),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct DevForm {
     /// `yes` to allow dev routes; anything else forbids them.
     dev: String,
@@ -1433,6 +1459,8 @@ struct InstallationCard {
     keyed: bool,
     /// The name of its captain's key, empty for none.
     key_name: String,
+    /// Whether sailors that name no installation follow this one.
+    default: bool,
     displays: usize,
 }
 
@@ -1467,12 +1495,17 @@ fn home_page(harbour: &Harbour, admin: &Admin, status: u16, message: &str, name:
         Ok(names) => names,
         Err(e) => return trouble(e),
     };
+    let default = match installations::default(db) {
+        Ok(default) => default,
+        Err(e) => return trouble(e),
+    };
     let installations = all
         .iter()
         .map(|(id, name)| InstallationCard {
             name: name.clone(),
             keyed: keys.contains_key(id),
             key_name: key_names.remove(id).unwrap_or_default(),
+            default: default == Some(*id),
             displays: shown.iter().filter(|d| d.installation == *id).count(),
         })
         .collect();

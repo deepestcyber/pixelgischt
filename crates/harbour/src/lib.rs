@@ -379,7 +379,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/answer/{id}", post(answer))
         .route("/api/stats", get(stats_json).post(post_stats))
         .route("/api/telemetry", post(post_telemetry))
-        .route("/api/crew", post(announce))
+        .route("/api/crew", post(announce).get(default_crew))
         .route("/api/crew/{name}", get(crew))
         .route("/api/operator", post(operator))
         .route("/stats", get(stats_page))
@@ -866,22 +866,48 @@ async fn announce(
 /// key registered, which its certificate has.
 async fn crew(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> Reply {
     blocking(&harbour, move |harbour| {
-        let (installation, key) = match installations::by_name(&harbour.db, &name) {
-            Ok(Some((installation, Some(key)))) => (installation, key),
-            Ok(Some((_, None))) => return Reply::error(404, "no captain's key registered"),
-            Ok(None) => return Reply::error(404, "no such installation"),
-            Err(e) => return database_trouble(&e),
-        };
-        let address = harbour.lock().crews.get(&installation).cloned();
-        Reply::json(
-            200,
-            &serde_json::json!({
-                "address": address,
-                "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
-            }),
-        )
+        match installations::by_name(&harbour.db, &name) {
+            Ok(Some((installation, key))) => crew_of(harbour, installation, key),
+            Ok(None) => Reply::error(404, "no such installation"),
+            Err(e) => database_trouble(&e),
+        }
     })
     .await
+}
+
+/// The crew of the default installation, for sailors that name none
+/// (ADR 46).
+async fn default_crew(State(harbour): State<Arc<Harbour>>) -> Reply {
+    blocking(&harbour, move |harbour| {
+        let installation = match installations::default(&harbour.db) {
+            Ok(Some(installation)) => installation,
+            Ok(None) => {
+                return Reply::error(404, "no default installation: name one, as /api/crew/NAME");
+            }
+            Err(e) => return database_trouble(&e),
+        };
+        match installations::key_of(&harbour.db, installation) {
+            Ok(key) => crew_of(harbour, installation, key),
+            Err(e) => database_trouble(&e),
+        }
+    })
+    .await
+}
+
+/// Where the captain of `installation` takes sailors, and the pin of its
+/// key.
+fn crew_of(harbour: &Harbour, installation: Id, key: Option<Key>) -> Reply {
+    let Some(key) = key else {
+        return Reply::error(404, "no captain's key registered");
+    };
+    let address = harbour.lock().crews.get(&installation).cloned();
+    Reply::json(
+        200,
+        &serde_json::json!({
+            "address": address,
+            "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
+        }),
+    )
 }
 
 /// The statistics as posted last, if any yet, with how many seconds ago
