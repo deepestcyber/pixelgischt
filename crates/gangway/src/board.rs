@@ -172,11 +172,15 @@ impl Board {
 
     /// Posts what the game set on its controller, all of it.
     pub fn rig(&self, rig: Rig) {
+        self.rig_at(rig, Instant::now());
+    }
+
+    /// The same, at `now`: a cooldown that is new counts from then.
+    fn rig_at(&self, rig: Rig, now: Instant) {
         let mut game = lock(&self.game);
         if game.rig == rig {
             return;
         }
-        let now = Instant::now();
         let cooldowns: HashMap<u64, Instant> = rig
             .settings
             .values()
@@ -204,6 +208,11 @@ impl Board {
     /// phone has no motion sensor, and their settings, each cooldown with
     /// the seconds left of it, none once it is over.
     pub fn view(&self, player: u32, motion: bool) -> View {
+        self.view_at(player, motion, Instant::now())
+    }
+
+    /// The same, at `now`: what is left of each cooldown then.
+    fn view_at(&self, player: u32, motion: bool, now: Instant) -> View {
         let game = lock(&self.game);
         let mut layout = game
             .rig
@@ -216,7 +225,6 @@ impl Board {
             layout = game.controller.layout(fallback);
         }
         let mut settings = game.rig.settings_of(player);
-        let now = Instant::now();
         for setting in settings.values_mut() {
             setting.cooldown = setting.cooldown.and_then(|mut c| {
                 let since = game.cooldowns.get(&c.n).copied().unwrap_or(now);
@@ -375,6 +383,7 @@ mod tests {
     }
 
     use pixelgischt::controller::{Change, Control, Cooldown, Kind, Value};
+    use std::time::Duration;
 
     fn layout(name: &str, kind: Kind, fallback: Option<&str>) -> Layout {
         Layout {
@@ -455,18 +464,30 @@ mod tests {
             cooldown: Some(Cooldown { seconds, n }),
             ..Setting::default()
         };
-        board.rig(rig(&[set(None, "rudder", cooldown(0.2, 1))]));
-        let left = board.view(1, true).settings["rudder"].cooldown.unwrap();
-        assert!(left.seconds <= 0.2 && left.seconds > 0.1, "{left:?}");
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        // The time is given, so a slow machine changes nothing.
+        let came = Instant::now();
+        let at = |ms| came + Duration::from_millis(ms);
+        let left = |ms| board.view_at(1, true, at(ms)).settings["rudder"].cooldown;
+        board.rig_at(rig(&[set(None, "rudder", cooldown(0.2, 1))]), came);
+        assert_eq!(left(0).unwrap().seconds, 0.2);
+        let later = left(50).unwrap().seconds;
+        assert!((later - 0.15).abs() < 1e-4, "{later}");
         // Another change keeps the time it came.
-        board.rig(rig(&[
-            set(None, "rudder", cooldown(0.2, 1)),
-            set(None, "hull", number(1.0)),
-        ]));
-        let left = board.view(1, true).settings["rudder"].cooldown.unwrap();
-        assert!(left.seconds < 0.1, "{left:?}");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(board.view(1, true).settings["rudder"].cooldown, None);
+        board.rig_at(
+            rig(&[
+                set(None, "rudder", cooldown(0.2, 1)),
+                set(None, "hull", number(1.0)),
+            ]),
+            at(120),
+        );
+        let later = left(120).unwrap().seconds;
+        assert!((later - 0.08).abs() < 1e-4, "{later}");
+        // Over once its time is up.
+        assert_eq!(left(200), None);
+        assert_eq!(left(220), None);
+        // A new cooldown, with another number, counts from when it came.
+        board.rig_at(rig(&[set(None, "rudder", cooldown(0.2, 2))]), at(300));
+        let anew = left(350).unwrap().seconds;
+        assert!((anew - 0.15).abs() < 1e-4, "{anew}");
     }
 }
