@@ -25,8 +25,9 @@ URLs, pages or the database beyond the usual migration.
 | 6 | ADR: the default harbour and the default installation | done |
 | 7 | harbour: a default installation | done |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
-| 9 | Remove the WebRTC prototype | open |
-| 10 | Docs, changelog, a check | open |
+| 9 | Removing installations | open |
+| 10 | Remove the WebRTC prototype | open |
+| 11 | Docs, changelog, a check | open |
 
 ## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
 
@@ -261,7 +262,34 @@ As the ADR of part 6 decides:
 - Tests: the defaults in the command line parsing; the sailor's URL
   without a path goes to `/api/crew`; the captain without harbour.
 
-## 9. Remove the WebRTC prototype
+## 9. Removing installations
+
+Status: open
+
+Admins make installations but cannot remove them; one made by mistake,
+or for an event that is over, stays on the front page for good.
+
+- The installation's page gets a Remove box, as displays and games
+  have, with a box to tick and its name to type, as it takes more with
+  it than those.
+- What goes with it, by the database's `ON DELETE CASCADE` (foreign
+  keys are on): its displays, its captain's key and name, its join
+  codes, and its statistics: sailings, minutes, scenes, voyages,
+  soundings, expeditions and strikes. The box says so. The statistics
+  go with it, as the user decided on 2026-12-21; whoever wants them
+  takes `/api/stats/minutes.csv` first.
+- Its captain is logged out at once, as when its key is replaced: its
+  sessions end, its crew's address and its live numbers go; the captain
+  is turned away from then on, and says so (ADR 46).
+- The default installation (part 7): removing it leaves none, which the
+  database's join already holds to; a test shows it.
+- Games stay; their figurehead mark was a column of the installation.
+- Tests: removing with its displays and statistics gone, the others'
+  untouched; its captain turned away and its sessions ended; its
+  sailors' route `GET /api/crew/NAME` answers 404; the default cleared;
+  the confirmation needed; no session, no removal.
+
+## 10. Remove the WebRTC prototype
 
 Status: open
 
@@ -286,7 +314,7 @@ it.
 - Check: no other reference to `prototypes/` remains (`grep`), and
   `nix flake check` passes.
 
-## 10. Docs, changelog, a check
+## 11. Docs, changelog, a check
 
 Status: open
 
