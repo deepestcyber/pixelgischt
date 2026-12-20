@@ -87,6 +87,30 @@ forwarded = true
 database = "/var/lib/pixelgischt-harbour/harbour.sqlite"
 ```
 
+## Join codes
+
+While nothing is played, each display shows its join code, the QR code
+that leads a phone to its page `/d/NAME`
+([ADR 45](adr/0045-the-figurehead-shows-each-displays-join-code.md)). An
+admin sets, on the installation's page in the office, the template of
+an outside generator and the seconds each display shows its code before
+the next one's turn (0 for no turns). The template is an `https` address
+with `{url}` (the display's page), `{display}` (its name) and `{width}`
+(the width in pixels, a third of the display's shorter side), the first
+two percent-encoded. With [WYLTKM](https://github.com/deepestcyber/wyltkm):
+
+```
+https://qr.deepcyber.de/render.png?content={url}&text={display}&width={width}&border=1
+```
+
+`border=1` gives the code its quiet zone, the light margin a scanner
+needs; without it, the code on the dark display does not scan. The
+office shows each display's code as the template gives it. The captain
+fetches the images, not harbour: the generator has to be reachable from
+the captain's network, and a captain that cannot reach it shows its last
+image, or a plain code of its own. The look of the codes depends on that
+generator.
+
 ## Statistics
 
 harbour keeps the installations' statistics in its database, with no end

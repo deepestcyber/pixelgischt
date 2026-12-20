@@ -1,6 +1,6 @@
 # Join codes on the displays
 
-Status: active
+Status: completed
 
 While nothing is played, the display shows the figurehead
 ([ADR 20](../adr/0020-games-started-by-players-at-the-display.md)), which
@@ -37,7 +37,7 @@ Status values: `open`, `in progress`, `done`.
 | 3 | helm and the game interface: `pg.images.join` and `pg.join` | done |
 | 4 | The figurehead: tracer shows the wandering code | done |
 | 5 | The captain: displays in turn while nothing is played | done |
-| 6 | Docs, changelog, a check on drydock and on the generator | open |
+| 6 | Docs, changelog, a check on drydock and on the generator | done |
 
 ## 1. harbour: the template and `rotate`, in the office and to the captain
 
@@ -252,7 +252,7 @@ moved to a whole turn. A sounding holds the turns while it runs
 
 ## 6. Docs, changelog, a check on drydock and on the generator
 
-Status: open
+Status: done
 
 - `docs/concept.md` (figurehead, active display in turn),
   `docs/games/interface.md` (`pg.join`, `join`), `docs/harbour.md` (the
@@ -262,6 +262,25 @@ Status: open
 - A check with two drydocks of different sizes as two displays and the
   real generator: both show their code in turn, each at its size, a
   phone scans it and lands on its display.
+
+Done. The docs and the changelog say it; `docs/harbour.md` has a section
+on join codes with the WYLTKM template and why it needs `border=1`.
+
+The check, with a throwaway test, not kept: two simulated displays,
+hall 640×360 and foyer 320×240, the tracer as the figurehead, the real
+generator and turns of 4 seconds. The generator gave 120×230 for hall
+and 80×143 for foyer; the crew went hall, foyer, hall, foyer, and each
+display showed its own code, with its name, at its size. `zbarimg` read
+`https://pg.example/d/foyer` and `.../d/hall` from the screenshots,
+some only scaled up three times; the first screenshot of hall, taken
+while the first sailor was still drawing, it did not read. No phone
+scanned the drydock; the links lead to `pg.example`.
+
+The check found a bug: a display's size that came while the thread was
+fetching another image did not wake it, and the second code came up to
+30 seconds late, as plain until then. The ensign now counts its changes
+and the thread looks again when the count moved
+(`a_change_while_fetching_is_not_missed`).
 
 ## Outside pixelgischt: whole modules in WYLTKM
 

@@ -169,6 +169,12 @@ location of the display.
 
 - Players play on their smartphones, in the browser, so nobody has to install an app. Access is
   through a QR code posted next to each display; scanning it chooses that display.
+- While nothing is played, the display shows that code itself: the **figurehead**, the game that
+  runs then, draws the display's **join code**
+  ([ADR 45](adr/0045-the-figurehead-shows-each-displays-join-code.md)). An outside generator
+  makes it, from a template an admin sets for the installation in harbour; without one, the
+  captain draws a plain code. With several displays, each shows its code in turn, `rotate`
+  seconds each (60 unless the admin says otherwise, 0 for never), until someone opens a game.
 - The page comes over HTTPS from **harbour**, a server on the internet. Through harbour the phone
   finds **gangway**, which runs inside the captain, and then talks to it directly over the WLAN,
   with WebRTC; game traffic never leaves the venue. Without internet there is no game
