@@ -198,11 +198,7 @@ pub fn ping(
         }
         out.flush()?;
         sent += 1;
-        let gap = if sent < BURST {
-            BURST_GAP
-        } else {
-            PING_INTERVAL
-        };
+        let gap = gap_after(sent);
         // Short naps, so stopping does not wait a whole interval.
         let next = Instant::now() + gap;
         while Instant::now() < next && !stop.load(Ordering::Relaxed) {
@@ -210,6 +206,16 @@ pub fn ping(
         }
     }
     Ok(())
+}
+
+/// The wait after ping number `sent`, counted from 1: the first
+/// [`BURST`] come [`BURST_GAP`] apart, the rest [`PING_INTERVAL`].
+fn gap_after(sent: u32) -> Duration {
+    if sent < BURST {
+        BURST_GAP
+    } else {
+        PING_INTERVAL
+    }
 }
 
 /// How the sailor keeps pace with the captain.
@@ -540,9 +546,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(noted.0.len(), BURST as usize);
-        for gap in noted.0.windows(2).map(|w| w[1] - w[0]) {
-            assert!(gap >= BURST_GAP && gap < PING_INTERVAL / 2, "{gap:?}");
+        // Never sooner than the burst's gap; the middle gap of the burst well
+        // under an interval, as a stall of a busy machine may stretch one.
+        let mut gaps: Vec<Duration> = noted.0.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.iter().all(|&gap| gap >= BURST_GAP), "{gaps:?}");
+        gaps.sort_unstable();
+        assert!(gaps[gaps.len() / 2] < PING_INTERVAL / 2, "{gaps:?}");
+    }
+
+    #[test]
+    fn the_burst_has_its_gap_and_then_the_interval() {
+        for sent in 1..BURST {
+            assert_eq!(gap_after(sent), BURST_GAP, "{sent}");
         }
+        assert_eq!(gap_after(BURST), PING_INTERVAL);
+        assert_eq!(gap_after(BURST + 100), PING_INTERVAL);
+        assert!(BURST_GAP < PING_INTERVAL / 2);
     }
 
     #[test]
@@ -720,7 +739,7 @@ mod tests {
         let mut battery = battery();
         let mut clock = Clock::new(Instant::now());
         // The captain's clock reads 0 at the pong; the sprite moves at 20
-        // px/s from 0, and the captain says nothing more for 300 ms.
+        // px/s from 0, and the captain says nothing more for a second.
         let moving = Order::Place {
             sprite: 7,
             image: 1,
@@ -736,7 +755,7 @@ mod tests {
         let wire = frames(&[pong(0), image(1, &[solid(1, 1)]), moving, tick()]);
         let started = Instant::now();
         obey_on(
-            &mut Pause(&wire[..], Duration::from_millis(300)),
+            &mut Pause(&wire[..], Duration::from_secs(1)),
             &mut battery,
             &mut clock,
             PACE,
@@ -744,13 +763,16 @@ mod tests {
         .unwrap();
         let seconds = started.elapsed().as_secs_f64();
         let (x, _) = battery.sprite(2).1.unwrap();
-        // Within a frame or two of where it should be.
-        let expected = 20.0 * seconds;
+        // Never ahead of its time: the pong came after the start, and a
+        // frame rounds to the next pixel at most. Where exactly it is at a
+        // given time is the orders' test (sprites_follow_their_trajectories);
+        // here it is that the sailor moves it between orders, frame by frame,
+        // well past half its way unless the machine stalled for half a second.
         assert!(
-            (f64::from(x) - expected).abs() <= 1.5,
-            "at {x}, expected {expected:.1}"
+            f64::from(x) <= 20.0 * seconds + 1.5,
+            "at {x} after {seconds:.3} s"
         );
-        assert!(x >= 4, "{x}");
+        assert!(x >= 10, "at {x} after {seconds:.3} s");
     }
 
     #[test]
@@ -827,9 +849,9 @@ mod tests {
         let mut battery = battery();
         let mut clock = Clock::new(Instant::now());
         // Each frame takes two reads, 60 ms: pongs come 120 ms apart, and
-        // silence counts after 600 ms, far apart also on a busy machine.
+        // silence counts after 2 s, far apart also on a busy machine.
         let pace = Pace {
-            silence: Duration::from_millis(600),
+            silence: Duration::from_secs(2),
             ..PACE
         };
         let wire = frames(&[pong(0), tick(), pong(0), tick(), pong(0)]);
@@ -837,8 +859,8 @@ mod tests {
             obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
             Ok(Leave::Closed)
         ));
-        // Orders keep coming, but no pong: 15 of them, 900 ms at least.
-        let wire = frames(&vec![tick(); 15]);
+        // Orders keep coming, but no pong: 50 of them, 3 s at least.
+        let wire = frames(&vec![tick(); 50]);
         assert!(matches!(
             obey_on(&mut Slow(&wire[..]), &mut battery, &mut clock, pace),
             Err(CaptainError::Silent(_))
@@ -846,7 +868,7 @@ mod tests {
         // Nothing at all comes: noticed all the same.
         assert!(matches!(
             obey_on(
-                &mut Pause(&[], Duration::from_millis(1200)),
+                &mut Pause(&[], Duration::from_secs(3)),
                 &mut battery,
                 &mut clock,
                 pace
