@@ -213,15 +213,19 @@ fn a_closed_route_is_gone_and_its_phones_hear_it() {
 
 #[test]
 fn a_route_stays_while_its_captain_asks_and_goes_when_it_stops() {
+    // An idle time that a pause of a busy machine between two requests
+    // stays well within.
+    let idle = Duration::from_secs(3);
     let timing = Timing {
-        dev_idle: Duration::from_millis(800),
+        dev_idle: idle,
+        dock: Duration::from_secs(1),
         ..quick()
     };
     let (base, harbour) = start(timing, Limits::default());
     harbour.allow_dev_routes(true).unwrap();
     let (token, secret) = open(&base);
     let page = format!("{base}/dev/{token}");
-    // Asking for offers, each 300 ms long, for twice its idle time.
+    // Asking for offers, each a second long, for longer than its idle time.
     for _ in 0..5 {
         assert_eq!(
             call(
@@ -235,7 +239,7 @@ fn a_route_stays_while_its_captain_asks_and_goes_when_it_stops() {
         );
     }
     assert_eq!(call("GET", &page, None, "").0, 200);
-    thread::sleep(Duration::from_millis(900));
+    thread::sleep(idle + Duration::from_millis(500));
     assert_eq!(call("GET", &page, None, "").0, 404);
 }
 

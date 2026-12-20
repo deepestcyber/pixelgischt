@@ -354,7 +354,9 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
     let old = listing["version"].as_str().unwrap().to_string();
     let ((status, _), version) = dock_versions(&base, &session, "");
     assert_eq!((status, version.as_str()), (204, old.as_str()));
-    // A change ends the dock's wait at once, with the new version.
+    // A change ends the dock's wait at once, with the new version; made
+    // once the request waits.
+    let come = harbour.docks_come();
     let waiting = {
         let (base, session) = (base.clone(), session.clone());
         thread::spawn(move || {
@@ -362,7 +364,7 @@ fn the_captain_fetches_its_games_when_their_version_changes() {
             (dock_versions(&base, &session, ""), started.elapsed())
         })
     };
-    thread::sleep(Duration::from_millis(200));
+    until("the dock waits", || harbour.docks_come() > come);
     let checked = harbour::games::Checked {
         reference: pixelgischt::loader::Reference::parse("anna/games/race").unwrap(),
         commit: "0123456789abcdef0123456789abcdef01234567".into(),
@@ -432,7 +434,9 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
             { "name": "foyer", "address": "10.0.0.6:1337", "title": "Foyer", "description": "" },
         ])
     );
-    // A change ends the dock's wait at once, with the new version.
+    // A change ends the dock's wait at once, with the new version; made
+    // once the request waits.
+    let come = harbour.docks_come();
     let waiting = {
         let (base, session) = (base.clone(), session.clone());
         thread::spawn(move || {
@@ -440,7 +444,7 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
             (dock_version(&base, &session), started.elapsed())
         })
     };
-    thread::sleep(Duration::from_millis(200));
+    until("the dock waits", || harbour.docks_come() > come);
     let fields = Fields {
         name: "cellar".into(),
         address: "[fd00::7]:1337".into(),
@@ -450,7 +454,8 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
     harbour.add_display("main", &fields).unwrap();
     let ((status, version), waited) = waiting.join().unwrap();
     assert_eq!(status, 204);
-    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    // Well before its 5 seconds were up.
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
     let old = listing["version"].as_str().unwrap().to_string();
     assert_ne!(version, old);
     // A dock that knows an older list does not wait at all.
@@ -461,7 +466,7 @@ fn the_captain_fetches_its_displays_when_their_version_changes() {
         .call()
         .unwrap();
     assert_eq!(stale.status().as_u16(), 204);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(
         stale.headers()[harbour::DISPLAYS_VERSION].to_str().unwrap(),
         version
@@ -574,9 +579,10 @@ fn too_many_waiting_phones_are_turned_away() {
 
 #[test]
 fn a_new_dock_request_takes_over_from_an_old_one() {
-    let (base, session) = start(Timing {
+    let dock = Duration::from_secs(5);
+    let (base, session, harbour) = start_harbour(Timing {
         answer: Duration::from_secs(10),
-        dock: Duration::from_secs(5),
+        dock,
         ..Timing::default()
     });
     // A gangway that went away left its request waiting.
@@ -588,7 +594,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
             (reply, started.elapsed())
         })
     };
-    thread::sleep(Duration::from_millis(300));
+    until("the old request waits", || harbour.docks_come() == 1);
     let new = {
         let (base, session) = (base.clone(), session.clone());
         thread::spawn(move || get(&format!("{base}{DOCK}"), Some(&session)))
@@ -597,10 +603,7 @@ fn a_new_dock_request_takes_over_from_an_old_one() {
     // its time is up, so it cannot take the next offer.
     let ((status, _), took) = old.join().unwrap();
     assert_eq!(status, 204);
-    assert!(
-        took < Duration::from_secs(2),
-        "the old request waited {took:?}"
-    );
+    assert!(took < dock, "the old request waited {took:?}");
     let phone = {
         let base = base.clone();
         thread::spawn(move || {
@@ -781,7 +784,8 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
     let (status, body) = get(&url, None);
     assert_eq!(status, 200);
     let shown = json(&body);
-    assert_eq!(shown["age"], 0);
+    // Seconds since it came: none to speak of, a few on a busy machine.
+    assert!(shown["age"].as_u64().unwrap() < 10, "{shown}");
     assert_eq!(shown["game"], "Pixel Pirates");
     assert_eq!(shown["totals"][0]["pixels"], 5_000_000);
     assert_eq!(shown["totals"][0]["gang"], "galley");
@@ -858,7 +862,7 @@ fn gangway_posts_the_sailors_statistics_for_everyone_to_see() {
 
 /// harbour with two installations, hall and foyer; their captains'
 /// sessions.
-fn start_two() -> (String, String, String) {
+fn start_two() -> (String, String, String, Arc<Harbour>) {
     let server = TcpListener::bind("127.0.0.1:0").expect("a free port");
     let addr = server.local_addr().expect("an address");
     let db = Database::in_memory().expect("SQLite in memory");
@@ -884,15 +888,18 @@ fn start_two() -> (String, String, String) {
         db,
     )
     .expect("harbour on a new database");
-    thread::spawn(move || harbour::serve(server, &Arc::clone(&harbour)));
+    {
+        let harbour = Arc::clone(&harbour);
+        thread::spawn(move || harbour::serve(server, &harbour));
+    }
     let base = format!("http://{addr}");
     let (hall, foyer) = (hall.log_in(&base), foyer.log_in(&base));
-    (base, hall, foyer)
+    (base, hall, foyer, harbour)
 }
 
 #[test]
 fn each_installation_gets_the_phones_of_its_own_displays() {
-    let (base, hall, foyer) = start_two();
+    let (base, hall, foyer, harbour) = start_two();
     // Each gets the list of its own.
     let names = |session: &str| {
         let listing = json(&get(&format!("{base}/api/displays"), Some(session)).1);
@@ -914,7 +921,7 @@ fn each_installation_gets_the_phones_of_its_own_displays() {
         let base = base.clone();
         thread::spawn(move || post(&format!("{base}/api/offer/b"), None, r#"{"sdp":"offer"}"#))
     };
-    thread::sleep(Duration::from_millis(100));
+    until("the offer waits", || harbour.offers_waiting() == 1);
     assert_eq!(get(&format!("{base}/api/dock"), Some(&hall)).0, 204);
     let (status, body) = get(&format!("{base}/api/dock"), Some(&foyer));
     assert_eq!(status, 200);
@@ -1144,7 +1151,7 @@ fn pages_come_with_their_styles_and_fonts_which_browsers_may_keep() {
 
 #[test]
 fn a_sailing_stays_with_the_installation_that_reported_it_first() {
-    let (base, hall, foyer) = start_two();
+    let (base, hall, foyer, _harbour) = start_two();
     let url = format!("{base}/api/stats");
     let stats = json!({
         "sailing": "0123456789abcdef",
