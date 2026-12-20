@@ -121,6 +121,15 @@ impl Displays {
         }
     }
 
+    /// The displays' names, in order.
+    pub fn names(&self) -> Vec<String> {
+        self.lock()
+            .list
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The first display's name, if there is one.
     pub fn first(&self) -> Option<String> {
         self.lock().list.first().map(|(name, _)| name.clone())
@@ -355,7 +364,10 @@ pub fn command(bridge: &Bridge, quarters: &mut Quarters) {
             && sounding_due(bridge, quarters, due)
         {
             let changes = bridge.crew.changes().0;
+            // The next display's turn waits for the sounding of this one.
+            quarters.hold_turns(true);
             let shift = sound(bridge, quarters, soundings, &mut n);
+            quarters.hold_turns(false);
             due = Due {
                 at: soundings.rules.every.map(|every| Instant::now() + every),
                 changes,
@@ -698,6 +710,11 @@ fn hear(
             },
         }
     }
+    // While nothing is played, the displays show their join codes in turn
+    // (ADR 45), with harbour or a dev route.
+    if let Some(ensign) = bridge.ensign {
+        quarters.turn_among(bridge.displays.names(), ensign.rotate());
+    }
     quarters.tick(Instant::now());
     let here = bridge.crew.station().name;
     // A game plays to its end where it is; else the crew follows a change
@@ -720,7 +737,7 @@ fn hear(
             Err(e) => {
                 // The game stays where the crew is.
                 eprintln!("captain: not moving: {e}");
-                quarters.moved(&here);
+                quarters.unreached(&here);
             }
         }
     }
@@ -1504,6 +1521,55 @@ mod tests {
         assert!(sample.ticks < 100, "{sample:?}");
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn while_nothing_is_played_the_crew_takes_the_displays_in_turn() {
+        use crate::ensign::Ensign;
+        let displays = displays();
+        let crew = Crew::new(Instant::now(), displays.station("hall").unwrap());
+        let _batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (_send, calls) = mpsc::channel();
+        let (notice, logbook, stop) = (Notice::new(), Logbook::new(), AtomicBool::new(false));
+        // A second each; cellar does not answer.
+        let ensign = Ensign::new("https://harbour.example", None);
+        ensign.set_rotate(1);
+        let mut quarters = alone(shows_join("turns", 10));
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (displays, crew, notice, logbook, ensign, halt) =
+                (&displays, &crew, &notice, &logbook, &ensign, &stop);
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: None,
+                    reread: None,
+                    signal: None,
+                    ensign: Some(ensign),
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            // Hall, foyer, past the silent cellar to hall, and foyer again.
+            let mut seen = vec![crew.station().name];
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while seen.len() < 4 {
+                assert!(Instant::now() < deadline, "only {seen:?}");
+                let here = crew.station().name;
+                if seen.last() != Some(&here) {
+                    seen.push(here);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(seen, ["hall", "foyer", "hall", "foyer"]);
+        });
     }
 
     #[test]

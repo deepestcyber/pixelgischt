@@ -36,7 +36,7 @@ Status values: `open`, `in progress`, `done`.
 | 2 | The captain: fetching the images, keeping them, the plain code | done |
 | 3 | helm and the game interface: `pg.images.join` and `pg.join` | done |
 | 4 | The figurehead: tracer shows the wandering code | done |
-| 5 | The captain: displays in turn while nothing is played | open |
+| 5 | The captain: displays in turn while nothing is played | done |
 | 6 | Docs, changelog, a check on drydock and on the generator | open |
 
 ## 1. harbour: the template and `rotate`, in the office and to the captain
@@ -214,7 +214,7 @@ of 120, so on a display of 640 × 360 it takes two thirds of the height.
 
 ## 5. The captain: displays in turn while nothing is played
 
-Status: open
+Status: done
 
 Goal: with several displays, each shows its code in turn.
 
@@ -230,6 +230,25 @@ Goal: with several displays, each shows its code in turn.
 - Tests: turns in order with a fake clock; none with 0 or one display;
   a lobby stops them, free goes on; a display removed meanwhile; a
   sounding delays the turn.
+
+Done. The quartermaster keeps the turns (`Quarters::turn_among`, checked
+in `tick` with the time from outside): while nothing is played and the
+queue is empty, the next display in the list becomes active once the
+active one has been so for `rotate` seconds; anything played holds the
+turns, and becoming free again gives the display played on a whole turn.
+A display gone from the list turns to the first. The bridge hands the
+list and `rotate` over in every `hear`, from `Displays::names` and the
+ensign, which keeps `rotate` from harbour's list (`Ensign::set_rotate`,
+60 seconds until harbour says otherwise); a captain without an ensign has
+no turns. The crew moves as between games, and the figurehead starts anew
+there with that display's code.
+
+Two cases the plan did not name: a display the crew cannot get to is
+passed by (`Quarters::unreached`; the next turn goes on from the display
+turned to last, not from where the crew stayed), so one silent display
+does not hold the others; and a move by the operator gives the display
+moved to a whole turn. A sounding holds the turns while it runs
+(`hold_turns`), so the turn comes after it.
 
 ## 6. Docs, changelog, a check on drydock and on the generator
 
