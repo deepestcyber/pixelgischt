@@ -14,7 +14,7 @@ display changes by itself. Builds on
 [ADR 32](0032-the-installations-settings-kept-in-harbour.md) (the
 installation's settings kept in harbour) and
 [ADR 36](0036-the-captain-takes-soundings-of-the-display.md) (soundings).
-Planned in plan [0026](../development/0026-join-codes-active.md).
+Planned in plan [0026](../development/0026-join-codes-completed.md).
 
 ## Context
 

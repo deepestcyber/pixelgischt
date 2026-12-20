@@ -87,6 +87,9 @@ struct Flags {
     /// Each display's last image from the generator.
     images: BTreeMap<String, Image>,
     tried: BTreeMap<String, Tried>,
+    /// Counts the changes that may make a fetch due, so that one made
+    /// while the thread fetches is not missed.
+    changes: u64,
 }
 
 /// The join codes of an installation's displays.
@@ -170,6 +173,7 @@ impl Ensign {
         }
         flags.displays = displays;
         flags.template = template.to_string();
+        flags.changes += 1;
         self.wake.notify_all();
     }
 
@@ -190,6 +194,7 @@ impl Ensign {
         let mut flags = self.lock();
         if flags.sizes.get(display) != Some(&size) {
             flags.sizes.insert(display.to_string(), size);
+            flags.changes += 1;
             self.wake.notify_all();
         }
     }
@@ -297,6 +302,7 @@ impl Ensign {
     /// set.
     pub fn run(&self, fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>, stop: &AtomicBool) {
         while !stop.load(Ordering::Relaxed) {
+            let seen = self.lock().changes;
             for due in self.due(Instant::now()) {
                 let fetched = fetch(&due.url);
                 match self.take(&due, fetched, Instant::now()) {
@@ -315,15 +321,15 @@ impl Ensign {
             // naps, so that stopping does not wait.
             let deadline = Instant::now() + LOOK;
             let mut flags = self.lock();
-            while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-                let (held, waited) = self
+            while flags.changes == seen
+                && !stop.load(Ordering::Relaxed)
+                && Instant::now() < deadline
+            {
+                flags = self
                     .wake
                     .wait_timeout(flags, Duration::from_millis(500))
-                    .unwrap_or_else(|e| e.into_inner());
-                flags = held;
-                if !waited.timed_out() {
-                    break;
-                }
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
         }
     }
@@ -779,6 +785,37 @@ mod tests {
                 .contains("larger")
         );
         assert!(fetch(&format!("{base}/silent")).is_err());
+    }
+
+    #[test]
+    fn a_change_while_fetching_is_not_missed() {
+        let ensign = Arc::new(Ensign::new(HARBOUR, None));
+        ensign.chart(vec!["hall".into(), "foyer".into()], TEMPLATE);
+        ensign.sized("hall", (640, 360));
+        let stop = Arc::new(AtomicBool::new(false));
+        let running = {
+            let (ensign, stop) = (Arc::clone(&ensign), Arc::clone(&stop));
+            thread::spawn(move || {
+                // Foyer's size comes while hall's image is fetched.
+                let fetch = |url: &str| {
+                    if url.contains("hall") {
+                        ensign.sized("foyer", (320, 240));
+                        Ok(png(120, 120, [0, 0, 0]))
+                    } else {
+                        Ok(png(80, 80, [0, 0, 0]))
+                    }
+                };
+                ensign.run(&fetch, &stop);
+            })
+        };
+        // Well before the thread looks again by itself.
+        let deadline = Instant::now() + LOOK / 3;
+        while ensign.join("foyer").unwrap().plain {
+            assert!(Instant::now() < deadline, "foyer's size was missed");
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        running.join().unwrap();
     }
 
     #[test]

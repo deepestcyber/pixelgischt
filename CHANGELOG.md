@@ -69,6 +69,16 @@ in.
 - Sailors sail in gangs: `sailor --gang NAME`, or `gang` in the NixOS
   module, adds a sailor's pixels to its gang as well as to its name;
   anyone naming a gang sails in it.
+- The displays show their join codes: while nothing is played, the
+  figurehead draws the QR code that leads a phone to its display, from
+  a generator whose template an admin sets for the installation in the
+  office (WYLTKM, for one), or a plain code without one; the captain
+  keeps the last image across restarts. With several displays, each
+  shows its code in turn, every 60 seconds unless the admin sets
+  another time.
+- Games: the figurehead gets its display's join code as `pg.join` and
+  the image `join`; Tracer draws it, wandering, with the display's name
+  under the plain code. A manifest may not name an image `join`.
 - harbour keeps the statistics over time: each sailor's pixels by the
   minute, per display, name and gang, the scene the games asked for,
   every sounding of a display with the pixels the crew sent a second and
