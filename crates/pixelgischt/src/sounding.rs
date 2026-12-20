@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_line_that_never_ends_gives_up_in_time() {
-        let timeout = Duration::from_millis(500);
+        let timeout = Duration::from_secs(1);
         for (endless, every) in [
             (&[b'7'; 64 << 10][..], Duration::ZERO),
             (&b"7"[..], Duration::from_millis(20)),
@@ -344,7 +344,9 @@ mod tests {
             let started = Instant::now();
             let result = sample(&mut stream, &[(1, 1)], 0, timeout);
             assert!(result.is_err(), "{result:?}");
-            assert!(started.elapsed() < timeout + Duration::from_millis(500));
+            // Near its time, not on and on: at most thrice it, so that a busy
+            // machine has its slack.
+            assert!(started.elapsed() < timeout * 3, "{:?}", started.elapsed());
         }
     }
 

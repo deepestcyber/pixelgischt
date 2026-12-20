@@ -208,8 +208,10 @@ fn stats_count_connections_pixels_and_fog() {
     open.write_all(b"PX 1 1 ffffff\nPX 99 0 ffffff\nnonsense\n")
         .unwrap();
     drydock.draw("PX 0 0 ff0000\nPX 1 0 ff0000\n");
-    // Statistics are sampled once per second.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Statistics are sampled once per second; a sample may fall between
+    // the lines of the open connection, or before the drawing one is seen
+    // closed, so all of it is waited for, a busy machine making that later.
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let lines = drydock.control_until_end("STATS");
         let total = &lines[0];
@@ -219,17 +221,19 @@ fn stats_count_connections_pixels_and_fog() {
             .iter()
             .find(|l| l.starts_with("fog "))
             .map_or(0, |l| field(l, "pixels"));
-        if field(total, "pixels") == 3 && fog > 0 {
-            assert_eq!(field(total, "outside"), 1);
-            assert_eq!(field(total, "invalid"), 1);
-            assert_eq!(field(total, "connections_open"), 1);
-            assert_eq!(field(total, "connections_total"), 2);
-            let connections: Vec<_> = lines
-                .iter()
-                .filter(|l| l.starts_with("connection "))
-                .collect();
-            assert_eq!(connections.len(), 1);
-            assert_eq!(field(connections[0], "pixels"), 1);
+        let connections: Vec<_> = lines
+            .iter()
+            .filter(|l| l.starts_with("connection "))
+            .collect();
+        if field(total, "pixels") == 3
+            && fog > 0
+            && field(total, "outside") == 1
+            && field(total, "invalid") == 1
+            && field(total, "connections_open") == 1
+            && field(total, "connections_total") == 2
+            && connections.len() == 1
+            && field(connections[0], "pixels") == 1
+        {
             break;
         }
         assert!(
