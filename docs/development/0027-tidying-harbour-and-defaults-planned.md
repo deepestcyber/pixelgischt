@@ -1,0 +1,192 @@
+# Tidying harbour, and defaults that make joining easy
+
+Status: planned
+
+A set of small changes collected after the join codes
+([plan 0026](0026-join-codes-completed.md)) went live: harbour's office and
+pages get easier to keep, a game left by its last player ends at once, and
+taking part needs less configuration, with `https://pg.deepcyber.de` as the
+default harbour and a default installation on it.
+
+The defaults change how captains and sailors find their installation
+([ADR 29](../adr/0029-sailors-find-the-captain-through-harbour.md) and the
+captain's key, [ADR 31](../adr/0031-gangway-in-the-captain-known-to-harbour-by-its-key.md));
+they get their own ADR before parts 7 and 8 start. The rest follows the
+existing ADRs. Nothing is released yet, so no transition is needed for
+URLs, pages or the database beyond the usual migration.
+
+| Part | What | Status |
+| --- | --- | --- |
+| 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | open |
+| 2 | A name for the captain's key | open |
+| 3 | Hidden displays | open |
+| 4 | Games on offer: compact list, edit, order | open |
+| 5 | The last player leaving ends the game at once | open |
+| 6 | ADR: the default harbour and the default installation | open |
+| 7 | harbour: a default installation | open |
+| 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
+| 9 | Docs, changelog, a check | open |
+
+## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
+
+Status: open
+
+- The office's login form focuses the name field (`autofocus`).
+- Seats read "1 player", not "1 players", wherever a game's seats are
+  shown: the phones' web app (`range` in `web/index.html`), the office's
+  games (`players_text`) and harbour's public pages. A range stays
+  plural ("1–4 players").
+- Every time harbour shows is in 24 hours and every date in ISO form
+  (`2026-12-20`, `14:05`): office, public pages, statistics, charts.
+  Times rendered on the server already can be formatted there; those
+  formatted in the browser use a fixed format, not the browser's locale.
+- Entering times: `datetime-local` shows the browser's locale (AM/PM in
+  some), which the page cannot change. The expedition's start and end
+  become a text field each in the form `YYYY-MM-DD HH:MM`, with a
+  pattern and the same check on the server; the error says the form
+  expected.
+- Tests: the singular and the range; a time and a date as shown; the
+  form accepts `2026-12-20 14:05` and refuses `12/20/2026 2:05 PM`
+  with a message.
+
+## 2. A name for the captain's key
+
+Status: open
+
+- An installation's captain key gets a name an admin gives with it, such
+  as `laptop of the hall`, shown wherever the key is (installation page,
+  list of installations, the sailings list).
+- Migration: a column, empty for keys entered before; the page shows the
+  key's fingerprint where the name is empty.
+- The name may be changed without entering the key anew.
+- Tests: entering a key with a name, changing the name, an empty name,
+  the length limit, HTML in the name is escaped.
+
+## 3. Hidden displays
+
+Status: open
+
+- A display gets a flag `hidden`, set on its page in the office.
+- A hidden display is left out of harbour's front page and the public
+  lists. Everything else stays: its page `/d/NAME` and its join code
+  work, the captain plays on it, it takes its turn
+  ([plan 0026](0026-join-codes-completed.md), part 5), its statistics
+  count. To be decided while building: whether the statistics page lists
+  it (proposed: yes, as it shows what was sent).
+- Tests: a hidden display is not on the front page but its page answers;
+  the captain's list still has it; unhiding brings it back.
+
+## 4. Games on offer: compact list, edit, order
+
+Status: open
+
+- The office's list of games shows each game as one compact row: icon,
+  title, author (owner of the repository) and description. The rest of
+  what the page shows today (reference, version, players, settings,
+  changelog, errors) opens below the row (`<details>`), as now.
+- A game is edited in place: its reference (branch, path) and what an
+  admin may set beside it, instead of deleting and adding it. A change
+  of the reference loads the game anew, as adding does; an installation
+  playing it plays the old one to its end.
+- The order of the games is the admin's: an order per installation,
+  changed with up and down buttons (no script needed), and the phones
+  list the games in that order. Migration: a position column, filled in
+  today's order.
+- To be decided while building: whether the figurehead is in the same
+  list or apart (proposed: apart, as now).
+- Tests: the compact row and its details; editing the reference loads
+  anew and keeps the position; a failed load keeps the old game;
+  moving up and down, at the ends; the captain's list comes in that
+  order; the phones show it.
+
+## 5. The last player leaving ends the game at once
+
+Status: open
+
+Today: when the last seated player leaves the running game with the
+Leave button, the quartermaster ends it (`unseat`, then `end`), but the
+game then stays `Over` for the rules' `over` (10 seconds) with its
+outcome, and the seats are kept for the last players for `rematch`
+(30 seconds). Seen from the phone, the game goes on and the player has
+to wait before opening a new one.
+
+- First a test that shows it, then the change: a game left by its last
+  player, by choice, goes straight to free (or the next lobby of the
+  queue), without the time over and without kept seats. A game that
+  ends by itself, or by idleness, stays as now.
+- The display is cleared and the figurehead comes at once, as after a
+  game.
+- To check on the way: what the phone shows in between, and that a
+  player leaving can open a game right away.
+- Tests: last player leaves, the state is free in the same tick and the
+  same player opens a new lobby; one of two players leaves, the game
+  goes on; the waiting player takes the seat, as now; the voyage is
+  logged as ended by leaving.
+
+## 6. ADR: the default harbour and the default installation
+
+Status: open
+
+An ADR, `Proposed`, for the user to accept, deciding:
+
+- `https://pg.deepcyber.de` is the default harbour of captain and
+  sailor. A captain runs without harbour, on the input port only, with
+  `--no-harbour` (agreed with the user, 2026-12-20); dev mode and
+  shipyard keep working as now.
+- harbour has a default installation, chosen by its admins from those
+  set up, or none.
+- A sailor given only harbour's address (`--harbour
+  https://pg.deepcyber.de`, or nothing at all) follows the captain of
+  the default installation; with `/api/crew/NAME` it follows that one,
+  as now.
+- What the default means for a captain. A captain is known by its key,
+  which an admin enters for one installation; a captain whose key no
+  installation holds is turned away today. Letting such a captain be
+  the default installation's would let anyone take it over, so: no
+  default for captains, only for sailors; a captain that is turned away
+  says to have its key entered, and prints it (agreed with the user,
+  2026-12-20).
+- What harbour answers when it has no default installation (a clear
+  error the sailor prints).
+
+## 7. harbour: a default installation
+
+Status: open
+
+- The office's front page chooses the default installation from those
+  set up, or none; kept in the database.
+- `GET /api/crew` (no name) answers as `GET /api/crew/NAME` for the
+  default installation, or 404 with a reason when there is none.
+  `POST /api/crew` is taken already (the captain announces its crew
+  there); the two differ by method only, which the ADR of part 6 may
+  prefer to avoid with a route of its own, such as `/api/crew/-`.
+- Deleting the default installation leaves no default.
+- Tests: choosing and clearing the default; the crew route with and
+  without default; deleting it.
+
+## 8. Captain and sailor: `https://pg.deepcyber.de` by default
+
+Status: open
+
+As the ADR of part 6 decides:
+
+- The sailor: without `--harbour`, `--captain` or `--display`, it
+  follows the default installation at `https://pg.deepcyber.de`;
+  `--harbour URL` without a path follows that harbour's default.
+- The captain: without `--harbour`, it docks at
+  `https://pg.deepcyber.de`; `--no-harbour` runs it without harbour. Dev mode and shipyard are unchanged.
+- The NixOS module's options follow (`harbour` optional, defaulting to
+  the same).
+- Tests: the defaults in the command line parsing; the sailor's URL
+  without a path goes to `/api/crew`; the captain without harbour.
+
+## 9. Docs, changelog, a check
+
+Status: open
+
+- `docs/concept.md`, `docs/harbour.md`, the sailor's and captain's
+  `--help`, the NixOS module's docs.
+- CHANGELOG lines under `Unreleased`.
+- A check: a sailor started with nothing but `--name` sails for the
+  default installation on a local harbour; the office in a browser with
+  an AM/PM locale shows 24 hours and ISO dates.
