@@ -17,6 +17,7 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use pixelgischt::join::{self, JoinCodes, MAX_ROTATE, MAX_TEMPLATE};
 use serde::Deserialize;
 
 use crate::admins::{self, Admin, AdminError};
@@ -155,6 +156,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             post(set_figurehead),
         )
         .route("/admin/installations/{name}/own", post(set_own))
+        .route("/admin/installations/{name}/join", post(set_join_codes))
         .route(
             "/admin/installations/{name}/expeditions",
             post(add_expedition),
@@ -807,6 +809,57 @@ async fn set_own(
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+struct JoinForm {
+    /// The generator's template; empty for none.
+    template: String,
+    /// Seconds of a turn, as entered.
+    rotate: String,
+}
+
+/// Sets the installation's join codes (ADR 45): the generator's template
+/// and the seconds of a turn. The captain gets them with the displays.
+async fn set_join_codes(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<JoinForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        let template = form.template.trim().to_string();
+        let done = match form.rotate.trim().parse::<u32>() {
+            Ok(rotate) => {
+                installations::set_join_codes(&harbour.db, &name, &JoinCodes { template, rotate })
+            }
+            Err(_) => Err(InstallationError::Join(
+                "a turn is a whole number of seconds".into(),
+            )),
+        };
+        match done.and_then(|()| {
+            harbour
+                .displays_changed()
+                .map_err(|e| InstallationError::Join(e.to_string()))
+        }) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(InstallationError::Unknown(_)) => not_here("No such installation."),
+            Err(e) => {
+                let shown = Shown {
+                    status: 400,
+                    message: e.to_string(),
+                    join: Some((form.template, form.rotate)),
+                    ..Shown::default()
+                };
+                installation_page(harbour, admin, &name, &origin, shown)
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct ExpeditionForm {
     name: String,
     /// As a `datetime-local` field sends it, in UTC.
@@ -1278,7 +1331,20 @@ struct Shown {
     /// A new expedition's name, start and end, as entered.
     expedition: (String, String, String),
     expedition_failed: bool,
+    /// The join codes' template and turn, as entered, when they failed.
+    join: Option<(String, String)>,
 }
+
+/// A display's join code as the generator draws it, for the office to
+/// show: the display's title and the image's address.
+struct JoinShown {
+    title: String,
+    image: String,
+}
+
+/// The width the office asks the generator for, as harbour does not know
+/// the displays' sizes; the captain asks for each display's own.
+const JOIN_PREVIEW_WIDTH: u32 = 128;
 
 /// An expedition, ready to show and change: its times as the fields
 /// take them.
@@ -1321,6 +1387,14 @@ struct InstallationPage<'a> {
     strikes: Vec<expeditions::Strike>,
     expedition: (String, String, String),
     expedition_failed: bool,
+    /// The join codes' template and turn, as entered or kept, whether they
+    /// failed, and each display's code from the template kept.
+    join: (String, String),
+    join_failed: bool,
+    join_shown: Vec<JoinShown>,
+    max_template: usize,
+    max_rotate: u32,
+    preview_width: u32,
 }
 
 /// A captain's sailing, ready to show.
@@ -1350,10 +1424,34 @@ fn installation_page(
         Ok(None) => return not_here("No such installation."),
         Err(e) => return trouble(e),
     };
-    let displays = match displays::all(db) {
+    let displays: Vec<displays::Display> = match displays::all(db) {
         Ok(all) => all.into_iter().filter(|d| d.installation == id).collect(),
         Err(e) => return trouble(e),
     };
+    let codes = match installations::join_codes(db, id) {
+        Ok(codes) => codes,
+        Err(e) => return trouble(e),
+    };
+    let join_shown = if codes.template.is_empty() {
+        Vec::new()
+    } else {
+        displays
+            .iter()
+            .map(|d| JoinShown {
+                title: d.title.clone(),
+                image: join::fill(
+                    &codes.template,
+                    &format!("{origin}/d/{}", d.name),
+                    &d.name,
+                    JOIN_PREVIEW_WIDTH,
+                ),
+            })
+            .collect()
+    };
+    let join_failed = shown.join.is_some();
+    let join = shown
+        .join
+        .unwrap_or_else(|| (codes.template.clone(), codes.rotate.to_string()));
     let address = harbour.lock().crews.get(&id).cloned();
     let live = crate::telemetry_of(harbour, id).map(|(t, age)| live::live(&t, age));
     let (games, figurehead, own) = match (
@@ -1420,6 +1518,12 @@ fn installation_page(
         strikes,
         expedition: shown.expedition,
         expedition_failed: shown.expedition_failed,
+        join,
+        join_failed,
+        join_shown,
+        max_template: MAX_TEMPLATE,
+        max_rotate: MAX_ROTATE,
+        preview_width: JOIN_PREVIEW_WIDTH,
     };
     let status = if shown.status == 0 { 200 } else { shown.status };
     Reply::page(status, &page)

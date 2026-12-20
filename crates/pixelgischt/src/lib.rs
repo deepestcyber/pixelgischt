@@ -8,6 +8,7 @@ pub mod display;
 pub mod game;
 pub mod games;
 pub mod image;
+pub mod join;
 pub mod light;
 #[cfg(feature = "link")]
 pub mod link;

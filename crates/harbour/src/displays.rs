@@ -11,12 +11,13 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pixelgischt::display::{Listed, Listing, check_address, check_name};
+use pixelgischt::join::JoinCodes;
 use pixelgischt::login::hex;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::db::{Database, DbError};
-use crate::installations::Id;
+use crate::installations::{self, Id};
 
 /// The longest title, in characters.
 pub const MAX_TITLE: usize = 64;
@@ -263,24 +264,28 @@ pub fn listing(db: &Database, installation: Id) -> Result<Listing, DisplayError>
         .filter(|d| d.installation == installation)
         .map(Display::listed)
         .collect();
+    let join = installations::join_codes(db, installation).map_err(|e| match e {
+        installations::InstallationError::Db(e) => DisplayError::Db(e),
+        e => DisplayError::Checked(e.to_string()),
+    })?;
     Ok(Listing {
-        version: version(&displays),
+        version: version(&displays, &join),
         displays,
+        join,
     })
 }
 
-/// The version of a list: its first 16 bytes of SHA-256, in hex. It
-/// changes with any change to the list, and is the same after harbour
-/// starts again.
-pub fn version(displays: &[Listed]) -> String {
-    let json = serde_json::to_vec(displays).expect("plain structs encode");
+/// The version of a list with its join codes: the first 16 bytes of their
+/// SHA-256, in hex. It changes with any change to either, and is the same
+/// after harbour starts again.
+pub fn version(displays: &[Listed], join: &JoinCodes) -> String {
+    let json = serde_json::to_vec(&(displays, join)).expect("plain structs encode");
     hex(&Sha256::digest(&json)[..16])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::installations;
 
     fn fields(name: &str, address: &str, title: &str) -> Fields {
         Fields {
@@ -455,9 +460,39 @@ mod tests {
         }];
         let mut other = one.clone();
         other[0].description = "x".into();
-        assert_eq!(version(&one), version(&one.clone()));
-        assert_ne!(version(&one), version(&other));
-        assert_ne!(version(&one), version(&[]));
-        assert_eq!(version(&one).len(), 32);
+        let join = JoinCodes::default();
+        assert_eq!(version(&one, &join), version(&one.clone(), &join));
+        assert_ne!(version(&one, &join), version(&other, &join));
+        assert_ne!(version(&one, &join), version(&[], &join));
+        assert_eq!(version(&one, &join).len(), 32);
+        // The join codes count too.
+        let template = JoinCodes {
+            template: "https://qr.example/{url}".into(),
+            ..join.clone()
+        };
+        let rotate = JoinCodes {
+            rotate: 0,
+            ..join.clone()
+        };
+        assert_ne!(version(&one, &join), version(&one, &template));
+        assert_ne!(version(&one, &join), version(&one, &rotate));
+    }
+
+    #[test]
+    fn the_captains_list_carries_the_join_codes() {
+        let (db, hall, foyer) = two();
+        add(&db, "hall", &fields("main", "10.0.0.5:1337", "Main")).unwrap();
+        let before = listing(&db, hall).unwrap();
+        assert_eq!(before.join, JoinCodes::default());
+        let codes = JoinCodes {
+            template: "https://qr.example/{url}".into(),
+            rotate: 20,
+        };
+        installations::set_join_codes(&db, "hall", &codes).unwrap();
+        let after = listing(&db, hall).unwrap();
+        assert_eq!(after.join, codes);
+        assert_eq!(after.displays, before.displays);
+        assert_ne!(after.version, before.version);
+        assert_eq!(listing(&db, foyer).unwrap().join, JoinCodes::default());
     }
 }

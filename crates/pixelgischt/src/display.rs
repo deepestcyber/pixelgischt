@@ -22,12 +22,15 @@ pub struct Listed {
     pub description: String,
 }
 
-/// The displays of an installation, oldest first, and the list's version,
-/// which changes with any change to the list.
+/// The displays of an installation, oldest first, with its join codes
+/// (ADR 45), and the list's version, which changes with any change to
+/// either.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listing {
     pub version: String,
     pub displays: Vec<Listed>,
+    #[serde(default)]
+    pub join: crate::join::JoinCodes,
 }
 
 /// How long to wait for the display to answer `SIZE`.
