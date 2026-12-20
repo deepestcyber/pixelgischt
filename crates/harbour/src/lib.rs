@@ -304,6 +304,13 @@ impl Harbour {
         docks + state.dev.pending_count()
     }
 
+    /// How many requests for offers the gangways have begun to wait with,
+    /// of all installations, since harbour started: once it counts one
+    /// more, that request waits, and a change from then on ends its wait.
+    pub fn docks_come(&self) -> u64 {
+        self.lock().docks.values().map(|d| d.docks).sum()
+    }
+
     /// Adds a display to installation `installation`, as an admin does in
     /// the office.
     pub fn add_display(
