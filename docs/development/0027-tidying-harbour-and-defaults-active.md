@@ -22,7 +22,7 @@ URLs, pages or the database beyond the usual migration.
 | 3 | Hidden displays | done |
 | 4 | Games on offer: compact list, edit, order | done |
 | 5 | The last player leaving ends the game at once | done |
-| 6 | ADR: the default harbour and the default installation | open |
+| 6 | ADR: the default harbour and the default installation | done |
 | 7 | harbour: a default installation | open |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
 | 9 | Remove the WebRTC prototype | open |
@@ -188,7 +188,13 @@ taken out.
 
 ## 6. ADR: the default harbour and the default installation
 
-Status: open
+Status: done
+
+Written as [ADR 46](../adr/0046-pg-deepcyber-de-by-default-and-a-default-installation-for-sailors.md),
+accepted by the user on 2026-12-21. It settles the route: `GET /api/crew`
+beside the captain's `POST /api/crew`. And it adds what the plan left
+open: `--game` and `--figurehead` also run a captain without harbour,
+and tests never reach the default harbour.
 
 An ADR, `Proposed`, for the user to accept, deciding:
 
