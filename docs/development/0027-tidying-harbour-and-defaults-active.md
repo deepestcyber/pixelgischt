@@ -1,6 +1,6 @@
 # Tidying harbour, and defaults that make joining easy
 
-Status: planned
+Status: active
 
 A set of small changes collected after the join codes
 ([plan 0026](0026-join-codes-completed.md)) went live: harbour's office and
@@ -17,7 +17,7 @@ URLs, pages or the database beyond the usual migration.
 
 | Part | What | Status |
 | --- | --- | --- |
-| 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | open |
+| 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | done |
 | 2 | A name for the captain's key | open |
 | 3 | Hidden displays | open |
 | 4 | Games on offer: compact list, edit, order | open |
@@ -29,7 +29,7 @@ URLs, pages or the database beyond the usual migration.
 
 ## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
 
-Status: open
+Status: done
 
 - The office's login form focuses the name field (`autofocus`).
 - Seats read "1 player", not "1 players", wherever a game's seats are
@@ -48,6 +48,17 @@ Status: open
 - Tests: the singular and the range; a time and a date as shown; the
   form accepts `2026-12-20 14:05` and refuses `12/20/2026 2:05 PM`
   with a message.
+
+Done. What harbour renders itself was already ISO and 24 hours, in UTC
+(the chart's clock, the voyages, the expeditions' stretches); no time
+is formatted in the browser. Only the expeditions' four `datetime-local`
+fields showed the browser's locale: they are text fields now, with a
+placeholder, a pattern (checked with the `v` flag browsers use) and the
+same check on the server, which also takes a `T`, an hour of one digit
+and seconds. The office's `players_text` said "1 player" already; the
+phones' web app did not, and does now. Its script runs in no test, so a
+test holds the page's source to the rule; the rule was tried in Node by
+hand.
 
 ## 2. A name for the captain's key
 

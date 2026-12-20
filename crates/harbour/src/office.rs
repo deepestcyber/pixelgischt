@@ -862,7 +862,7 @@ async fn set_join_codes(
 #[serde(default)]
 struct ExpeditionForm {
     name: String,
-    /// As a `datetime-local` field sends it, in UTC.
+    /// As entered, `YYYY-MM-DD HH:MM`, in UTC.
     start: String,
     end: String,
 }
@@ -876,7 +876,7 @@ impl ExpeditionForm {
         ) {
             (Some(start), Some(end)) => Ok((start, end)),
             _ => Err(ExpeditionError::Checked(
-                "an expedition's start and end are times, YYYY-MM-DDTHH:MM".into(),
+                "an expedition's start and end are times, YYYY-MM-DD HH:MM".into(),
             )),
         }
     }
@@ -1487,8 +1487,8 @@ fn installation_page(
                     name: e.name,
                     stretch: format!(
                         "{} to {}",
-                        expeditions::to_field(e.start).replace('T', " "),
-                        expeditions::to_field(e.end).replace('T', " ")
+                        expeditions::to_field(e.start),
+                        expeditions::to_field(e.end)
                     ),
                     start: expeditions::to_field(e.start),
                     end: expeditions::to_field(e.end),

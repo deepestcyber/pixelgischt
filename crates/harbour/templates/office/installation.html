@@ -127,8 +127,8 @@
 <summary>Change</summary>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}">
 <label>Name <input name="name" value="{{ e.name }}" required maxlength="40"></label>
-<label>Start <input name="start" type="datetime-local" value="{{ e.start }}" required></label>
-<label>End <input name="end" type="datetime-local" value="{{ e.end }}" required></label>
+<label>Start <input name="start" value="{{ e.start }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
+<label>End <input name="end" value="{{ e.end }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
 <button>Change</button>
 </form>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}/remove">
@@ -144,8 +144,8 @@
 <p><small>An expedition keeps a highscore of its own, for its stretch of time.</small></p>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions">
 <label>Name <input name="name" value="{{ expedition.0 }}" required maxlength="40"></label>
-<label>Start <input name="start" type="datetime-local" value="{{ expedition.1 }}" required></label>
-<label>End <input name="end" type="datetime-local" value="{{ expedition.2 }}" required></label>
+<label>Start <input name="start" value="{{ expedition.1 }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
+<label>End <input name="end" value="{{ expedition.2 }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
 <button>Add</button>
 </form>
 </details>

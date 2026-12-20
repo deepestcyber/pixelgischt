@@ -192,6 +192,13 @@ fn an_admin_logs_in_with_a_strict_cookie_and_out_again() {
     let page = get(&format!("{base}/admin"), None);
     assert_eq!(page.status, 200);
     assert!(page.body.contains("action=\"/admin/login\""));
+    // The name is where typing starts.
+    assert!(
+        page.body
+            .contains(r#"<input name="name" autocomplete="username" autofocus required>"#),
+        "{}",
+        page.body
+    );
     let wrong = post(
         &format!("{base}/admin/login"),
         None,
@@ -1408,7 +1415,7 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
     let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
     assert!(page().contains("No expedition yet."), "{}", page());
     let expeditions = format!("{base}/admin/installations/hall/expeditions");
-    let day = "name=Day+1&start=2026-12-01T10:00&end=2026-12-02T10:00";
+    let day = "name=Day+1&start=2026-12-01+10%3A00&end=2026-12-02+10%3A00";
     let added = post(&expeditions, Some(&session), day);
     assert_eq!(added.status, 303, "{}", added.body);
     assert_eq!(added.location.as_deref(), Some("/admin/installations/hall"));
@@ -1418,7 +1425,13 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
         shown.contains("2026-12-01 10:00 to 2026-12-02 10:00"),
         "{shown}"
     );
-    assert!(shown.contains(r#"value="2026-12-01T10:00""#), "{shown}");
+    assert!(shown.contains(r#"value="2026-12-01 10:00""#), "{shown}");
+    // Plain text fields, so that no browser shows AM and PM.
+    assert!(!shown.contains("datetime-local"), "{shown}");
+    assert!(
+        shown.contains(r#"placeholder="YYYY-MM-DD HH:MM""#),
+        "{shown}"
+    );
     let id = expedition_in(&shown);
     // What does not fit comes back with what was entered.
     let again = post(&expeditions, Some(&session), day);
@@ -1452,13 +1465,28 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
         "name=Night&start=tomorrow&end=x",
     );
     assert_eq!(garbled.status, 400);
-    assert!(garbled.body.contains("YYYY-MM-DDTHH:MM"));
+    assert!(
+        garbled.body.contains("YYYY-MM-DD HH:MM"),
+        "{}",
+        garbled.body
+    );
+    let american = post(
+        &expeditions,
+        Some(&session),
+        "name=Night&start=12%2F02%2F2026+10%3A00+PM&end=2026-12-03+10%3A00",
+    );
+    assert_eq!(american.status, 400);
+    assert!(
+        american.body.contains("YYYY-MM-DD HH:MM"),
+        "{}",
+        american.body
+    );
     // Changed, then removed.
     let one = format!("{expeditions}/{id}");
     let changed = post(
         &one,
         Some(&session),
-        "name=Opening&start=2026-12-01T09:00&end=2026-12-02T10:00",
+        "name=Opening&start=2026-12-01T09:00&end=2026-12-02+10%3A00",
     );
     assert_eq!(changed.status, 303, "{}", changed.body);
     assert!(page().contains("<header>Opening</header>"));

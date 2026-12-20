@@ -95,7 +95,9 @@ in.
   `/api/stats/minutes.csv`.
 - In the office, admins set an installation's expeditions, stretches of
   time with a highscore of their own, and strike sailor names or gangs
-  from the highscore, and lift them again.
+  from the highscore, and lift them again. harbour shows and takes
+  times as ISO dates and 24 hours, in UTC, whatever the browser's
+  language.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads

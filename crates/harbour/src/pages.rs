@@ -424,12 +424,7 @@ fn history_shown(h: &History) -> HistoryShown {
 /// An expedition's name with its stretch, in UTC.
 fn expedition_title(e: &crate::expeditions::Expedition) -> String {
     let field = crate::expeditions::to_field;
-    format!(
-        "{}, {} to {} UTC",
-        e.name,
-        field(e.start).replace('T', " "),
-        field(e.end).replace('T', " ")
-    )
+    format!("{}, {} to {} UTC", e.name, field(e.start), field(e.end))
 }
 
 /// The pixels a reach stands for; none for a sounding without sailors.

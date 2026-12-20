@@ -1035,6 +1035,14 @@ pub(crate) fn unix_now() -> u64 {
 mod tests {
     use super::*;
 
+    /// The phones' page counts one seat as "1 player"; the script is not
+    /// run here, so this holds it to its source.
+    #[test]
+    fn the_phones_say_one_player_not_one_players() {
+        assert!(PAGE.contains(r#"g.players[0] + (g.players[0] === 1 ? " player" : " players")"#));
+        assert!(PAGE.contains(r#"g.players[0] + "–" + g.players[1] + " players""#));
+    }
+
     #[test]
     fn only_displays_entered_are_open_to_phones() {
         let mut state = Logbook::default();
