@@ -142,6 +142,9 @@ fn main() -> anyhow::Result<()> {
     // QR code on the display while no phone is there.
     let mut route: Option<Dock> = None;
     let signal = Arc::new(Signal::new());
+    // The displays' join codes for the figurehead (ADR 45), with harbour or
+    // a dev route.
+    let mut ensign: Option<Arc<Ensign>> = None;
     if !config
         .input
         .parse::<SocketAddr>()
@@ -214,30 +217,35 @@ fn main() -> anyhow::Result<()> {
         // Each display's join code from the generator harbour names (ADR 45),
         // kept across restarts where there is a place for it.
         let kept = places::state(Os::HERE, &places::env).map(|dir| dir.join("join"));
-        let ensign = Arc::new(Ensign::new(&url, kept));
-        displays.sizes_to(Arc::clone(&ensign));
+        let flags = Arc::new(Ensign::new(&url, kept));
+        displays.sizes_to(Arc::clone(&flags));
         {
-            let (ensign, stop) = (Arc::clone(&ensign), Arc::clone(&stop));
+            let (flags, stop) = (Arc::clone(&flags), Arc::clone(&stop));
             thread::Builder::new()
                 .name("ensign".into())
-                .spawn(move || ensign.run(&ensign::fetcher(), &stop))
+                .spawn(move || flags.run(&ensign::fetcher(), &stop))
                 .context("starting the ensign thread")?;
         }
         let harbour = Harbour { dock, position };
         let lists = Lists {
             displays: Arc::clone(&displays),
-            ensign,
+            ensign: Arc::clone(&flags),
             stowage: Arc::clone(&stowage),
         };
+        ensign = Some(flags);
         gangway::start(&harbour, &lists, &notice, send, &logbook, &stop)
             .context("starting gangway")?;
     } else if let Some(url) = config.dev.clone() {
         println!("captain: dev mode, the phones through a dev route on {url}");
-        let shown = Arc::clone(&signal);
+        // A dev route has no generator: its codes are plain ones, of the
+        // route's page.
+        let flags = Arc::new(Ensign::new(&url, None));
+        let (shown, routed) = (Arc::clone(&signal), Arc::clone(&flags));
         let dock = Dock::dev(&url, &first, move |page| {
             // shipyard reads this line for the QR code (ADR 42).
             println!("captain: phones play at {page}");
             shown.page(page);
+            routed.route(page);
         })?;
         if let Err(e) = dock.open_route() {
             // The dock tries again with every request.
@@ -268,15 +276,14 @@ fn main() -> anyhow::Result<()> {
                 .context("starting the position thread")?;
         }
         route = Some(dock.clone());
-        // A dev route has no generator: its codes are plain ones.
-        let ensign = Arc::new(Ensign::new(&url, None));
-        displays.sizes_to(Arc::clone(&ensign));
+        displays.sizes_to(Arc::clone(&flags));
         let harbour = Harbour { dock, position };
         let lists = Lists {
             displays: Arc::clone(&displays),
-            ensign,
+            ensign: Arc::clone(&flags),
             stowage: Arc::clone(&stowage),
         };
+        ensign = Some(flags);
         let phones = gangway::start(&harbour, &lists, &notice, send, &logbook, &stop)
             .context("starting gangway")?;
         signal.watch(phones);
@@ -349,6 +356,7 @@ fn main() -> anyhow::Result<()> {
         stowage: config.harbour.is_some().then_some(&*stowage),
         reread: reread.as_ref().map(|r| r as &bridge::Reread),
         signal: config.dev.is_some().then_some(&*signal),
+        ensign: ensign.as_deref(),
         soundings: Some(Soundings {
             rules,
             plumb: &plumb,

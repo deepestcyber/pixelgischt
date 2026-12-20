@@ -19,7 +19,8 @@ pub enum Command {
     /// The first message: the display's size, the captain's time `t` at
     /// which the game starts, the players seated in it, the settings
     /// chosen in its lobby (ADR 27), those not given at their defaults,
-    /// and the crew's numbers (ADR 41).
+    /// the crew's numbers (ADR 41), and for the figurehead its display's
+    /// join code (ADR 45).
     Start {
         width: u32,
         height: u32,
@@ -27,6 +28,7 @@ pub enum Command {
         players: Vec<Player>,
         settings: Chosen,
         crew: Numbers,
+        join: Option<JoinCode>,
     },
     /// Tick `n` at time `t`, with the players who joined or left, the
     /// input since the last, how many players wait for a seat, and the
@@ -39,6 +41,18 @@ pub enum Command {
         waiting: u32,
         crew: Numbers,
     },
+}
+
+/// The join code of a display (ADR 45), for the figurehead: the display's
+/// name, the page the code leads to, and the code as an image, `rgba`
+/// row by row, `width` × `height`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinCode {
+    pub display: String,
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 /// A player seated in the game: their number and the name they gave.
@@ -123,6 +137,13 @@ mod tests {
                 }],
                 settings: Chosen::from([("scale".into(), 1)]),
                 crew: Numbers::default(),
+                join: Some(JoinCode {
+                    display: "hall".into(),
+                    url: "https://harbour.example/d/hall".into(),
+                    width: 1,
+                    height: 2,
+                    rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
+                }),
             },
             Command::Tick {
                 n: 3,

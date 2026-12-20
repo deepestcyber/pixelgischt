@@ -34,7 +34,7 @@ Status values: `open`, `in progress`, `done`.
 | --- | --- | --- |
 | 1 | harbour: the template and `rotate`, in the office and to the captain | done |
 | 2 | The captain: fetching the images, keeping them, the plain code | done |
-| 3 | helm and the game interface: `pg.images.join` and `pg.join` | open |
+| 3 | helm and the game interface: `pg.images.join` and `pg.join` | done |
 | 4 | The figurehead: tracer shows the wandering code | open |
 | 5 | The captain: displays in turn while nothing is played | open |
 | 6 | Docs, changelog, a check on drydock and on the generator | open |
@@ -139,7 +139,7 @@ gets.
 
 ## 3. helm and the game interface: `pg.images.join` and `pg.join`
 
-Status: open
+Status: done
 
 Goal: the figurehead sees the code like an image of its own.
 
@@ -154,6 +154,24 @@ Goal: the figurehead sees the code like an image of its own.
   so a game author sees the figurehead as it will be.
 - Tests: the figurehead sees both, another game neither; a manifest
   with an image `join` refused; a sprite of `join` reaches the sailors.
+
+Done. The helm's start message, `Command::Start`, carries
+`join: Option<JoinCode>` (`pixelgischt::game::JoinCode`: display, url,
+width, height, RGBA), so no file next to the game is needed. The bridge
+fills it from `Bridge::ensign` (`Ensign::code`) for the figurehead only;
+a game from a lobby gets `None`. `Game::load` now takes its start values
+as `helm::game::Start`, the fields of `Command::Start`, as an eighth
+argument would have been too many. The helm makes the code the image
+`join`, numbered after the manifest's images, sent with the game's first
+orders, and `pg.join`, read-only; pixels that do not add up fail the
+start (`GameError::Join`). A manifest image named `join` is refused
+(`ManifestError::JoinImage`, `manifest::JOIN_IMAGE`).
+
+In dev mode, and so in shipyard, the captain's `Ensign` has no
+generator, and `Ensign::route` makes every display's code lead to the
+dev route's page, anew with each route opened. A captain without
+harbour and without a dev route has no `Ensign`: no phone could join,
+so its figurehead gets no code and runs as with an older captain.
 
 ## 4. The figurehead: tracer shows the wandering code
 

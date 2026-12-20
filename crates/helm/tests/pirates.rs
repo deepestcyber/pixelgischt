@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use helm::game::{Budget, Game};
+use helm::game::{Budget, Game, Start};
 use pixelgischt::controller::{Controller, Item, Rig, Setting, Value};
 use pixelgischt::game::{Event, Input, Player};
 use pixelgischt::manifest::Manifest;
@@ -230,11 +230,14 @@ impl Sea {
     fn set(dir: &Path, size: (u32, u32), players: &[Player], settings: &Chosen) -> Sea {
         let (mut game, name, orders) = Game::load(
             dir,
-            size,
-            START,
-            players,
-            settings,
-            Default::default(),
+            &Start {
+                size,
+                t: START,
+                players,
+                settings,
+                crew: Default::default(),
+                join: None,
+            },
             budget(),
         )
         .unwrap();

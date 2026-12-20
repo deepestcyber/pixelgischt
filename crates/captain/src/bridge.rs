@@ -318,6 +318,9 @@ pub struct Bridge<'a> {
     /// In dev mode: the dev route's QR code on the display while no phone
     /// is connected (ADR 42).
     pub signal: Option<&'a Signal>,
+    /// The displays' join codes, for the figurehead (ADR 45), if the
+    /// captain has harbour or a dev route.
+    pub ensign: Option<&'a Ensign>,
     /// Soundings, if the captain takes them.
     pub soundings: Option<Soundings<'a>>,
     pub stop: &'a AtomicBool,
@@ -801,6 +804,13 @@ fn sail(
         } => (players.clone(), settings.clone()),
         _ => Default::default(),
     };
+    // The figurehead shows its display's join code.
+    let join = match wanted {
+        Wanted::Figurehead { .. } => bridge
+            .ensign
+            .and_then(|ensign| ensign.code(&crew.station().name)),
+        _ => None,
+    };
     let start = Command::Start {
         width: size.0,
         height: size.1,
@@ -808,6 +818,7 @@ fn sail(
         players,
         settings,
         crew: notice.numbers(),
+        join,
     };
     let Answer::Ready {
         name,
@@ -1000,6 +1011,7 @@ mod tests {
             stowage: None,
             reread: None,
             signal: None,
+            ensign: None,
             soundings: None,
             stop,
         };
@@ -1644,6 +1656,108 @@ mod tests {
         }
     }
 
+    /// A game that draws the join code at x 7 when it has one, else its
+    /// dot at x `x`.
+    fn shows_join(name: &str, x: u32) -> PathBuf {
+        game(
+            name,
+            &format!(
+                r#"
+                return {{
+                    start = function()
+                        if pg.join then
+                            assert(pg.join.display == "hall", pg.join.display)
+                            assert(pg.join.url == "https://harbour.example/d/hall", pg.join.url)
+                            assert(pg.images.join.frames == 1)
+                            pg.sprite{{image = "join", x = 7}}
+                        else
+                            assert(pg.images.join == nil)
+                            pg.sprite{{image = "dot", x = {x}}}
+                        end
+                    end,
+                    tick = function() end,
+                }}
+                "#
+            ),
+        )
+    }
+
+    #[test]
+    fn the_figurehead_gets_its_displays_join_code_and_a_game_does_not() {
+        use crate::ensign::{Ensign, plain};
+        let displays = displays();
+        let crew = Crew::new(Instant::now(), displays.station("hall").unwrap());
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, logbook, stop) = (Notice::new(), Logbook::new(), AtomicBool::new(false));
+        let ensign = Ensign::new("https://harbour.example", None);
+        let race = Berth {
+            offering: Offering {
+                settings: Vec::new(),
+                id: "race".into(),
+                name: "Race".into(),
+                players: [1, 3],
+                late: true,
+                source: None,
+            },
+            dir: shows_join("join-race", 20),
+            about: About::default(),
+        };
+        let mut quarters = Quarters::new(
+            Some(shows_join("join-figurehead", 10)),
+            vec![race],
+            Rules::default(),
+        );
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (displays, crew, notice, logbook, ensign, halt) =
+                (&displays, &crew, &notice, &logbook, &ensign, &stop);
+            scope.spawn(move || {
+                let bridge = Bridge {
+                    launch: &helms,
+                    crew,
+                    displays,
+                    calls: &calls,
+                    notice,
+                    logbook,
+                    pace: quick(),
+                    stowage: None,
+                    reread: None,
+                    signal: None,
+                    ensign: Some(ensign),
+                    soundings: None,
+                    stop: halt,
+                };
+                command(&bridge, &mut quarters);
+            });
+            // The figurehead: the plain code of hall's page, as image 2,
+            // after the manifest's dot.
+            let code = plain("https://harbour.example/d/hall").unwrap();
+            let first = next(&batches);
+            assert!(
+                first.contains(&Order::image(2, std::slice::from_ref(&code)).unwrap()),
+                "{first:?}"
+            );
+            assert!(
+                first
+                    .iter()
+                    .any(|o| matches!(o, Order::Place { image: 2, x: 7, .. })),
+                "{first:?}"
+            );
+            // A game opened from the lobby has none.
+            send.send(Call::Aboard {
+                player: 1,
+                display: "hall".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            send.send(request(1, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 20);
+        });
+    }
+
     #[test]
     fn players_open_play_and_end_a_game() {
         let crew = Crew::new(Instant::now(), hall());
@@ -1783,6 +1897,7 @@ mod tests {
                     stowage: None,
                     reread: None,
                     signal: Some(signal),
+                    ensign: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -1849,6 +1964,7 @@ mod tests {
                     stowage: None,
                     reread: Some(reread),
                     signal: None,
+                    ensign: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -1969,6 +2085,7 @@ mod tests {
                     stowage: Some(stowed),
                     reread: None,
                     signal: None,
+                    ensign: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -2342,6 +2459,7 @@ mod tests {
             stowage: None,
             reread: None,
             signal: None,
+            ensign: None,
             soundings: Some(Soundings {
                 rules,
                 plumb,
@@ -2872,6 +2990,7 @@ mod tests {
                     stowage: Some(stowed),
                     reread: None,
                     signal: None,
+                    ensign: None,
                     soundings: None,
                     stop: halt,
                 };
@@ -2964,6 +3083,7 @@ mod tests {
                     stowage: Some(stowed),
                     reread: None,
                     signal: None,
+                    ensign: None,
                     soundings: None,
                     stop: halt,
                 };
