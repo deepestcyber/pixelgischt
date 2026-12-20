@@ -30,7 +30,8 @@ in.
 - harbour: serves the phones' web app, the installations' public pages
   and statistics, and the office where admins keep installations,
   displays and the games on offer, which the captain loads from GitHub;
-  admins give each captain's key a name, to tell them apart.
+  admins give each captain's key a name, to tell them apart, and hide
+  displays from the front page, which still work as any other.
 - Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
   three sizes, with edges that wrap around or walls, ramming and crates
   with power-ups, all chosen in the lobby.

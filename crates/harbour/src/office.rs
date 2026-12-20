@@ -152,6 +152,7 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
         .route("/admin/displays/{name}/remove", post(remove_display))
+        .route("/admin/displays/{name}/hidden", post(hide_display))
         .route(
             "/admin/installations/{name}/figurehead",
             post(set_figurehead),
@@ -557,6 +558,23 @@ async fn remove_display(
         };
         match displays::remove(&harbour.db, &name) {
             Ok(()) => displays_changed(harbour, &installation_url(&home)),
+            Err(DisplayError::Db(e)) => trouble(e),
+            Err(e) => not_here(&e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Hides a display from harbour's front page, or shows it again.
+async fn hide_display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    Form(form): Form<HiddenForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match displays::hide(&harbour.db, &name, form.hidden == "yes") {
+            Ok(()) => Reply::see_other(&format!("/admin/displays/{name}")),
             Err(DisplayError::Db(e)) => trouble(e),
             Err(e) => not_here(&e.to_string()),
         }
@@ -1636,6 +1654,8 @@ struct DisplayPage<'a> {
     fields: Fields,
     /// Whether to tick a box before it is renamed.
     confirm: bool,
+    /// Whether it is hidden from harbour's front page.
+    hidden: bool,
 }
 
 /// The page to change display `old`, filled with `fields`; `confirm` asks
@@ -1654,6 +1674,10 @@ fn display_page(
         Ok(None) => return not_here("No such display."),
         Err(e) => return trouble(e),
     };
+    let hidden = match displays::get(&harbour.db, old) {
+        Ok(display) => display.is_some_and(|d| d.hidden),
+        Err(e) => return trouble(e),
+    };
     Reply::page(
         status,
         &DisplayPage {
@@ -1663,6 +1687,7 @@ fn display_page(
             installation,
             fields,
             confirm,
+            hidden,
         },
     )
 }

@@ -203,6 +203,8 @@ const MIGRATIONS: &[&str] = &[
     // 15: a name for the captain's key, which admins give it (plan 0027
     // part 2); empty for none.
     "ALTER TABLE installations ADD COLUMN key_name TEXT NOT NULL DEFAULT '';",
+    // 16: displays hidden from the front page (plan 0027 part 3).
+    "ALTER TABLE displays ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Debug, thiserror::Error)]

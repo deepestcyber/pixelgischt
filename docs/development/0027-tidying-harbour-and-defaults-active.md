@@ -19,13 +19,14 @@ URLs, pages or the database beyond the usual migration.
 | --- | --- | --- |
 | 1 | Small fixes: login focus, "1 player", 24-hour times and ISO dates | done |
 | 2 | A name for the captain's key | done |
-| 3 | Hidden displays | open |
+| 3 | Hidden displays | done |
 | 4 | Games on offer: compact list, edit, order | open |
 | 5 | The last player leaving ends the game at once | open |
 | 6 | ADR: the default harbour and the default installation | open |
 | 7 | harbour: a default installation | open |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
-| 9 | Docs, changelog, a check | open |
+| 9 | Remove the WebRTC prototype | open |
+| 10 | Docs, changelog, a check | open |
 
 ## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
 
@@ -84,7 +85,7 @@ control characters, trimmed.
 
 ## 3. Hidden displays
 
-Status: open
+Status: done
 
 - A display gets a flag `hidden`, set on its page in the office.
 - A hidden display is left out of harbour's front page and the public
@@ -95,6 +96,13 @@ Status: open
   it (proposed: yes, as it shows what was sent).
 - Tests: a hidden display is not on the front page but its page answers;
   the captain's list still has it; unhiding brings it back.
+
+Done. Migration 16 adds `hidden` to the displays; the display's page in
+the office hides it or shows it again with one button
+(`POST /admin/displays/NAME/hidden`, as games are hidden), and the
+installation's page marks it. Only the front page leaves it out: it is
+the one public list of displays. The statistics show it as any display,
+as proposed; the captain's list, and its version, do not change.
 
 ## 4. Games on offer: compact list, edit, order
 
@@ -200,7 +208,32 @@ As the ADR of part 6 decides:
 - Tests: the defaults in the command line parsing; the sailor's URL
   without a path goes to `/api/crew`; the captain without harbour.
 
-## 9. Docs, changelog, a check
+## 9. Remove the WebRTC prototype
+
+Status: open
+
+`prototypes/webrtc/` (a str0m host, a Python server and dock, a phone
+page and a NixOS module, `pg-proto`) answered its questions before
+gangway was built ([plan 0005](0005-gangway-completed.md)); gangway and
+harbour replaced it, and nothing in the workspace, the flake or CI uses
+it.
+
+- Its measurements stay: the README's results (connection times, round
+  trips, stalls with and without a fixed rate, what followed for
+  gangway) move to `docs/research/webrtc-prototype.md`, with a line on
+  where the code was (the commit before its removal).
+- ADR 18 and ADR 19 say "results in its README" with the path
+  `prototypes/webrtc/`; both are accepted, so changing their links
+  needs the user's yes, asked when this part starts. Plan 0005 is
+  completed and keeps its words as history, with a link added to the
+  new place.
+- The directory goes, and with it its two lines in `.gitignore`. The
+  build output under `prototypes/webrtc/rtc/target/` is not tracked; it
+  stays on disk until removed by hand.
+- Check: no other reference to `prototypes/` remains (`grep`), and
+  `nix flake check` passes.
+
+## 10. Docs, changelog, a check
 
 Status: open
 

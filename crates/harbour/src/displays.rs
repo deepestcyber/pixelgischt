@@ -67,6 +67,9 @@ pub struct Display {
     pub address: String,
     pub title: String,
     pub description: String,
+    /// Left out of harbour's front page; all else stays as for any
+    /// display.
+    pub hidden: bool,
 }
 
 impl Display {
@@ -209,6 +212,19 @@ pub fn change(db: &Database, name: &str, fields: &Fields) -> Result<(), DisplayE
     Ok(())
 }
 
+/// Hides display `name` from harbour's front page, or shows it there
+/// again. Its page, its captain and its statistics stay.
+pub fn hide(db: &Database, name: &str, hidden: bool) -> Result<(), DisplayError> {
+    let changed = db.lock().execute(
+        "UPDATE displays SET hidden = ?2 WHERE name = ?1",
+        params![name, hidden],
+    )?;
+    if changed == 0 {
+        return Err(DisplayError::Unknown(name.into()));
+    }
+    Ok(())
+}
+
 /// Removes display `name`.
 pub fn remove(db: &Database, name: &str) -> Result<(), DisplayError> {
     let removed = db
@@ -220,7 +236,8 @@ pub fn remove(db: &Database, name: &str) -> Result<(), DisplayError> {
     Ok(())
 }
 
-const COLUMNS: &str = "SELECT name, installation, address, title, description FROM displays";
+const COLUMNS: &str =
+    "SELECT name, installation, address, title, description, hidden FROM displays";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Display> {
     Ok(Display {
@@ -229,6 +246,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Display> {
         address: r.get(2)?,
         title: r.get(3)?,
         description: r.get(4)?,
+        hidden: r.get(5)?,
     })
 }
 
@@ -376,6 +394,30 @@ mod tests {
         assert!(matches!(remove(&db, "z"), Err(DisplayError::Unknown(_))));
         let names: Vec<_> = all(&db).unwrap().into_iter().map(|d| d.name).collect();
         assert_eq!(names, ["b"]);
+    }
+
+    #[test]
+    fn a_hidden_display_stays_in_its_captains_list() {
+        let db = Database::in_memory().unwrap();
+        let hall = installations::add(&db, "hall").unwrap();
+        add(&db, "hall", &fields("foyer", "10.0.0.5:1337", "Foyer")).unwrap();
+        add(&db, "hall", &fields("attic", "10.0.0.6:1337", "Attic")).unwrap();
+        let before = listing(&db, hall).unwrap();
+        assert!(!get(&db, "attic").unwrap().unwrap().hidden);
+        hide(&db, "attic", true).unwrap();
+        assert!(get(&db, "attic").unwrap().unwrap().hidden);
+        assert!(!get(&db, "foyer").unwrap().unwrap().hidden);
+        // The captain's list, and its version, do not change.
+        assert_eq!(listing(&db, hall).unwrap(), before);
+        // Changing its fields keeps it hidden.
+        change(&db, "attic", &fields("attic", "10.0.0.7:1337", "Attic")).unwrap();
+        assert!(get(&db, "attic").unwrap().unwrap().hidden);
+        hide(&db, "attic", false).unwrap();
+        assert!(!get(&db, "attic").unwrap().unwrap().hidden);
+        assert!(matches!(
+            hide(&db, "cellar", true),
+            Err(DisplayError::Unknown(_))
+        ));
     }
 
     #[test]

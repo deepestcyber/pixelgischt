@@ -396,7 +396,10 @@ async fn index(State(harbour): State<Arc<Harbour>>) -> Reply {
 
 fn index_page(harbour: &Harbour) -> Reply {
     match displays::all(&harbour.db) {
-        Ok(displays) => Reply::page(200, &pages::IndexPage { displays }),
+        Ok(mut displays) => {
+            displays.retain(|d| !d.hidden);
+            Reply::page(200, &pages::IndexPage { displays })
+        }
         Err(e) => database_trouble(&e),
     }
 }

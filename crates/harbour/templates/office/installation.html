@@ -114,7 +114,7 @@
 {%- for d in displays %}
 <article class="card">
 <header><a href="/admin/displays/{{ d.name|urlencode }}">{{ d.title }}</a></header>
-<p><code>{{ d.name }}</code> at <code>{{ d.address }}</code></p>
+<p><code>{{ d.name }}</code> at <code>{{ d.address }}</code>{% if d.hidden %}; hidden from the front page{% endif %}</p>
 <p><a href="/d/{{ d.name|urlencode }}">The players' page</a> · <a href="/admin/displays/{{ d.name|urlencode }}">Change</a></p>
 </article>
 {%- else %}

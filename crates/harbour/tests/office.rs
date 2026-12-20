@@ -242,6 +242,7 @@ fn nothing_is_done_without_a_session() {
         "installations/hall/join",
         "displays/foyer",
         "displays/foyer/remove",
+        "displays/foyer/hidden",
         "admins",
         "admins/anna/remove",
         "password",
@@ -1648,6 +1649,58 @@ fn displays_listed(base: &str, token: &str) -> serde_json::Value {
     assert_eq!(response.status().as_u16(), 200);
     serde_json::from_str(&response.body_mut().read_to_string().expect("in the test"))
         .expect("in the test")
+}
+
+#[test]
+fn a_hidden_display_is_not_on_the_front_page_but_works() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(add_display(&base, &session, "hall", "foyer"), 303);
+    assert_eq!(add_display(&base, &session, "hall", "attic"), 303);
+    let token = hall.log_in(&base);
+    let listed = displays_listed(&base, &token);
+    let index = || get(&format!("{base}/"), None).body;
+    assert!(index().contains("href=\"/d/attic\""), "{}", index());
+    let page = || get(&format!("{base}/admin/displays/attic"), Some(&session)).body;
+    assert!(page().contains("Hide from the front page"), "{}", page());
+    let hide = |hidden: &str| {
+        post(
+            &format!("{base}/admin/displays/attic/hidden"),
+            Some(&session),
+            &format!("hidden={hidden}"),
+        )
+    };
+    let hidden = hide("yes");
+    assert_eq!(hidden.status, 303, "{}", hidden.body);
+    assert_eq!(hidden.location.as_deref(), Some("/admin/displays/attic"));
+    // Gone from the front page, the other one still there.
+    assert!(!index().contains("/d/attic"), "{}", index());
+    assert!(index().contains("href=\"/d/foyer\""), "{}", index());
+    // Its page, its players' info and the captain's list stay.
+    assert_eq!(get(&format!("{base}/d/attic"), None).status, 200);
+    assert_eq!(get(&format!("{base}/api/display/attic"), None).status, 200);
+    assert_eq!(displays_listed(&base, &token), listed);
+    // The office says so.
+    assert!(page().contains("Show on the front page"), "{}", page());
+    let installation = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        installation.contains("hidden from the front page"),
+        "{installation}"
+    );
+    // Shown again.
+    assert_eq!(hide("no").status, 303);
+    assert!(index().contains("href=\"/d/attic\""), "{}", index());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/displays/cellar/hidden"),
+            Some(&session),
+            "hidden=yes"
+        )
+        .status,
+        404
+    );
 }
 
 #[test]

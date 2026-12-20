@@ -9,6 +9,17 @@
 {%- endif %}
 <button>Save</button>
 </form>
+<form method="post" action="/admin/displays/{{ old|urlencode }}/hidden">
+{%- if hidden %}
+<p>Hidden from harbour's front page. Its page, its QR code and its captain work as for any display.</p>
+<input type="hidden" name="hidden" value="no">
+<button class="secondary">Show on the front page</button>
+{%- else %}
+<input type="hidden" name="hidden" value="yes">
+<button class="secondary">Hide from the front page</button>
+<small>Its page, its QR code and its captain go on working.</small>
+{%- endif %}
+</form>
 <details>
 <summary>Remove</summary>
 <form method="post" action="/admin/displays/{{ old|urlencode }}/remove">

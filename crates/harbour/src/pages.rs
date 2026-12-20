@@ -601,6 +601,7 @@ mod tests {
             address: "10.0.0.5:1337".into(),
             title: title.into(),
             description: description.into(),
+            hidden: false,
         };
         let page = IndexPage {
             displays: vec![
