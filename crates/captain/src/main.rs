@@ -15,12 +15,14 @@ use ::gangway::dock::{Dock, DockError};
 use captain::bridge::{self, Bridge, Displays, Pace, Soundings};
 use captain::config::{Command, Config};
 use captain::crew::{Crew, Station};
-use captain::gangway::{self, CALLS, Harbour, Notice};
+use captain::ensign::{self, Ensign};
+use captain::gangway::{self, CALLS, Harbour, Lists, Notice};
 use captain::input;
 use captain::key;
 use captain::local;
 use captain::logbook::Logbook;
 use captain::muster;
+use captain::places::{self, Os};
 use captain::position::{self, Found, Given, Position};
 use captain::quarters::{Quarters, Rules};
 use captain::signal::Signal;
@@ -209,11 +211,26 @@ fn main() -> anyhow::Result<()> {
                 })
                 .context("starting the stowage thread")?;
         }
+        // Each display's join code from the generator harbour names (ADR 45),
+        // kept across restarts where there is a place for it.
+        let kept = places::state(Os::HERE, &places::env).map(|dir| dir.join("join"));
+        let ensign = Arc::new(Ensign::new(&url, kept));
+        displays.sizes_to(Arc::clone(&ensign));
+        {
+            let (ensign, stop) = (Arc::clone(&ensign), Arc::clone(&stop));
+            thread::Builder::new()
+                .name("ensign".into())
+                .spawn(move || ensign.run(&ensign::fetcher(), &stop))
+                .context("starting the ensign thread")?;
+        }
         let harbour = Harbour { dock, position };
-        gangway::start(
-            &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
-        )
-        .context("starting gangway")?;
+        let lists = Lists {
+            displays: Arc::clone(&displays),
+            ensign,
+            stowage: Arc::clone(&stowage),
+        };
+        gangway::start(&harbour, &lists, &notice, send, &logbook, &stop)
+            .context("starting gangway")?;
     } else if let Some(url) = config.dev.clone() {
         println!("captain: dev mode, the phones through a dev route on {url}");
         let shown = Arc::clone(&signal);
@@ -251,11 +268,17 @@ fn main() -> anyhow::Result<()> {
                 .context("starting the position thread")?;
         }
         route = Some(dock.clone());
+        // A dev route has no generator: its codes are plain ones.
+        let ensign = Arc::new(Ensign::new(&url, None));
+        displays.sizes_to(Arc::clone(&ensign));
         let harbour = Harbour { dock, position };
-        let phones = gangway::start(
-            &harbour, &displays, &stowage, &notice, send, &logbook, &stop,
-        )
-        .context("starting gangway")?;
+        let lists = Lists {
+            displays: Arc::clone(&displays),
+            ensign,
+            stowage: Arc::clone(&stowage),
+        };
+        let phones = gangway::start(&harbour, &lists, &notice, send, &logbook, &stop)
+            .context("starting gangway")?;
         signal.watch(phones);
     } else {
         println!("captain: no harbour; players play through the input port only");

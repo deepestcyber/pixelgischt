@@ -13,8 +13,11 @@ ctrlc.workspace = true
 gangway = { path = "../gangway" }
 # The loader brings the games harbour lists (ADR 30).
 pixelgischt = { workspace = true, features = ["link", "loader"] }
-# The QR code of a dev route on the display, in dev mode (ADR 42).
+# The QR code of a dev route on the display, in dev mode (ADR 42), and the
+# plain join code of a display (ADR 45).
 qrcodegen.workspace = true
+# The QR codes of the displays from the outside generator (ADR 45).
+ureq = { workspace = true, features = ["rustls"] }
 # Its certificate for the sailors' TLS, made at each start (ADR 31).
 rcgen.workspace = true
 serde.workspace = true
@@ -28,6 +31,8 @@ drydock = { path = "../drydock" }
 harbour = { path = "../harbour" }
 # The helm in the same process, for tests; the captain runs its binary.
 helm = { path = "../helm" }
+# PNGs from a generator in the tests of the join codes.
+png.workspace = true
 rand.workspace = true
 sailor = { path = "../sailor" }
 

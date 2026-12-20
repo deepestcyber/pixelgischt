@@ -22,6 +22,7 @@ use pixelgischt::stats::{Numbers, Stats, Voyage};
 use pixelgischt::telemetry::Telemetry;
 
 use crate::bridge::{Call, Displays};
+use crate::ensign::Ensign;
 use crate::logbook::Logbook;
 use crate::position::Position;
 use crate::stowage::Stowage;
@@ -259,8 +260,9 @@ pub fn mirror(notice: &Notice, board: &Board, stop: &AtomicBool) {
     }
 }
 
-/// The list of displays from harbour goes to the bridge's `displays`.
-pub fn chart(displays: &Displays, listing: Listing) {
+/// The list of displays from harbour goes to the bridge's `displays`, and
+/// with the generator's template to `ensign`.
+pub fn chart(displays: &Displays, ensign: &Ensign, listing: Listing) {
     let names: Vec<_> = listing
         .displays
         .iter()
@@ -271,6 +273,10 @@ pub fn chart(displays: &Displays, listing: Listing) {
     } else {
         println!("captain: harbour lists the displays {}", names.join(", "));
     }
+    ensign.chart(
+        listing.displays.iter().map(|d| d.name.clone()).collect(),
+        &listing.join.template,
+    );
     displays.set(
         listing
             .displays
@@ -306,18 +312,26 @@ pub struct Harbour {
     pub position: Arc<Position>,
 }
 
+/// Where what harbour lists goes, first and on each change.
+#[derive(Clone)]
+pub struct Lists {
+    /// The displays, for the bridge.
+    pub displays: Arc<Displays>,
+    /// The displays with the generator's template, for their join codes.
+    pub ensign: Arc<Ensign>,
+    /// The games, to be loaded.
+    pub stowage: Arc<Stowage>,
+}
+
 /// Starts gangway in the captain: the mirror of `notice`, the statistics
 /// for harbour, and the dock, which serves the phones at the
-/// installation's displays and hands what they do to `calls`. The list of
-/// displays from harbour goes to `displays`, its games to `stowage`, each
-/// first and on each change. The
-/// phones turn their state into input at the tick rate of the game that
-/// plays, as `notice` says. Runs until `stop` is set. The phones gangway
-/// holds, counted.
+/// installation's displays and hands what they do to `calls`. What harbour
+/// lists goes to `lists`. The phones turn their state into input at the
+/// tick rate of the game that plays, as `notice` says. Runs until `stop`
+/// is set. The phones gangway holds, counted.
 pub fn start(
     harbour: &Harbour,
-    displays: &Arc<Displays>,
-    stowage: &Arc<Stowage>,
+    lists: &Lists,
     notice: &Arc<Notice>,
     calls: SyncSender<Call>,
     logbook: &Arc<Logbook>,
@@ -347,9 +361,9 @@ pub fn start(
             deck(calls, Arc::clone(logbook)),
             Arc::clone(stop),
         );
-        let displays = Arc::clone(displays);
-        let listed = move |listing: Listing| chart(&displays, listing);
-        let stowage = Arc::clone(stowage);
+        let (displays, ensign) = (Arc::clone(&lists.displays), Arc::clone(&lists.ensign));
+        let listed = move |listing: Listing| chart(&displays, &ensign, listing);
+        let stowage = Arc::clone(&lists.stowage);
         let offered = move |games: Games| stow(&stowage, games);
         let ip = move || position.phones();
         thread::Builder::new()

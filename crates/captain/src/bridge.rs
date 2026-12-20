@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,7 @@ use pixelgischt::protocol::{Order, ProtocolError, read_frame, write_frame};
 use pixelgischt::quarters::{Phase, Request};
 
 use crate::crew::{Crew, Station};
+use crate::ensign::Ensign;
 use crate::gangway::Notice;
 use crate::logbook::Logbook;
 use crate::quarters::{Berth, Quarters, Wanted};
@@ -73,6 +74,8 @@ pub type Survey = fn(&str) -> Result<(SocketAddr, (u32, u32)), String>;
 pub struct Displays {
     inner: Mutex<Charted>,
     survey: Survey,
+    /// Told each display's size as it is surveyed, once set.
+    ensign: OnceLock<Arc<Ensign>>,
 }
 
 #[derive(Default)]
@@ -95,7 +98,13 @@ impl Displays {
                 ..Charted::default()
             }),
             survey,
+            ensign: OnceLock::new(),
         }
+    }
+
+    /// Tells `ensign` each display's size from now on, as it is surveyed.
+    pub fn sizes_to(&self, ensign: Arc<Ensign>) {
+        let _ = self.ensign.set(ensign);
     }
 
     fn lock(&self) -> MutexGuard<'_, Charted> {
@@ -130,6 +139,9 @@ impl Displays {
         let (answered, size) =
             (self.survey)(&address).map_err(|e| format!("display {name:?} at {address}: {e}"))?;
         self.lock().surveyed.insert(name.to_string(), address);
+        if let Some(ensign) = self.ensign.get() {
+            ensign.sized(name, size);
+        }
         Ok(Station {
             name: name.to_string(),
             display: answered.to_string(),
