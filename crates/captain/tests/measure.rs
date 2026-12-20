@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use captain::bridge::{Call, Pace};
 use captain::crew::{Batch, Crew, Papers};
 use common::{Captain, Display, Sailor, game};
-use helm::game::{Budget, Game};
+use helm::game::{Budget, Game, Start};
 use pixelgischt::Color;
 use pixelgischt::game::Input;
 use pixelgischt::protocol::write_frame;
@@ -163,11 +163,14 @@ fn traffic_in_a_battle() {
                 .unzip();
             let (mut game, _, orders) = Game::load(
                 &dir,
-                SIZE,
-                crew.now(),
-                &[],
-                &Default::default(),
-                Default::default(),
+                &Start {
+                    size: SIZE,
+                    t: crew.now(),
+                    players: &[],
+                    settings: &Default::default(),
+                    crew: Default::default(),
+                    join: None,
+                },
                 Budget::default(),
             )
             .unwrap();

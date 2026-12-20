@@ -20,6 +20,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use pixelgischt::display::check_name;
+use pixelgischt::game::JoinCode;
 use pixelgischt::join;
 use pixelgischt::load::read_png;
 use pixelgischt::{Color, Image};
@@ -93,6 +94,9 @@ pub struct Ensign {
     harbour: String,
     /// Where the images are kept across restarts; none for memory only.
     dir: Option<PathBuf>,
+    /// In dev mode, the dev route's page, where every display's code
+    /// leads (ADR 42).
+    route: Mutex<Option<String>>,
     flags: Mutex<Flags>,
     /// Wakes the thread that fetches.
     wake: Condvar,
@@ -106,6 +110,7 @@ impl Ensign {
         Ensign {
             harbour: harbour.trim_end_matches('/').to_string(),
             dir,
+            route: Mutex::new(None),
             flags: Mutex::new(Flags {
                 images,
                 ..Flags::default()
@@ -119,9 +124,20 @@ impl Ensign {
         self.flags.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The page of display `display`, where its code leads.
+    /// The page of display `display`, where its code leads: harbour's
+    /// page of the display, or in dev mode the dev route's.
     pub fn url(&self, display: &str) -> String {
-        format!("{}/d/{display}", self.harbour)
+        let route = self.route.lock().unwrap_or_else(|e| e.into_inner());
+        match &*route {
+            Some(page) => page.clone(),
+            None => format!("{}/d/{display}", self.harbour),
+        }
+    }
+
+    /// In dev mode: every display's code leads to `page`, the dev route's,
+    /// anew each time one is opened.
+    pub fn route(&self, page: &str) {
+        *self.route.lock().unwrap_or_else(|e| e.into_inner()) = Some(page.to_string());
     }
 
     /// harbour lists `displays` with the generator's `template` (empty for
@@ -169,6 +185,18 @@ impl Ensign {
             None => plain(&url)?,
         };
         Some(Join { image, url })
+    }
+
+    /// The code of display `display` as the figurehead gets it.
+    pub fn code(&self, display: &str) -> Option<JoinCode> {
+        let Join { image, url } = self.join(display)?;
+        Some(JoinCode {
+            display: display.to_string(),
+            url,
+            width: image.width(),
+            height: image.height(),
+            rgba: image.to_rgba(),
+        })
     }
 
     /// The fetches due at `now`: of each listed display of known size,
@@ -570,6 +598,27 @@ mod tests {
             ensign
                 .take(&due, Ok(png(100, 100, [0, 0, 0])), now)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn in_dev_mode_every_code_leads_to_the_dev_route() {
+        let ensign = Ensign::new(HARBOUR, None);
+        assert_eq!(ensign.url("hall"), "https://harbour.example/d/hall");
+        ensign.route("https://harbour.example/dev/abc");
+        for display in ["hall", "foyer"] {
+            let code = ensign.code(display).unwrap();
+            assert_eq!(code.url, "https://harbour.example/dev/abc");
+            assert_eq!(code.display, display);
+            let image = plain("https://harbour.example/dev/abc").unwrap();
+            assert_eq!((code.width, code.height), (image.width(), image.height()));
+            assert_eq!(code.rgba, image.to_rgba());
+        }
+        // A new route, a new code.
+        ensign.route("https://harbour.example/dev/xyz");
+        assert_eq!(
+            ensign.code("hall").unwrap().url,
+            "https://harbour.example/dev/xyz"
         );
     }
 

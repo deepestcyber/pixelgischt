@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use helm::game::{Budget, Game};
+use helm::game::{Budget, Game, Start};
 use pixelgischt::controller::{Rig, Value};
 use pixelgischt::game::{Input, Player};
 use pixelgischt::protocol::{NO_TILE, Order};
@@ -111,11 +111,14 @@ impl Maze {
         };
         let (mut game, name, orders) = Game::load(
             &irrpixel(name, seed),
-            size,
-            START,
-            &[player],
-            &Default::default(),
-            Default::default(),
+            &Start {
+                size,
+                t: START,
+                players: &[player],
+                settings: &Default::default(),
+                crew: Default::default(),
+                join: None,
+            },
             budget(),
         )
         .unwrap();

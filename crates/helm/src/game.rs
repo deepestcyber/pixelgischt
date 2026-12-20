@@ -18,14 +18,15 @@ use mlua::{
 use pixelgischt::controller::{
     self, Change, Controller, Cooldown, Item, Kind, MOTION, Picture as Phone, Setting,
 };
-use pixelgischt::game::{Event, Input, Outcome, Player as Seat, Weights};
+use pixelgischt::game::{Event, Input, JoinCode, Outcome, Player as Seat, Weights};
 use pixelgischt::protocol::{End, MAX_CELLS, Order};
 use pixelgischt::settings::Chosen;
 use pixelgischt::stats::Numbers;
 use pixelgischt::telemetry::Reach;
+use pixelgischt::{Image, ImageError};
 
 use crate::deck::{Deck, Light, Limits, Picture, Spec};
-use pixelgischt::manifest::{self, Manifest, ManifestError, SettingValue};
+use pixelgischt::manifest::{self, JOIN_IMAGE, Manifest, ManifestError, SettingValue};
 
 /// How long one call into the script may take.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +59,22 @@ pub enum GameError {
     Script(#[from] mlua::Error),
     #[error("the script must return a table with a function `tick`")]
     NoTick,
+    #[error("the join code from the captain: {0}")]
+    Join(ImageError),
+}
+
+/// What a game starts with: the display's size, the captain's time `t` at
+/// which it starts, the players seated in it, the settings chosen in its
+/// lobby, the crew's numbers, and for the figurehead its display's join
+/// code (ADR 45), as [`pixelgischt::game::Command::Start`] says.
+#[derive(Clone, Copy, Debug)]
+pub struct Start<'a> {
+    pub size: (u32, u32),
+    pub t: u64,
+    pub players: &'a [Seat],
+    pub settings: &'a Chosen,
+    pub crew: Numbers,
+    pub join: Option<&'a JoinCode>,
 }
 
 /// A sprite as the script holds it.
@@ -544,19 +561,22 @@ pub struct Game {
 }
 
 impl Game {
-    /// Loads the game in `dir` for a display of `size`, starting at `t` on
-    /// the captain's clock with `players` seated and the `crew`'s numbers,
-    /// and runs its `start`. Returns the game and its first orders, images
-    /// first.
+    /// Loads the game in `dir` as `start` says and runs its `start`.
+    /// Returns the game and its first orders, images first. A join code
+    /// becomes the image `join`, after the manifest's, and `pg.join`.
     pub fn load(
         dir: &Path,
-        size: (u32, u32),
-        t: u64,
-        players: &[Seat],
-        settings: &Chosen,
-        crew: Numbers,
+        start: &Start,
         budget: Budget,
     ) -> Result<(Game, String, Vec<Order>), GameError> {
+        let Start {
+            size,
+            t,
+            players,
+            settings,
+            crew,
+            join,
+        } = *start;
         let manifest = Manifest::read(dir)?;
         let values = manifest.values(settings)?;
         let mut orders = Vec::new();
@@ -573,6 +593,21 @@ impl Game {
                 },
             );
             orders.push(Order::image(id, &frames).expect("frames of one strip match"));
+        }
+        if let Some(join) = join {
+            let image =
+                Image::from_rgba(join.width, join.height, &join.rgba).map_err(GameError::Join)?;
+            let id = u32::try_from(manifest.images.len()).expect("at most MAX_IMAGES") + 1;
+            pictures.insert(
+                JOIN_IMAGE.to_string(),
+                Picture {
+                    id,
+                    width: image.width(),
+                    height: image.height(),
+                    frames: 1,
+                },
+            );
+            orders.push(Order::image(id, &[image]).expect("one frame"));
         }
         let deck = Rc::new(RefCell::new(Deck::new(budget.deck, t, pictures)));
         let phone = manifest.pictures(dir)?;
@@ -613,6 +648,13 @@ impl Game {
         }
         chosen.set_readonly(true);
         pg.set("settings", chosen)?;
+        if let Some(join) = join {
+            let shown = lua.create_table()?;
+            shown.set("display", join.display.as_str())?;
+            shown.set("url", join.url.as_str())?;
+            shown.set_readonly(true);
+            pg.set("join", shown)?;
+        }
         globals.set("pg", pg)?;
         globals.set("require", require(&lua, dir.to_path_buf())?)?;
         globals.set(
@@ -1075,11 +1117,14 @@ mod tests {
         let chosen = Chosen::from([("scale".into(), 1)]);
         Game::load(
             &dir,
-            (64, 48),
-            START,
-            &[],
-            &chosen,
-            Numbers::default(),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players: &[],
+                settings: &chosen,
+                crew: Numbers::default(),
+                join: None,
+            },
             quick(),
         )
         .unwrap();
@@ -1088,11 +1133,14 @@ mod tests {
             let chosen = Chosen::from([(wrong.0.into(), wrong.1)]);
             let error = Game::load(
                 &dir,
-                (64, 48),
-                START,
-                &[],
-                &chosen,
-                Numbers::default(),
+                &Start {
+                    size: (64, 48),
+                    t: START,
+                    players: &[],
+                    settings: &chosen,
+                    crew: Numbers::default(),
+                    join: None,
+                },
                 quick(),
             )
             .err()
@@ -1114,13 +1162,102 @@ mod tests {
     fn load_within(script: &str, budget: Budget) -> Result<(Game, String, Vec<Order>), GameError> {
         Game::load(
             &game(script, &[]),
-            (64, 48),
-            START,
-            &[],
-            &Chosen::new(),
-            Numbers::default(),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players: &[],
+                settings: &Chosen::new(),
+                crew: Numbers::default(),
+                join: None,
+            },
             budget,
         )
+    }
+
+    /// A join code of 3 × 2: dark, light, dark, then light, dark, light.
+    fn join_code() -> JoinCode {
+        let (dark, light) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+        JoinCode {
+            display: "hall".into(),
+            url: "https://harbour.example/d/hall".into(),
+            width: 3,
+            height: 2,
+            rgba: [dark, light, dark, light, dark, light].concat(),
+        }
+    }
+
+    fn load_joined(script: &str, join: &JoinCode) -> Result<(Game, String, Vec<Order>), GameError> {
+        Game::load(
+            &game(script, &[]),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players: &[],
+                settings: &Chosen::new(),
+                crew: Numbers::default(),
+                join: Some(join),
+            },
+            quick(),
+        )
+    }
+
+    #[test]
+    fn a_join_code_is_the_image_join_and_pg_join() {
+        let join = join_code();
+        let (mut game, _, orders) = load_joined(
+            r#"
+            assert(pg.join.display == "hall", pg.join.display)
+            assert(pg.join.url == "https://harbour.example/d/hall", pg.join.url)
+            assert(not pcall(function() pg.join.url = "elsewhere" end), "pg.join is read-only")
+            local j = pg.images.join
+            assert(j.width == 3 and j.height == 2 and j.frames == 1)
+            return { tick = function() pg.sprite{image = "join", x = 5, y = 6} end }
+            "#,
+            &join,
+        )
+        .unwrap();
+        // Image 2, after the manifest's ship, with its pixels.
+        let image = Image::from_rgba(3, 2, &join.rgba).unwrap();
+        assert_eq!(orders[1], Order::image(2, &[image]).unwrap());
+        assert!(matches!(orders[0], Order::Image { id: 1, .. }));
+        let placed = game.tick(START, &[], &[]).unwrap();
+        assert!(
+            placed.iter().any(|o| matches!(
+                o,
+                Order::Place {
+                    image: 2,
+                    x: 5,
+                    y: 6,
+                    ..
+                }
+            )),
+            "{placed:?}"
+        );
+    }
+
+    #[test]
+    fn without_a_join_code_there_is_none() {
+        load(
+            r#"
+            assert(pg.join == nil)
+            assert(pg.images.join == nil)
+            assert(not pcall(pg.sprite, {image = "join"}))
+            return { tick = function() end }
+            "#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_join_code_whose_pixels_do_not_add_up_is_refused() {
+        let join = JoinCode {
+            rgba: vec![0; 7],
+            ..join_code()
+        };
+        let error = load_joined("return { tick = function() end }", &join)
+            .err()
+            .unwrap();
+        assert!(matches!(error, GameError::Join(_)), "{error}");
     }
 
     #[test]
@@ -1481,11 +1618,14 @@ mod tests {
         );
         Game::load(
             &dir,
-            (64, 48),
-            START,
-            &[],
-            &Chosen::new(),
-            Numbers::default(),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players: &[],
+                settings: &Chosen::new(),
+                crew: Numbers::default(),
+                join: None,
+            },
             quick(),
         )
         .unwrap();
@@ -1542,11 +1682,14 @@ area = [50, 50, 50, 50]
         ]);
         Game::load(
             &dir,
-            (64, 48),
-            START,
-            players,
-            &Chosen::new(),
-            Numbers::default(),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players,
+                settings: &Chosen::new(),
+                crew: Numbers::default(),
+                join: None,
+            },
             quick(),
         )
     }
@@ -1821,11 +1964,14 @@ area = [50, 50, 50, 50]
         };
         let (mut game, _, _) = Game::load(
             &game(script, &[]),
-            (64, 48),
-            START,
-            &[],
-            &Chosen::new(),
-            numbers(10, None, None),
+            &Start {
+                size: (64, 48),
+                t: START,
+                players: &[],
+                settings: &Chosen::new(),
+                crew: numbers(10, None, None),
+                join: None,
+            },
             quick(),
         )
         .unwrap();

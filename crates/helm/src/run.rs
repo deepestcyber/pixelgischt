@@ -7,7 +7,7 @@ use std::path::Path;
 use pixelgischt::game::{Answer, Command};
 use pixelgischt::protocol::{ProtocolError, read_frame, write_frame};
 
-use crate::game::{Budget, Game};
+use crate::game::{Budget, Game, Start};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HelmError {
@@ -37,15 +37,26 @@ pub fn run(
         players,
         settings,
         crew,
+        join,
     }) = read_frame(input)?
     else {
         return Err(HelmError::NoStart);
     };
-    let (mut game, name, orders) =
-        match Game::load(dir, (width, height), t, &players, &settings, crew, budget) {
-            Ok(loaded) => loaded,
-            Err(e) => return fail(out, e.to_string()),
-        };
+    let (mut game, name, orders) = match Game::load(
+        dir,
+        &Start {
+            size: (width, height),
+            t,
+            players: &players,
+            settings: &settings,
+            crew,
+            join: join.as_ref(),
+        },
+        budget,
+    ) {
+        Ok(loaded) => loaded,
+        Err(e) => return fail(out, e.to_string()),
+    };
     let weights = game.weights();
     answer(
         out,
@@ -152,6 +163,7 @@ mod tests {
         players: vec![],
         settings: Chosen::new(),
         crew: NONE,
+        join: None,
     };
 
     /// No numbers yet, as before the stats come.
@@ -232,6 +244,7 @@ mod tests {
             }],
             settings: Chosen::new(),
             crew: NONE,
+            join: None,
         };
         let waiting = Command::Tick {
             n: 2,
@@ -270,6 +283,7 @@ mod tests {
             }],
             settings: Chosen::new(),
             crew: crew(2),
+            join: None,
         };
         let more = Command::Tick {
             n: 2,
@@ -328,6 +342,7 @@ mod tests {
             players: vec![],
             settings: Chosen::from([("scale".into(), choice)]),
             crew: NONE,
+            join: None,
         };
         let mut out = Vec::new();
         run(

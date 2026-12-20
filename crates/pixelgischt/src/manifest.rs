@@ -24,6 +24,10 @@ pub const MAX_IMAGE_FILE: u64 = 4 << 20;
 /// Most images a game may name.
 pub const MAX_IMAGES: usize = 256;
 
+/// The image the captain gives the figurehead, its display's join code
+/// (ADR 45); no game names one of its own so.
+pub const JOIN_IMAGE: &str = "join";
+
 /// Most players a game may seat.
 pub const MAX_PLAYERS: u32 = 64;
 
@@ -74,6 +78,8 @@ pub enum ManifestError {
     NoName,
     #[error("{FILE}: {0} images, more than the {MAX_IMAGES} allowed")]
     TooManyImages(usize),
+    #[error("{FILE}: the image name {JOIN_IMAGE:?} is the captain's, for the join code")]
+    JoinImage,
     #[error("{0:?} is not a path within the game: relative, without `..`")]
     Path(String),
     #[error("image {name}: {source}")]
@@ -398,6 +404,9 @@ impl Manifest {
         }
         if manifest.images.len() > MAX_IMAGES {
             return Err(ManifestError::TooManyImages(manifest.images.len()));
+        }
+        if manifest.images.contains_key(JOIN_IMAGE) {
+            return Err(ManifestError::JoinImage);
         }
         if let Some(rate) = manifest.tick_rate
             && !(1..=MAX_TICK_RATE).contains(&rate)
@@ -748,6 +757,22 @@ mod tests {
         let manifest = Manifest::read(&dir).unwrap();
         assert_eq!(manifest.players, [2, 2]);
         assert!(manifest.late);
+    }
+
+    #[test]
+    fn an_image_named_join_is_the_captains() {
+        let read = |name: &str| {
+            Manifest::read(&game_dir(&[(
+                FILE,
+                format!("name = \"x\"\nentry = \"m\"\n[images.{name}]\nfile = \"a.png\"\n")
+                    .as_bytes(),
+            )]))
+        };
+        assert!(matches!(read(JOIN_IMAGE), Err(ManifestError::JoinImage)));
+        assert_eq!(JOIN_IMAGE, "join");
+        // Only that name.
+        assert!(read("joined").is_ok());
+        assert!(read("join_us").is_ok());
     }
 
     #[test]
