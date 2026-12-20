@@ -1,0 +1,158 @@
+# Join codes on the displays
+
+Status: planned
+
+While nothing is played, the display shows the figurehead
+([ADR 20](../adr/0020-games-started-by-players-at-the-display.md)), which
+was meant to show "the display and how to join". This plan makes it do
+that: each display shows its own QR code, a styled one from the external
+generator WYLTKM (`https://qr.deepcyber.de`, sources at
+`github.com/deepestcyber/wyltkm`), wandering over the display, and with
+several displays the active one changes in turn while the installation is
+free. Asked for by the user on 2026-12-20.
+
+The way is [ADR 45](../adr/0045-the-figurehead-shows-each-displays-join-code.md):
+a URL template per installation in harbour (`{url}`, `{display}`,
+`{width}`), the captain fetches one PNG per display, scaled by the
+generator to a third of the display's shorter side, and keeps the last, a plain code
+from qrcodegen without one, the figurehead gets it as `pg.images.join`
+with `pg.join = { display, url }`, and the active display turns every
+`rotate` seconds while nothing is played.
+
+Background: `crates/harbour/src/db.rs` (installations, migrations),
+`crates/harbour/src/installations.rs` and `office.rs` (the installation's form),
+the dock API that gives the captain its displays (ADR 32),
+`crates/captain/src/bridge.rs` (figurehead, crew moves, soundings),
+`crates/captain/src/quarters.rs` (Free, lobbies, the active display),
+`crates/helm/src/game.rs` (images, `pg`), `games/tracer` (the
+figurehead), `docs/games/interface.md`. WYLTKM's HTTP interface:
+`docs/web.md` in its repository.
+
+Status values: `open`, `in progress`, `done`.
+
+| # | Part | Status |
+| --- | --- | --- |
+| 1 | harbour: the template and `rotate`, in the office and to the captain | open |
+| 2 | The captain: fetching the images, keeping them, the plain code | open |
+| 3 | helm and the game interface: `pg.images.join` and `pg.join` | open |
+| 4 | The figurehead: tracer shows the wandering code | open |
+| 5 | The captain: displays in turn while nothing is played | open |
+| 6 | Docs, changelog, a check on drydock and on the generator | open |
+
+## 1. harbour: the template and `rotate`, in the office and to the captain
+
+Status: open
+
+Goal: an admin enters the generator's template and the turn time; the
+captain gets both.
+
+- A migration: `join_template TEXT` (empty for none) and
+  `rotate INTEGER NOT NULL DEFAULT 60` on installations.
+- The installation's form in the office: the template, checked as an
+  `https` URL whose placeholders are only `{url}`, `{display}` and
+  `{width}`, at most 2048 characters; `rotate` from 0 to 3600 seconds.
+- The office shows each display's image from the template (an `<img>`
+  with the filled URL), with its address; `{width}` as the captain would
+  fill it, from the display's size where harbour knows it, else 128.
+- The dock's answer to the captain carries the template and `rotate`
+  with the displays; a change reaches it as a change of the displays does.
+- Tests: the migration on a database from before; the form's checks
+  (http, other placeholders, too long, `rotate` out of range); filling in
+  with percent-encoding; the dock's answer.
+
+## 2. The captain: fetching the images, keeping them, the plain code
+
+Status: open
+
+Goal: the captain has an image for each display at all times.
+
+- Fills the template per display (`{url}` = `HARBOUR/d/NAME`,
+  `{display}` = the name, percent-encoded; `{width}` = a third of the
+  display's shorter side, at least 64) and fetches the PNG with ureq, on
+  its own thread: when the displays or the template come, when a
+  display's size changes (it learns the size when it connects), and
+  every hour. A timeout of 10 seconds.
+- Takes an image only if it is a PNG (decoded with `png`) of at most
+  1 MiB, no wider than asked and no larger than the display; else it is
+  told in the log and the last one stays.
+- Keeps the last image of each display in memory, and in the state
+  directory so a restart without the generator still has it.
+- Without any image for a display (no template, nothing came yet): a
+  plain code from qrcodegen, one pixel per module, black on white, with
+  the quiet zone of 4 modules.
+- Tests: filling in, the width from the display's size; a local HTTP
+  server that answers a PNG, a narrower one (taken), too big an image,
+  no PNG, an error, nothing; a changed display size fetches anew; the last image staying; the plain
+  code's size and modules; a display that goes takes its image with it.
+
+## 3. helm and the game interface: `pg.images.join` and `pg.join`
+
+Status: open
+
+Goal: the figurehead sees the code like an image of its own.
+
+- The captain hands the figurehead's helm the image and `{ display, url }`
+  at start (the helm's start message or a file next to the game, to be
+  chosen with the code in front of us); other games get neither.
+- `pg.images.join` is `{ width, height, frames = 1 }`, and
+  `pg.sprite { image = "join" }` draws it; `pg.join` is
+  `{ display = "hall", url = "https://…/d/hall" }`. A manifest image
+  named `join` is refused, so the name cannot clash.
+- In dev mode and shipyard: the plain code for the dev route's address,
+  so a game author sees the figurehead as it will be.
+- Tests: the figurehead sees both, another game neither; a manifest
+  with an image `join` refused; a sprite of `join` reaches the sailors.
+
+## 4. The figurehead: tracer shows the wandering code
+
+Status: open
+
+Goal: the code is on the display, moving, readable.
+
+- `games/tracer` draws `join` where it fits, moving slowly over the
+  display and bouncing at its edges, with the display's name under it if
+  there is room; without `pg.images.join` (an older captain) as before.
+- A code larger than the display is not drawn; a size from the reach
+  (`pg.crew().reach`) is a later idea, not part of this plan.
+- Its changelog says so.
+- Check: drydock headless with the plain code and with a generator
+  image, screenshots; the code scanned from a screenshot.
+
+## 5. The captain: displays in turn while nothing is played
+
+Status: open
+
+Goal: with several displays, each shows its code in turn.
+
+- While the installation is free, the quartermaster makes the next
+  display active every `rotate` seconds, in the displays' order; 0 or a
+  single display: no turns.
+- The crew moves as between games, the figurehead starts anew there.
+- A lobby opened from a display makes it active and stops the turns; they
+  go on once the installation is free again, from that display.
+- A sounding is taken on the display active at its time and told with
+  its name, as now; a turn waits for a sounding running to end.
+- Phones show which display is active, as now.
+- Tests: turns in order with a fake clock; none with 0 or one display;
+  a lobby stops them, free goes on; a display removed meanwhile; a
+  sounding delays the turn.
+
+## 6. Docs, changelog, a check on drydock and on the generator
+
+Status: open
+
+- `docs/concept.md` (figurehead, active display in turn),
+  `docs/games/interface.md` (`pg.join`, `join`), `docs/harbour.md` (the
+  template, the generator as an outside dependency of the look).
+- CHANGELOG under `Unreleased`, `Added`: the join code on the displays,
+  the turns, the template in harbour.
+- A check with two drydocks of different sizes as two displays and the
+  real generator: both show their code in turn, each at its size, a
+  phone scans it and lands on its display.
+
+## Outside pixelgischt: whole modules in WYLTKM
+
+Not a part of this plan, as WYLTKM is its own project: a parameter of
+`/render.png` (e.g. `snap=1`) that rounds the requested width down so a
+module is a whole number of pixels, which the template then sets. Until
+it exists the codes work, with softer edges at small sizes.
