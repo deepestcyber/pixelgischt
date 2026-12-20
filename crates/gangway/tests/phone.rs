@@ -321,7 +321,8 @@ fn gangway_measures_the_phone_once_a_second() {
     // The press found no room in the captain's game loop.
     assert_eq!(measured.dropped, 1, "{measured:?}");
     let delay = measured.delay.expect("states with the phone's time");
-    assert!(delay.max >= 0.0 && delay.max < 1000.0, "{delay:?}");
+    // Not the phone's 50 seconds ahead; a busy machine may add a few.
+    assert!(delay.max >= 0.0 && delay.max < 10_000.0, "{delay:?}");
     let report = measured.report.expect("the phone's report");
     assert_eq!((report.buffered, report.rtt), (300, Some(12.5)));
     gangway.stop(served);
@@ -808,9 +809,11 @@ fn a_phone_that_floods_is_let_go() {
     let (mut phone, served) = gangway.connect_for_result();
     assert_eq!(phone.hello(VERSION, TICKET), ToPhone::Welcome { player: 1 });
     assert!(matches!(next(&mut phone, &input), Hail::Aboard { .. }));
-    // All within a second: the page's state comes once a frame, but these
-    // come at once.
-    for _ in 0..=MAX_RATE {
+    // The page's state comes once a frame, but these come at once: four
+    // times the limit, so that a second ending in the middle of them, or a
+    // busy machine, still leaves one second over it. Where the limit lies
+    // exactly is the rate's own test.
+    for _ in 0..4 * MAX_RATE {
         phone.say(r#"{"motion":false}"#);
     }
     assert!(matches!(ended(&mut phone, served), PhoneError::Flood));

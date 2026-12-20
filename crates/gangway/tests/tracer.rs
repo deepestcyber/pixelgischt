@@ -49,7 +49,14 @@ fn a_press_reaches_the_captain() {
     let board = Arc::new(Board::new());
     board.welcome(30);
     let (to_game, game) = mpsc::channel();
-    let deck: Deck = Arc::new(move |hail| to_game.send(hail).is_ok().into());
+    // The phone's numbers come every second; this test is about its input,
+    // whenever it gets to read it, so they are left out.
+    let deck: Deck = Arc::new(move |hail| {
+        if matches!(hail, Hail::Telemetry(_)) {
+            return true.into();
+        }
+        to_game.send(hail).is_ok().into()
+    });
     // The game running has one button and a text, which it sets.
     let control = |name: &str, kind, area| Control {
         name: name.into(),
