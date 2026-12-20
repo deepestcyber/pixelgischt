@@ -49,11 +49,13 @@ const LOOK: Duration = Duration::from_secs(30);
 /// Light modules around the plain code.
 const QUIET: i32 = 4;
 
-/// What the figurehead shows on a display: its code and its page.
+/// What the figurehead shows on a display: its code, its page, and
+/// whether the code is the plain one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Join {
     pub image: Image,
     pub url: String,
+    pub plain: bool,
 }
 
 /// A fetch that is due: the image of display `display`, of size `size`,
@@ -180,19 +182,20 @@ impl Ensign {
     /// else a plain one; none only when no code holds its page.
     pub fn join(&self, display: &str) -> Option<Join> {
         let url = self.url(display);
-        let image = match self.lock().images.get(display) {
-            Some(image) => image.clone(),
-            None => plain(&url)?,
+        let (image, plain) = match self.lock().images.get(display) {
+            Some(image) => (image.clone(), false),
+            None => (plain(&url)?, true),
         };
-        Some(Join { image, url })
+        Some(Join { image, url, plain })
     }
 
     /// The code of display `display` as the figurehead gets it.
     pub fn code(&self, display: &str) -> Option<JoinCode> {
-        let Join { image, url } = self.join(display)?;
+        let Join { image, url, plain } = self.join(display)?;
         Some(JoinCode {
             display: display.to_string(),
             url,
+            plain,
             width: image.width(),
             height: image.height(),
             rgba: image.to_rgba(),
@@ -562,6 +565,8 @@ mod tests {
         );
         let taken = ensign.join("hall").unwrap();
         assert_eq!((taken.image.width(), taken.image.height()), (100, 100));
+        assert!(!taken.plain);
+        assert!(!ensign.code("hall").unwrap().plain);
         assert_eq!(taken.url, "https://harbour.example/d/hall");
         for (wrong, why) in [
             (Ok(png(121, 100, [9, 9, 9])), "wide"),
@@ -627,6 +632,8 @@ mod tests {
         let ensign = Ensign::new(HARBOUR, None);
         let join = ensign.join("hall").unwrap();
         assert_eq!(join.url, "https://harbour.example/d/hall");
+        assert!(join.plain);
+        assert!(ensign.code("hall").unwrap().plain);
         let code = QrCode::encode_text(&join.url, QrCodeEcc::Medium).unwrap();
         let side = u32::try_from(code.size()).unwrap() + 8;
         assert_eq!((join.image.width(), join.image.height()), (side, side));

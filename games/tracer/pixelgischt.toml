@@ -8,7 +8,7 @@ late = true
 # test pattern is its icon too.
 description = "A test pattern crosses the display and bounces off its edges. Any player can send it back the way it came."
 authors = ["kratenko"]
-version = "0.1.0"
+version = "0.2.0"
 changelog = "CHANGELOG.md"
 icon = "pattern.png"
 instructions = """
@@ -18,6 +18,12 @@ Watch where it goes, and how the fog of the other clients eats it."""
 
 [images.pattern]
 file = "pattern.png"
+
+# The display's name under its join code, as the figurehead: a, b, ... z,
+# 0 ... 9 and -, drawn by draw.py.
+[images.letters]
+file = "letters.png"
+frames = 37
 
 # One button over the whole screen: any press sends the pattern back.
 [controller]
