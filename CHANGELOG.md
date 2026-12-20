@@ -26,7 +26,8 @@ in.
   seats, its settings, its controller and its tick rate.
 - Phones as controllers over WebRTC, through harbour and the captain's
   gangway: lobbies, settings chosen in the lobby, waiting for a seat,
-  the state of play and the crew's numbers.
+  the state of play and the crew's numbers. A game its last player
+  leaves ends at once, and the next game may be opened right away.
 - harbour: serves the phones' web app, the installations' public pages
   and statistics, and the office where admins keep installations,
   displays and the games on offer, which the captain loads from GitHub;

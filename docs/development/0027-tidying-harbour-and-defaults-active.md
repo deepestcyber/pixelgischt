@@ -21,7 +21,7 @@ URLs, pages or the database beyond the usual migration.
 | 2 | A name for the captain's key | done |
 | 3 | Hidden displays | done |
 | 4 | Games on offer: compact list, edit, order | done |
-| 5 | The last player leaving ends the game at once | open |
+| 5 | The last player leaving ends the game at once | done |
 | 6 | ADR: the default harbour and the default installation | open |
 | 7 | harbour: a default installation | open |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | open |
@@ -151,7 +151,7 @@ page from the same list.
 
 ## 5. The last player leaving ends the game at once
 
-Status: open
+Status: done
 
 Today: when the last seated player leaves the running game with the
 Leave button, the quartermaster ends it (`unseat`, then `end`), but the
@@ -172,6 +172,19 @@ to wait before opening a new one.
   same player opens a new lobby; one of two players leaves, the game
   goes on; the waiting player takes the seat, as now; the voyage is
   logged as ended by leaving.
+
+Done. `unseat` knows whether the player left by choice: the last one
+leaving lands the voyage as `Closed`, drops the comings and goings not
+told, and frees the installation at once (or the queue's next lobby
+comes), with a new run, so the bridge clears the display and starts the
+figurehead. A game that lets its last players go itself (`release`,
+ADR 25), ends idle or says it is over still shows its end. Tests: the
+quartermaster's (free at once, input then the figurehead's, the same
+player opens again, the queue's lobby comes at its display, a release
+still shows the end; the waiting player taking the seat was tested
+already), and the bridge's: with an end that would show 60 seconds, the
+figurehead is back right after the Leave; it fails with the change
+taken out.
 
 ## 6. ADR: the default harbour and the default installation
 

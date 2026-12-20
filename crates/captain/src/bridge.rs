@@ -1917,6 +1917,59 @@ mod tests {
     }
 
     #[test]
+    fn the_last_player_leaving_brings_the_figurehead_back_at_once() {
+        let crew = Crew::new(Instant::now(), hall());
+        let batches = crew.join(1, "deck", Papers::ours()).batches;
+        let (send, calls) = mpsc::channel();
+        let (notice, stop) = (Notice::new(), AtomicBool::new(false));
+        let race = Berth {
+            offering: Offering {
+                settings: Vec::new(),
+                id: "race".into(),
+                name: "Race".into(),
+                players: [1, 3],
+                late: true,
+                source: None,
+            },
+            dir: played("race", 20),
+            about: About::default(),
+        };
+        // An end that would show far longer than the test waits.
+        let rules = Rules {
+            over: Duration::from_secs(60),
+            ..Rules::default()
+        };
+        let mut quarters = Quarters::new(Some(played("figurehead", 10)), vec![race], rules);
+        thread::scope(|scope| {
+            let _halt = Halt(&stop);
+            let (crew, notice, halt) = (&crew, &notice, &stop);
+            scope.spawn(move || {
+                bridge(&helms, crew, &calls, notice, quick(), halt, &mut quarters);
+            });
+            assert_eq!(placed(&batches), 10);
+            send.send(Call::Aboard {
+                player: 1,
+                display: "hall".into(),
+                name: "Anna".into(),
+            })
+            .unwrap();
+            send.send(request(1, Request::Open("race".into()))).unwrap();
+            send.send(request(1, Request::Start)).unwrap();
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 20);
+            send.send(request(1, Request::Leave)).unwrap();
+            // The race goes, the figurehead comes, with no end shown.
+            assert_eq!(next(&batches)[0], Order::Clear);
+            assert_eq!(placed(&batches), 10);
+            assert_eq!(notice.read().status.phase, Phase::Free);
+            let voyages = notice.read().voyages.clone();
+            assert_eq!(voyages.len(), 1, "{voyages:?}");
+            assert_eq!(voyages[0].ending, Some(pixelgischt::stats::Ending::Closed));
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    #[test]
     fn in_dev_mode_the_code_shows_over_the_figurehead_until_a_phone_comes() {
         use crate::signal::{SIGNAL, Signal};
         use gangway::dock::Phones;
