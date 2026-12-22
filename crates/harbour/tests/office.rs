@@ -238,6 +238,7 @@ fn nothing_is_done_without_a_session() {
         "installations",
         "installations/hall/key",
         "installations/hall/key/name",
+        "installations/hall/remove",
         "default",
         "installations/hall/displays",
         "installations/hall/join",
@@ -491,6 +492,81 @@ fn sailors_naming_no_installation_follow_the_default() {
     // None again.
     assert_eq!(choose("").status, 303);
     assert_eq!(crew().status, 404);
+}
+
+#[test]
+fn an_admin_removes_an_installation_and_its_captain_goes() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    assert_eq!(add_display(&base, &session, "hall", "wall"), 303);
+    assert_eq!(add_display(&base, &session, "foyer", "door"), 303);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/default"),
+            Some(&session),
+            "installation=hall"
+        )
+        .status,
+        303
+    );
+    let token = hall.log_in(&base);
+    assert_eq!(docks(&base, &token), 204);
+    let other = foyer.log_in(&base);
+    let remove = |confirm: &str| {
+        post(
+            &format!("{base}/admin/installations/hall/remove"),
+            Some(&session),
+            &format!("confirm={confirm}"),
+        )
+    };
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(page.contains("Remove hall"), "{page}");
+    // Not without its name typed.
+    for wrong in ["", "foyer", "Hall"] {
+        let refused = remove(wrong);
+        assert_eq!(refused.status, 400, "{wrong}");
+        assert!(
+            refused.body.contains("Type hall to remove it."),
+            "{}",
+            refused.body
+        );
+        assert!(refused.body.contains("<details open>"), "{}", refused.body);
+    }
+    assert_eq!(docks(&base, &token), 204);
+    // Not without a session.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/hall/remove"),
+            None,
+            "confirm=hall"
+        )
+        .status,
+        403
+    );
+    let removed = remove("hall");
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    assert_eq!(removed.location.as_deref(), Some("/admin"));
+    // Gone: from the office, its display, its crew, the default.
+    let home = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(!home.contains("/admin/installations/hall\""), "{home}");
+    assert!(home.contains("/admin/installations/foyer\""), "{home}");
+    assert_eq!(
+        get(&format!("{base}/admin/installations/hall"), Some(&session)).status,
+        404
+    );
+    assert_eq!(get(&format!("{base}/d/wall"), None).status, 404);
+    assert!(!get(&format!("{base}/"), None).body.contains("/d/wall"));
+    assert_eq!(get(&format!("{base}/api/crew/hall"), None).status, 404);
+    assert_eq!(get(&format!("{base}/api/crew"), None).status, 404);
+    // Its captain is logged out and turned away; the other stays.
+    assert_eq!(docks(&base, &token), 403);
+    assert_eq!(hall.try_log_in_as(&base, &base[7..]).0, 403);
+    assert_eq!(docks(&base, &other), 204);
+    assert_eq!(get(&format!("{base}/d/door"), None).status, 200);
+    assert_eq!(remove("hall").status, 404);
 }
 
 #[test]

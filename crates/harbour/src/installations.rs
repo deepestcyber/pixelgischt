@@ -181,6 +181,28 @@ pub fn key_names(db: &Database) -> Result<BTreeMap<Id, String>, InstallationErro
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Removes installation `name` and with it, by the database's cascade,
+/// its displays, its key and its statistics; it is no longer the default.
+/// Its id, for what harbour keeps of it beside the database.
+pub fn remove(db: &Database, name: &str) -> Result<Id, InstallationError> {
+    let mut connection = db.lock();
+    let transaction = connection.transaction()?;
+    let id: Id = transaction
+        .query_row(
+            "DELETE FROM installations WHERE name = ?1 RETURNING id",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| InstallationError::Unknown(name.into()))?;
+    transaction.execute(
+        "DELETE FROM options WHERE name = ?1 AND value = ?2",
+        params![DEFAULT, id],
+    )?;
+    transaction.commit()?;
+    Ok(id)
+}
+
 /// The name of the default installation in `options`.
 const DEFAULT: &str = "default_installation";
 
@@ -348,6 +370,29 @@ mod tests {
         // Other options stay apart.
         crate::dev::set_allowed(&db, true).unwrap();
         assert_eq!(default(&db).unwrap(), None);
+    }
+
+    #[test]
+    fn a_removed_installation_takes_the_default_and_its_key_with_it() {
+        let db = Database::in_memory().unwrap();
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        register(&db, "hall", &[1; PUBLIC_KEY]).unwrap();
+        set_default(&db, Some("hall")).unwrap();
+        assert_eq!(remove(&db, "hall").unwrap(), hall);
+        assert_eq!(default(&db).unwrap(), None);
+        assert_eq!(by_key(&db, &[1; PUBLIC_KEY]).unwrap(), None);
+        assert_eq!(list(&db).unwrap().into_keys().collect::<Vec<_>>(), [foyer]);
+        // Another's default stays; the name is free again.
+        set_default(&db, Some("foyer")).unwrap();
+        add(&db, "cellar").unwrap();
+        remove(&db, "cellar").unwrap();
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        assert!(matches!(
+            remove(&db, "hall"),
+            Err(InstallationError::Unknown(_))
+        ));
+        assert_ne!(add(&db, "hall").unwrap(), foyer);
     }
 
     #[test]

@@ -186,4 +186,13 @@
 </form>
 <p><small>A struck sailor name has no place in any gang; a struck gang has none, nor have its sailors. Their numbers stay.</small></p>
 </article>
+<h2>Remove</h2>
+<details{% if remove_failed %} open{% endif %}>
+<summary>Remove {{ name }}</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/remove">
+<p>Removes the installation with its displays, whose QR codes stop working, its captain's key, whose captain is logged out and turned away, and all its statistics: what its sailors sent, its soundings, the games played, its expeditions. Nothing of it can be brought back.</p>
+<label>Type <code>{{ name }}</code> to remove it <input name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<button class="secondary">Remove for good</button>
+</form>
+</details>
 {% endblock %}

@@ -25,7 +25,7 @@ URLs, pages or the database beyond the usual migration.
 | 6 | ADR: the default harbour and the default installation | done |
 | 7 | harbour: a default installation | done |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | done |
-| 9 | Removing installations | open |
+| 9 | Removing installations | done |
 | 10 | Remove the WebRTC prototype | open |
 | 11 | Docs, changelog, a check | open |
 
@@ -287,7 +287,7 @@ Done. `pixelgischt::login::DEFAULT_HARBOUR` holds the address.
 
 ## 9. Removing installations
 
-Status: open
+Status: done
 
 Admins make installations but cannot remove them; one made by mistake,
 or for an event that is over, stays on the front page for good.
@@ -311,6 +311,16 @@ or for an event that is over, stays on the front page for good.
   untouched; its captain turned away and its sessions ended; its
   sailors' route `GET /api/crew/NAME` answers 404; the default cleared;
   the confirmation needed; no session, no removal.
+
+Done. `installations::remove` deletes the row and, in the same
+transaction, the default if it pointed there; the database's cascade
+takes the rest. A test lists every table with an `installation` column
+from the schema, so a statistics table added later is checked too.
+`Harbour::installation_removed` ends the captain's sessions and drops
+its crew address, its gangway's offers and numbers and its phones'
+waiting offers, then reads the displays anew. The office's Remove box
+sits closed at the end of the installation's page and opens again when
+the name typed is wrong.
 
 ## 10. Remove the WebRTC prototype
 

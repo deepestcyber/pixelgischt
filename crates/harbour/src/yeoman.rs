@@ -1115,6 +1115,65 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_installation_takes_its_statistics_with_it() {
+        let (db, hall, foyer) = db();
+        // Each its own sailing: one is never another installation's.
+        for (installation, sailing) in [(hall, SAILING), (foyer, "fedcba9876543210")] {
+            let all = Stats {
+                voyages: vec![voyage(1, T, Some((T + 60, Ending::Over)))],
+                soundings: vec![sounding(1, T, "wall", 2)],
+                ..report(sailing, vec![total("wall", "anna", "galley", 500, 1)], 900)
+            };
+            assert!(record(&db, installation, &all, T + 5).unwrap());
+            crate::expeditions::add(&db, installation, "day", T, T + 86_400).unwrap();
+            crate::expeditions::strike(&db, installation, crate::expeditions::Kind::Sailor, "anna")
+                .unwrap();
+        }
+        // Each table that holds an installation's rows, counted for it.
+        let tables: Vec<String> = {
+            let connection = db.lock();
+            let mut statement = connection
+                .prepare(
+                    "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c
+                     WHERE m.type = 'table' AND c.name = 'installation'",
+                )
+                .unwrap();
+            statement
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert!(tables.len() >= 8, "{tables:?}");
+        let count = |installation: Id| -> Vec<(String, i64)> {
+            let connection = db.lock();
+            tables
+                .iter()
+                .map(|t| {
+                    let n = connection
+                        .query_row(
+                            &format!("SELECT COUNT(*) FROM {t} WHERE installation = ?1"),
+                            [installation],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    (t.clone(), n)
+                })
+                .collect()
+        };
+        let before = count(foyer);
+        // All but the displays, which this test made none of, hold rows.
+        for (table, n) in count(hall) {
+            assert!(n > 0 || table == "displays", "{table}");
+        }
+        installations::remove(&db, "hall").unwrap();
+        for (table, n) in count(hall) {
+            assert_eq!(n, 0, "{table}");
+        }
+        assert_eq!(count(foyer), before);
+    }
+
+    #[test]
     fn each_sounding_is_kept_once_with_its_steps_rate_and_sailors() {
         let (db, hall, foyer) = db();
         let first = sounding(1, T, "wall", 2);

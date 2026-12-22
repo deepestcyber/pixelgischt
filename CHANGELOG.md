@@ -21,6 +21,8 @@ in.
 - sailors: draw their share of the sprites on the display over a wired
   LAN, find their captain through harbour and log in over TLS, pinning
   its key.
+- harbour: admins remove an installation, with its displays, its
+  captain's key and its statistics, by typing its name.
 - Captains and sailors use `https://pg.deepcyber.de` unless told
   otherwise: `sailor --name NAME` follows the installation its admins
   chose as the default, `--harbour URL` without a path that harbour's

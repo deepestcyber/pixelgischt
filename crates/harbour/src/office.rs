@@ -148,6 +148,10 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations/{name}", get(installation))
         .route("/admin/installations/{name}/key", post(register_key))
         .route("/admin/installations/{name}/key/name", post(name_key))
+        .route(
+            "/admin/installations/{name}/remove",
+            post(remove_installation),
+        )
         .route("/admin/installations/{name}/telemetry", get(telemetry))
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
@@ -389,6 +393,45 @@ async fn register_key(
             }
             Err(InstallationError::Db(e)) => trouble(e),
             Err(e) => failed(e.to_string()),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RemoveForm {
+    /// The installation's name, typed to confirm.
+    confirm: String,
+}
+
+/// Removes installation `name` with its displays, key and statistics,
+/// once its name is typed to confirm; its captain is logged out.
+async fn remove_installation(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RemoveForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        if form.confirm.trim() != name {
+            let shown = Shown {
+                status: 400,
+                message: format!("Type {name} to remove it."),
+                remove_failed: true,
+                ..Shown::default()
+            };
+            return installation_page(harbour, admin, &name, &origin, shown);
+        }
+        match installations::remove(&harbour.db, &name) {
+            Ok(id) => match harbour.installation_removed(id) {
+                Ok(()) => Reply::see_other("/admin"),
+                Err(e) => trouble(e),
+            },
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such installation."),
         }
     })
     .await
@@ -1534,6 +1577,7 @@ struct Shown {
     fields: Fields,
     key_failed: bool,
     display_failed: bool,
+    remove_failed: bool,
     /// A new expedition's name, start and end, as entered.
     expedition: (String, String, String),
     expedition_failed: bool,
@@ -1584,6 +1628,7 @@ struct InstallationPage<'a> {
     displays: Vec<displays::Display>,
     fields: Fields,
     key_failed: bool,
+    remove_failed: bool,
     display_failed: bool,
     /// What the captain measured, in short.
     live: Option<Live>,
@@ -1738,6 +1783,7 @@ fn installation_page(
         displays,
         fields: shown.fields,
         key_failed: shown.key_failed,
+        remove_failed: shown.remove_failed,
         display_failed: shown.display_failed,
         live,
         games,

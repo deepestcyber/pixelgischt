@@ -357,6 +357,21 @@ impl Harbour {
         Ok(())
     }
 
+    /// Installation `installation` was removed: its captain's sessions
+    /// end, and what harbour kept of it goes: its crew's address, its
+    /// gangway's offers and numbers, its phones' offers waiting. Its
+    /// displays go from the list.
+    fn installation_removed(&self, installation: Id) -> Result<(), displays::DisplayError> {
+        {
+            let mut state = self.lock();
+            state.login.end(installation);
+            state.crews.remove(&installation);
+            state.docks.remove(&installation);
+            state.waiting.retain(|_, i| *i != installation);
+        }
+        self.displays_changed()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Logbook> {
         self.state
             .lock()
