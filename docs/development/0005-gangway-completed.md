@@ -21,7 +21,8 @@ a fixed rate), [ADR 20](../adr/0020-games-started-by-players-at-the-display.md)
 (player names, the operator's token), [ADR 25](../adr/0025-waiting-for-a-seat-in-a-running-game.md)
 (waiting for a seat in a running game). Background: [concept](../concept.md#players-and-controllers),
 the [game interface](../games/interface.md), the [protocol](../protocol.md),
-and the WebRTC prototype with its measurements in `prototypes/webrtc/`.
+and the WebRTC prototype with its measurements in `prototypes/webrtc/`, now in
+[research](../research/webrtc-prototype.md).
 The captain is [plan 0003](0003-captain-completed.md).
 
 Status values: `open`, `in progress`, `done`.

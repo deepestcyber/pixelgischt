@@ -26,7 +26,7 @@ URLs, pages or the database beyond the usual migration.
 | 7 | harbour: a default installation | done |
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | done |
 | 9 | Removing installations | done |
-| 10 | Remove the WebRTC prototype | open |
+| 10 | Remove the WebRTC prototype | done |
 | 11 | Docs, changelog, a check | open |
 
 ## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
@@ -324,7 +324,7 @@ the name typed is wrong.
 
 ## 10. Remove the WebRTC prototype
 
-Status: open
+Status: done
 
 `prototypes/webrtc/` (a str0m host, a Python server and dock, a phone
 page and a NixOS module, `pg-proto`) answered its questions before
@@ -346,6 +346,13 @@ it.
   stays on disk until removed by hand.
 - Check: no other reference to `prototypes/` remains (`grep`), and
   `nix flake check` passes.
+
+Done. The results, with what the parts were, are in
+[research](../research/webrtc-prototype.md), which says how to find the
+code in the history (`git log -- prototypes/webrtc`), as a hash would change
+when the branch is rebased. The user agreed on 2026-12-22 to point ADR 18
+and ADR 19 there. The new `docs/research/` holds what was measured or
+tried, for the ADRs to refer to.
 
 ## 11. Docs, changelog, a check
 
