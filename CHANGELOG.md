@@ -21,8 +21,6 @@ in.
 - sailors: draw their share of the sprites on the display over a wired
   LAN, find their captain through harbour and log in over TLS, pinning
   its key.
-- harbour: admins remove an installation, with its displays, its
-  captain's key and its statistics, by typing its name.
 - Captains and sailors use `https://pg.deepcyber.de` unless told
   otherwise: `sailor --name NAME` follows the installation its admins
   chose as the default, `--harbour URL` without a path that harbour's
@@ -43,7 +41,8 @@ in.
   office lists the games in compact rows that open for the rest; admins
   change a game's reference in place and set the order the phones list
   the games in. Admins choose a default installation, which sailors
-  that name none follow.
+  that name none follow, and remove an installation, with its displays,
+  its captain's key and its statistics, by typing its name.
 - Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
   three sizes, with edges that wrap around or walls, ramming and crates
   with power-ups, all chosen in the lobby.

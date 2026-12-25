@@ -1,6 +1,6 @@
 # Tidying harbour, and defaults that make joining easy
 
-Status: active
+Status: completed
 
 A set of small changes collected after the join codes
 ([plan 0026](0026-join-codes-completed.md)) went live: harbour's office and
@@ -27,7 +27,7 @@ URLs, pages or the database beyond the usual migration.
 | 8 | Captain and sailor: `https://pg.deepcyber.de` by default | done |
 | 9 | Removing installations | done |
 | 10 | Remove the WebRTC prototype | done |
-| 11 | Docs, changelog, a check | open |
+| 11 | Docs, changelog, a check | done |
 
 ## 1. Small fixes: login focus, "1 player", 24-hour times and ISO dates
 
@@ -356,7 +356,7 @@ tried, for the ADRs to refer to.
 
 ## 11. Docs, changelog, a check
 
-Status: open
+Status: done
 
 - `docs/concept.md`, `docs/harbour.md`, the sailor's and captain's
   `--help`, the NixOS module's docs.
@@ -364,3 +364,22 @@ Status: open
 - A check: a sailor started with nothing but `--name` sails for the
   default installation on a local harbour; the office in a browser with
   an AM/PM locale shows 24 hours and ISO dates.
+
+Done. `docs/concept.md` says what the default harbour and the default
+installation are; `docs/harbour.md` has a section on installations: key
+names, hidden displays, the default and `GET /api/crew`, removing. The
+`--help` texts and the NixOS module's descriptions came with part 8; the
+CHANGELOG lines with each part.
+
+The check, on 2026-12-25, with release builds and a scratch database:
+harbour on `127.0.0.1:8899` with installation `hall`, its captain's key
+and display `wall` on a headless drydock. `GET /api/crew` answered 404
+with "no default installation: name one, as /api/crew/NAME" until an
+admin chose `hall` in the office, then the captain's address and pin.
+`sailor --harbour http://127.0.0.1:8899 --name deck` followed the captain
+over TLS, which logged it in and drew. A sailor with `--name` alone was
+not run, as it would sail for the real `pg.deepcyber.de`; its URL is
+covered by the sailor's tests. A headless Chromium with `en-US`, whose
+own clock wrote "3:00:00 PM", showed the office's expedition as
+"2026-12-27 09:00 to 2026-12-28 21:30" and its fields as text in
+`YYYY-MM-DD HH:MM`.

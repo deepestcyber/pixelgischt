@@ -34,7 +34,7 @@ pub struct Config {
     /// `https://harbour.example.org/api/crew/hall`: harbour says where the
     /// captain is and the pin of its key, before each login, so the sailor
     /// follows the captain wherever it goes. Talks to the captain over TLS.
-    /// Harbour's address alone follows the installation its admins chose
+    /// harbour's address alone follows the installation its admins chose
     /// as the default (ADR 46). Without this, --captain or --display, the
     /// default installation of https://pg.deepcyber.de.
     #[arg(

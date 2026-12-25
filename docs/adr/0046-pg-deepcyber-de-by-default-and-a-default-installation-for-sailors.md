@@ -12,7 +12,7 @@ installation, and
 [ADR 31](0031-gangway-in-the-captain-known-to-harbour-by-its-key.md)
 (the captain known to harbour by its key) in what a captain does by
 default. Planned in plan
-[0027](../development/0027-tidying-harbour-and-defaults-active.md),
+[0027](../development/0027-tidying-harbour-and-defaults-completed.md),
 parts 6 to 8.
 
 ## Context
