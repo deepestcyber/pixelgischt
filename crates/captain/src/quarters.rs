@@ -906,7 +906,7 @@ impl Quarters {
                 Ok(())
             }
             State::Running { seats, .. } if seats.contains(&player) => {
-                self.unseat(player, now);
+                self.unseat(player, now, true);
                 Ok(())
             }
             _ => Err("not seated".into()),
@@ -914,8 +914,10 @@ impl Quarters {
     }
 
     /// `player` gives up their seat in the running game: the first one
-    /// waiting takes it; with nobody left, the game ends.
-    fn unseat(&mut self, player: u32, now: Instant) {
+    /// waiting takes it; with nobody left, the game ends. A game its last
+    /// player `left` by choice ends at once, with no end to show and no
+    /// seats to keep: the installation is free, or the next lobby comes.
+    fn unseat(&mut self, player: u32, now: Instant, left: bool) {
         let State::Running { seats, waiting, .. } = &mut self.state else {
             return;
         };
@@ -933,7 +935,12 @@ impl Quarters {
             let next = self.player(next);
             self.events.push(Event::Join(next));
         }
-        if empty {
+        if empty && left {
+            self.land(Ending::Closed);
+            self.events.clear();
+            self.run += 1;
+            self.free(now);
+        } else if empty {
             self.end(None, now, true);
         }
     }
@@ -942,7 +949,7 @@ impl Quarters {
     pub fn release(&mut self, run: u64, players: &[u32], now: Instant) {
         if run == self.run {
             for &player in players {
-                self.unseat(player, now);
+                self.unseat(player, now, false);
             }
             self.take_seats();
         }
@@ -1976,25 +1983,48 @@ mod tests {
     }
 
     #[test]
-    fn a_game_ends_when_all_leave_then_shows_its_end() {
+    fn a_game_left_by_its_last_player_ends_at_once() {
         let (mut q, t) = racing();
         q.request(1, Request::Leave, t).unwrap();
-        assert_eq!(
-            phase(&q),
-            Phase::Over {
-                game: "race".into(),
-                display: "hall".into(),
-                seats: vec![],
-                outcome: None
-            }
+        // No end to show, no seats to keep: free, the figurehead next.
+        assert_eq!(phase(&q), Phase::Free);
+        assert!(matches!(q.wanted(), Wanted::Figurehead { run: 2, .. }));
+        // Input is the figurehead's now; the game hears of no leaving.
+        assert!(q.input(&turn(1), t));
+        assert!(q.take_events().is_empty());
+        // The voyage ended so, closed by its players.
+        let voyage = q.voyages().pop().unwrap();
+        assert_eq!(voyage.ending, Some(Ending::Closed));
+        // The one who left opens a game right away.
+        q.request(1, open("race"), t).unwrap();
+        assert!(matches!(phase(&q), Phase::Lobby { .. }));
+    }
+
+    #[test]
+    fn a_game_left_by_its_last_player_gives_way_to_the_queue() {
+        let (mut q, t) = racing();
+        q.aboard(4, "foyer", "Cy");
+        q.request(4, open("duel"), t).unwrap();
+        q.request(1, Request::Leave, t).unwrap();
+        assert!(
+            matches!(phase(&q), Phase::Lobby { ref game, ref display, .. } if game == "duel" && display == "foyer"),
+            "{:?}",
+            phase(&q)
         );
+        assert_eq!(q.display(), "foyer");
+    }
+
+    #[test]
+    fn a_game_whose_players_the_game_lets_go_shows_its_end() {
+        let (mut q, t) = racing();
+        // The game lets its last player go (ADR 25): its own end.
+        q.release(1, &[1], t);
+        assert!(matches!(phase(&q), Phase::Over { outcome: None, .. }));
         // The game still runs, without anyone's input, until the end is
         // shown long enough.
         assert!(matches!(q.wanted(), Wanted::Game { run: 1, .. }));
-        assert!(!q.input(&turn(1), t));
         q.tick(t + secs(9));
         assert!(matches!(phase(&q), Phase::Over { .. }));
-        // Nobody to play again: free.
         q.tick(t + secs(10));
         assert_eq!(phase(&q), Phase::Free);
         assert!(matches!(q.wanted(), Wanted::Figurehead { run: 2, .. }));

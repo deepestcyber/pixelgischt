@@ -1115,6 +1115,82 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_installation_takes_its_statistics_with_it() {
+        let (db, hall, foyer) = db();
+        // Each its own sailing: one is never another installation's.
+        for (installation, sailing) in [(hall, SAILING), (foyer, "fedcba9876543210")] {
+            let all = Stats {
+                voyages: vec![voyage(1, T, Some((T + 60, Ending::Over)))],
+                soundings: vec![sounding(1, T, "wall", 2)],
+                ..report(sailing, vec![total("wall", "anna", "galley", 500, 1)], 900)
+            };
+            assert!(record(&db, installation, &all, T + 5).unwrap());
+            crate::expeditions::add(&db, installation, "day", T, T + 86_400).unwrap();
+            crate::expeditions::strike(&db, installation, crate::expeditions::Kind::Sailor, "anna")
+                .unwrap();
+        }
+        // Each table that holds an installation's rows: by its column
+        // `installation`, or, without one, by its sailing's.
+        let tables: Vec<(String, &str)> = {
+            let connection = db.lock();
+            let mut statement = connection
+                .prepare(
+                    "SELECT m.name, MAX(c.name = 'installation') FROM sqlite_master m,
+                     pragma_table_info(m.name) c
+                     WHERE m.type = 'table' AND c.name IN ('installation', 'sailing')
+                     GROUP BY m.name",
+                )
+                .unwrap();
+            statement
+                .query_map([], |r| {
+                    let by_installation: bool = r.get(1)?;
+                    let by = if by_installation {
+                        "installation"
+                    } else {
+                        "sailing"
+                    };
+                    Ok((r.get(0)?, by))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert!(tables.len() >= 9, "{tables:?}");
+        assert!(
+            tables.contains(&("sailing_counts".into(), "sailing")),
+            "{tables:?}"
+        );
+        // Counted by the installation and its sailing, which are gone after.
+        let count = |installation: Id, sailing: &str| -> Vec<(String, i64)> {
+            let connection = db.lock();
+            tables
+                .iter()
+                .map(|(t, by)| {
+                    let sql = format!("SELECT COUNT(*) FROM {t} WHERE {by} = ?1");
+                    let n = match *by {
+                        "installation" => connection.query_row(&sql, [installation], |r| r.get(0)),
+                        _ => connection.query_row(&sql, [sailing], |r| r.get(0)),
+                    }
+                    .unwrap();
+                    (t.clone(), n)
+                })
+                .collect()
+        };
+        let foyers = || count(foyer, "fedcba9876543210");
+        let halls = || count(hall, SAILING);
+        let before = foyers();
+        // All but the displays, which this test made none of, hold rows.
+        for (table, n) in halls() {
+            assert!(n > 0 || table == "displays", "{table}");
+        }
+        installations::remove(&db, "hall").unwrap();
+        for (table, n) in halls() {
+            assert_eq!(n, 0, "{table}");
+        }
+        assert_eq!(foyers(), before);
+    }
+
+    #[test]
     fn each_sounding_is_kept_once_with_its_steps_rate_and_sailors() {
         let (db, hall, foyer) = db();
         let first = sounding(1, T, "wall", 2);

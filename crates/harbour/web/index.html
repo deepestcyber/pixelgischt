@@ -993,7 +993,8 @@ function screen() {
   // On offer, or played without being on offer, such as games brought.
   const games = Object.fromEntries(status.games.concat(status.others).map((g) => [g.id, g]));
   const game = (id) => games[id] || { name: id, players: [1, 1], late: false };
-  const range = (g) => g.players[0] === g.players[1] ? g.players[0] + " players"
+  const range = (g) => g.players[0] === g.players[1]
+    ? g.players[0] + (g.players[0] === 1 ? " player" : " players")
     : g.players[0] + "–" + g.players[1] + " players";
   const here = (d) => d === display;
   const at = (d) => (here(d) ? "here" : "at display " + d);

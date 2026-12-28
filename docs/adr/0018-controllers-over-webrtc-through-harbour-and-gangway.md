@@ -30,10 +30,11 @@ asks every player to accept it, which nobody should have to.
 A page loaded over HTTPS from the internet may not talk plain HTTP or
 WebSocket to the LAN. It may open a WebRTC DataChannel, which is encrypted
 with keys both sides exchange over the page's own server, and which finds a
-direct path in the LAN by itself. The prototype in `prototypes/webrtc/`
-showed this from an iPhone in the WLAN to a host on the wired LAN, with
-str0m answering on the host: connected in about 300 ms, round trips of
-4–6 ms, no detour over the server (results in its README).
+direct path in the LAN by itself. The
+[WebRTC prototype](../research/webrtc-prototype.md) showed this from an
+iPhone in the WLAN to a host on the wired LAN, with str0m answering on the
+host: connected in about 300 ms, round trips of 4–6 ms, no detour over the
+server.
 
 ## Decision
 

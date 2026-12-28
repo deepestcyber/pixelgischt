@@ -126,6 +126,12 @@ PG is a distributed system:
   the whole crew. There may be several displays to choose from; the active display changes only
   between games ([ADR 20](adr/0020-games-started-by-players-at-the-display.md)).
 
+Captains and sailors use the harbour at `https://pg.deepcyber.de` unless told otherwise, so that
+joining takes little configuration ([ADR 46](adr/0046-pg-deepcyber-de-by-default-and-a-default-installation-for-sailors.md)).
+Admins choose one installation as harbour's default: a sailor that names none, `sailor --name
+NAME`, sails for it. A captain needs its key entered for an installation by an admin; it shows
+the key when harbour turns it away.
+
 A sprite can be drawn by several sailors at once, each sending all its pixels in its own random
 order, so they complement each other and some pixels come twice, as the fog would overwrite them
 anyway. How many sailors draw a sprite is how the captain weights it

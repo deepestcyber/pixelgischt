@@ -36,7 +36,12 @@ use pixelgischt::login::{pin, write_key, write_pin};
 const RETRY: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
-    let config = Config::parse();
+    let config = Config::parse().settled().unwrap_or_else(|refused| {
+        use clap::CommandFactory;
+        Config::command()
+            .error(clap::error::ErrorKind::ArgumentConflict, refused)
+            .exit()
+    });
     let key_path = match config.key.clone() {
         Some(path) => path,
         None => key::default_path_here()?,

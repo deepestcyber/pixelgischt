@@ -32,7 +32,12 @@ pub enum InstallationError {
     KeyTaken,
     #[error("{0}")]
     Join(String),
+    #[error("the key's name: at most {MAX_KEY_NAME} characters, no control characters")]
+    KeyName,
 }
+
+/// The characters of a key's name, at most.
+pub const MAX_KEY_NAME: usize = 40;
 
 impl From<rusqlite::Error> for InstallationError {
     fn from(e: rusqlite::Error) -> Self {
@@ -151,6 +156,96 @@ pub fn keys(db: &Database) -> Result<BTreeMap<Id, Key>, InstallationError> {
     Ok(keys)
 }
 
+/// Names the key of installation `name`'s captain `key_name`, trimmed;
+/// empty for no name.
+pub fn name_key(db: &Database, name: &str, key_name: &str) -> Result<(), InstallationError> {
+    let key_name = key_name.trim();
+    if key_name.chars().count() > MAX_KEY_NAME || key_name.chars().any(char::is_control) {
+        return Err(InstallationError::KeyName);
+    }
+    let changed = db.lock().execute(
+        "UPDATE installations SET key_name = ?2 WHERE name = ?1",
+        params![name, key_name],
+    )?;
+    if changed == 0 {
+        return Err(InstallationError::Unknown(name.into()));
+    }
+    Ok(())
+}
+
+/// The names of the captains' keys, by installation; empty for none.
+pub fn key_names(db: &Database) -> Result<BTreeMap<Id, String>, InstallationError> {
+    let connection = db.lock();
+    let mut statement = connection.prepare("SELECT id, key_name FROM installations")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Removes installation `name` and with it, by the database's cascade,
+/// its displays, its key and its statistics; it is no longer the default.
+/// Its id, for what harbour keeps of it beside the database.
+pub fn remove(db: &Database, name: &str) -> Result<Id, InstallationError> {
+    let mut connection = db.lock();
+    let transaction = connection.transaction()?;
+    let id: Id = transaction
+        .query_row(
+            "DELETE FROM installations WHERE name = ?1 RETURNING id",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| InstallationError::Unknown(name.into()))?;
+    transaction.execute(
+        "DELETE FROM options WHERE name = ?1 AND value = ?2",
+        params![DEFAULT, id],
+    )?;
+    transaction.commit()?;
+    Ok(id)
+}
+
+/// The name of the default installation in `options`.
+const DEFAULT: &str = "default_installation";
+
+/// The installation sailors follow when they name none (ADR 46), if the
+/// admins chose one.
+pub fn default(db: &Database) -> Result<Option<Id>, InstallationError> {
+    Ok(db
+        .lock()
+        .query_row(
+            "SELECT i.id FROM options o JOIN installations i ON i.id = o.value
+             WHERE o.name = ?1",
+            [DEFAULT],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Makes installation `name` the default, or none.
+pub fn set_default(db: &Database, name: Option<&str>) -> Result<(), InstallationError> {
+    let connection = db.lock();
+    match name {
+        None => {
+            connection.execute("DELETE FROM options WHERE name = ?1", [DEFAULT])?;
+        }
+        Some(name) => {
+            let id: Id = connection
+                .query_row(
+                    "SELECT id FROM installations WHERE name = ?1",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| InstallationError::Unknown(name.into()))?;
+            connection.execute(
+                "INSERT INTO options (name, value) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                params![DEFAULT, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Installation `installation`'s join codes (ADR 45); the defaults for an
 /// installation that is not there.
 pub fn join_codes(db: &Database, installation: Id) -> Result<JoinCodes, InstallationError> {
@@ -250,6 +345,82 @@ mod tests {
             Err(InstallationError::Unknown(_))
         ));
         assert_eq!(join_codes(&db, 99).unwrap(), JoinCodes::default());
+    }
+
+    #[test]
+    fn the_admins_choose_a_default_installation_or_none() {
+        let db = Database::in_memory().unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        set_default(&db, Some("hall")).unwrap();
+        assert_eq!(default(&db).unwrap(), Some(hall));
+        set_default(&db, Some("foyer")).unwrap();
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        // An unknown one changes nothing.
+        assert!(matches!(
+            set_default(&db, Some("attic")),
+            Err(InstallationError::Unknown(_))
+        ));
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        set_default(&db, None).unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+        set_default(&db, None).unwrap();
+        // Other options stay apart.
+        crate::dev::set_allowed(&db, true).unwrap();
+        assert_eq!(default(&db).unwrap(), None);
+    }
+
+    #[test]
+    fn a_removed_installation_takes_the_default_and_its_key_with_it() {
+        let db = Database::in_memory().unwrap();
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        register(&db, "hall", &[1; PUBLIC_KEY]).unwrap();
+        set_default(&db, Some("hall")).unwrap();
+        assert_eq!(remove(&db, "hall").unwrap(), hall);
+        assert_eq!(default(&db).unwrap(), None);
+        assert_eq!(by_key(&db, &[1; PUBLIC_KEY]).unwrap(), None);
+        assert_eq!(list(&db).unwrap().into_keys().collect::<Vec<_>>(), [foyer]);
+        // Another's default stays; the name is free again.
+        set_default(&db, Some("foyer")).unwrap();
+        add(&db, "cellar").unwrap();
+        remove(&db, "cellar").unwrap();
+        assert_eq!(default(&db).unwrap(), Some(foyer));
+        assert!(matches!(
+            remove(&db, "hall"),
+            Err(InstallationError::Unknown(_))
+        ));
+        assert_ne!(add(&db, "hall").unwrap(), foyer);
+    }
+
+    #[test]
+    fn a_key_has_a_name_trimmed_short_and_plain() {
+        let db = Database::in_memory().unwrap();
+        let hall = add(&db, "hall").unwrap();
+        let foyer = add(&db, "foyer").unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "");
+        name_key(&db, "hall", "  laptop of the hall ").unwrap();
+        name_key(&db, "foyer", &"ä".repeat(MAX_KEY_NAME)).unwrap();
+        let names = key_names(&db).unwrap();
+        assert_eq!(names[&hall], "laptop of the hall");
+        assert_eq!(names[&foyer], "ä".repeat(MAX_KEY_NAME));
+        // A new key leaves the name to the admin.
+        register(&db, "hall", &[1; PUBLIC_KEY]).unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "laptop of the hall");
+        name_key(&db, "hall", "").unwrap();
+        assert_eq!(key_names(&db).unwrap()[&hall], "");
+        for bad in ["a".repeat(MAX_KEY_NAME + 1), "tab\there".into()] {
+            assert!(matches!(
+                name_key(&db, "hall", &bad),
+                Err(InstallationError::KeyName)
+            ));
+        }
+        assert!(matches!(
+            name_key(&db, "attic", "x"),
+            Err(InstallationError::Unknown(_))
+        ));
     }
 
     #[test]

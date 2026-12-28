@@ -147,10 +147,16 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
         .route("/admin/installations", post(make_installation))
         .route("/admin/installations/{name}", get(installation))
         .route("/admin/installations/{name}/key", post(register_key))
+        .route("/admin/installations/{name}/key/name", post(name_key))
+        .route(
+            "/admin/installations/{name}/remove",
+            post(remove_installation),
+        )
         .route("/admin/installations/{name}/telemetry", get(telemetry))
         .route("/admin/installations/{name}/displays", post(add_display))
         .route("/admin/displays/{name}", get(display).post(change_display))
         .route("/admin/displays/{name}/remove", post(remove_display))
+        .route("/admin/displays/{name}/hidden", post(hide_display))
         .route(
             "/admin/installations/{name}/figurehead",
             post(set_figurehead),
@@ -175,7 +181,11 @@ pub(crate) fn routes() -> Router<Arc<Harbour>> {
             post(lift_strike),
         )
         .route("/admin/dev", post(set_dev))
+        .route("/admin/default", post(set_default))
         .route("/admin/games", get(games_page).post(add_game))
+        .route("/admin/games/{id}", post(change_game))
+        .route("/admin/games/{id}/up", post(game_up))
+        .route("/admin/games/{id}/down", post(game_down))
         .route("/admin/games/{id}/load", post(load_game))
         .route("/admin/games/{id}/icon", get(game_icon))
         .route("/admin/games/{id}/hidden", post(hide_game))
@@ -333,6 +343,14 @@ async fn installation(
 #[serde(default)]
 struct KeyForm {
     key: String,
+    /// What admins call it, such as `laptop of the hall`; may be empty.
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KeyNameForm {
+    name: String,
 }
 
 async fn register_key(
@@ -357,7 +375,14 @@ async fn register_key(
             Ok(key) => key,
             Err(e) => return failed(format!("The key: {e}.")),
         };
-        match installations::register(&harbour.db, &name, &key) {
+        if form.name.trim().chars().count() > installations::MAX_KEY_NAME
+            || form.name.chars().any(char::is_control)
+        {
+            return failed(format!("{}.", InstallationError::KeyName));
+        }
+        let registered = installations::register(&harbour.db, &name, &key)
+            .and_then(|id| installations::name_key(&harbour.db, &name, &form.name).map(|()| id));
+        match registered {
             Ok(id) => {
                 // The old key's sessions end now, and the address its
                 // captain told with them.
@@ -370,6 +395,75 @@ async fn register_key(
             Err(e) => failed(e.to_string()),
         }
     })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RemoveForm {
+    /// The installation's name, typed to confirm.
+    confirm: String,
+}
+
+/// Removes installation `name` with its displays, key and statistics,
+/// once its name is typed to confirm; its captain is logged out.
+async fn remove_installation(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RemoveForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(&harbour, session, move |harbour, admin| {
+        if form.confirm.trim() != name {
+            let shown = Shown {
+                status: 400,
+                message: format!("Type {name} to remove it."),
+                remove_failed: true,
+                ..Shown::default()
+            };
+            return installation_page(harbour, admin, &name, &origin, shown);
+        }
+        match installations::remove(&harbour.db, &name) {
+            Ok(id) => match harbour.installation_removed(id) {
+                Ok(()) => Reply::see_other("/admin"),
+                Err(e) => trouble(e),
+            },
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such installation."),
+        }
+    })
+    .await
+}
+
+/// Names the key of installation `name`'s captain anew, keeping the key.
+async fn name_key(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<KeyNameForm>,
+) -> Reply {
+    let origin = origin(&harbour, &headers);
+    as_admin(
+        &harbour,
+        session,
+        move |harbour, admin| match installations::name_key(&harbour.db, &name, &form.name) {
+            Ok(()) => Reply::see_other(&installation_url(&name)),
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(InstallationError::Unknown(_)) => not_here("No such installation."),
+            Err(e) => {
+                let shown = Shown {
+                    status: 400,
+                    message: format!("{e}."),
+                    key_failed: true,
+                    ..Shown::default()
+                };
+                installation_page(harbour, admin, &name, &origin, shown)
+            }
+        },
+    )
     .await
 }
 
@@ -518,6 +612,23 @@ async fn remove_display(
     .await
 }
 
+/// Hides a display from harbour's front page, or shows it again.
+async fn hide_display(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(name): Path<String>,
+    Form(form): Form<HiddenForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match displays::hide(&harbour.db, &name, form.hidden == "yes") {
+            Ok(()) => Reply::see_other(&format!("/admin/displays/{name}")),
+            Err(DisplayError::Db(e)) => trouble(e),
+            Err(e) => not_here(&e.to_string()),
+        }
+    })
+    .await
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct FigureheadForm {
@@ -565,6 +676,33 @@ struct GamesPage<'a> {
     /// The sources blocked (ADR 40), and a new one as entered.
     blocked: Vec<games::Blocked>,
     source: &'a str,
+    /// An entry being changed, as entered, when that failed: its id, its
+    /// reference and whether it follows.
+    edit: Option<(i64, &'a str, bool)>,
+}
+
+impl GamesPage<'_> {
+    /// Whether entry `id` failed to change, to show it open.
+    fn editing(&self, id: &i64) -> bool {
+        self.edit.is_some_and(|(e, ..)| e == *id)
+    }
+
+    /// The reference in entry `entry`'s form: as entered, when changing it
+    /// failed, else as kept.
+    fn edit_reference(&self, entry: &games::Entry) -> String {
+        match self.edit {
+            Some((id, reference, _)) if id == entry.id => reference.to_string(),
+            _ => entry.reference.clone(),
+        }
+    }
+
+    /// Whether entry `entry`'s form says it follows its branch.
+    fn edit_following(&self, entry: &games::Entry) -> bool {
+        match self.edit {
+            Some((id, _, following)) if id == entry.id => following,
+            _ => entry.following,
+        }
+    }
 }
 
 /// The games page, with `message` and a new entry as entered.
@@ -575,7 +713,7 @@ fn games_list(
     reference: &str,
     following: bool,
 ) -> Reply {
-    games_page_with(harbour, status, message, reference, following, "")
+    games_page_with(harbour, status, message, reference, following, "", None)
 }
 
 /// The games page, with a new blocked source as entered too.
@@ -586,6 +724,7 @@ fn games_page_with(
     reference: &str,
     following: bool,
     source: &str,
+    edit: Option<(i64, &str, bool)>,
 ) -> Reply {
     match (games::all(&harbour.db), games::blocked(&harbour.db)) {
         (Ok(games), Ok(blocked)) => Reply::page(
@@ -598,6 +737,7 @@ fn games_page_with(
                 following,
                 blocked,
                 source,
+                edit,
             },
         ),
         (Err(e), _) | (_, Err(e)) => trouble(e),
@@ -636,6 +776,76 @@ async fn add_game(
             }
             Err(GameError::Db(e)) => trouble(e),
             Err(e) => games_list(harbour, 400, &e.to_string(), &form.reference, following),
+        }
+    })
+    .await
+}
+
+/// Changes entry `id` to the reference and mode entered: loads it from
+/// GitHub first, and keeps it as it was when that fails.
+async fn change_game(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+    Form(form): Form<GameForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::get(&harbour.db, id) {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_here("No such game."),
+            Err(e) => return trouble(e),
+        }
+        let following = form.mode == "follow";
+        let changed = games::check(&harbour.settings.github, &form.reference, following)
+            .and_then(|checked| games::change(&harbour.db, id, &checked, following));
+        match changed {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other("/admin/games")
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(GameError::Unknown) => not_here("No such game."),
+            Err(e) => games_page_with(
+                harbour,
+                400,
+                &e.to_string(),
+                "",
+                false,
+                "",
+                Some((id, &form.reference, following)),
+            ),
+        }
+    })
+    .await
+}
+
+/// Moves entry `id` one place towards the first.
+async fn game_up(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    shift_game(harbour, session, id, true).await
+}
+
+/// Moves entry `id` one place towards the last.
+async fn game_down(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Path(id): Path<i64>,
+) -> Reply {
+    shift_game(harbour, session, id, false).await
+}
+
+async fn shift_game(harbour: Arc<Harbour>, session: Session, id: i64, up: bool) -> Reply {
+    as_admin(&harbour, session, move |harbour, _| {
+        match games::shift(&harbour.db, id, up) {
+            Ok(()) => {
+                harbour.games_changed();
+                Reply::see_other(&format!("/admin/games#game-{id}"))
+            }
+            Err(GameError::Db(e)) => trouble(e),
+            Err(_) => not_here("No such game."),
         }
     })
     .await
@@ -756,7 +966,7 @@ async fn block_source(
             Reply::see_other("/admin/games#blocked")
         }
         Err(GameError::Db(e)) => trouble(e),
-        Err(e) => games_page_with(harbour, 400, &e.to_string(), "", false, &form.source),
+        Err(e) => games_page_with(harbour, 400, &e.to_string(), "", false, &form.source, None),
     })
     .await
 }
@@ -862,7 +1072,7 @@ async fn set_join_codes(
 #[serde(default)]
 struct ExpeditionForm {
     name: String,
-    /// As a `datetime-local` field sends it, in UTC.
+    /// As entered, `YYYY-MM-DD HH:MM`, in UTC.
     start: String,
     end: String,
 }
@@ -876,7 +1086,7 @@ impl ExpeditionForm {
         ) {
             (Some(start), Some(end)) => Ok((start, end)),
             _ => Err(ExpeditionError::Checked(
-                "an expedition's start and end are times, YYYY-MM-DDTHH:MM".into(),
+                "an expedition's start and end are times, YYYY-MM-DD HH:MM".into(),
             )),
         }
     }
@@ -1035,6 +1245,31 @@ async fn lift_strike(
         match expeditions::lift(&harbour.db, id, form.kind, &form.name) {
             Ok(()) => Reply::see_other(&installation_url(&name)),
             Err(e) => trouble(e),
+        }
+    })
+    .await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DefaultForm {
+    /// The installation's name; empty for none.
+    installation: String,
+}
+
+/// Makes an installation the one sailors follow when they name none
+/// (ADR 46), or none.
+async fn set_default(
+    State(harbour): State<Arc<Harbour>>,
+    session: Session,
+    Form(form): Form<DefaultForm>,
+) -> Reply {
+    as_admin(&harbour, session, move |harbour, admin| {
+        let name = Some(form.installation.as_str()).filter(|n| !n.is_empty());
+        match installations::set_default(&harbour.db, name) {
+            Ok(()) => Reply::see_other("/admin"),
+            Err(InstallationError::Db(e)) => trouble(e),
+            Err(e) => home_page(harbour, admin, 400, &format!("{e}."), ""),
         }
     })
     .await
@@ -1265,6 +1500,10 @@ fn login_page(status: u16, message: &str) -> Reply {
 struct InstallationCard {
     name: String,
     keyed: bool,
+    /// The name of its captain's key, empty for none.
+    key_name: String,
+    /// Whether sailors that name no installation follow this one.
+    default: bool,
     displays: usize,
 }
 
@@ -1295,11 +1534,21 @@ fn home_page(harbour: &Harbour, admin: &Admin, status: u16, message: &str, name:
         (Err(e), ..) | (_, Err(e), _) => return trouble(e),
         (.., Err(e)) => return trouble(e),
     };
+    let mut key_names = match installations::key_names(db) {
+        Ok(names) => names,
+        Err(e) => return trouble(e),
+    };
+    let default = match installations::default(db) {
+        Ok(default) => default,
+        Err(e) => return trouble(e),
+    };
     let installations = all
         .iter()
         .map(|(id, name)| InstallationCard {
             name: name.clone(),
             keyed: keys.contains_key(id),
+            key_name: key_names.remove(id).unwrap_or_default(),
+            default: default == Some(*id),
             displays: shown.iter().filter(|d| d.installation == *id).count(),
         })
         .collect();
@@ -1328,6 +1577,7 @@ struct Shown {
     fields: Fields,
     key_failed: bool,
     display_failed: bool,
+    remove_failed: bool,
     /// A new expedition's name, start and end, as entered.
     expedition: (String, String, String),
     expedition_failed: bool,
@@ -1364,13 +1614,21 @@ struct InstallationPage<'a> {
     message: &'a str,
     name: &'a str,
     key: Option<String>,
+    /// The name of the captain's key, empty for none, and its longest.
+    key_name: String,
+    max_key_name: usize,
     /// The URL sailors follow the captain with.
     sailors: String,
+    /// For the default installation, what sailors follow it with in
+    /// short: harbour's address, empty on the default harbour, where a
+    /// sailor needs none (ADR 46); none for another installation.
+    short: Option<String>,
     /// Where the captain said it takes sailors.
     address: Option<String>,
     displays: Vec<displays::Display>,
     fields: Fields,
     key_failed: bool,
+    remove_failed: bool,
     display_failed: bool,
     /// What the captain measured, in short.
     live: Option<Live>,
@@ -1422,6 +1680,10 @@ fn installation_page(
     let (id, key) = match installations::by_name(db, name) {
         Ok(Some(found)) => found,
         Ok(None) => return not_here("No such installation."),
+        Err(e) => return trouble(e),
+    };
+    let key_name = match installations::key_names(db) {
+        Ok(mut names) => names.remove(&id).unwrap_or_default(),
         Err(e) => return trouble(e),
     };
     let displays: Vec<displays::Display> = match displays::all(db) {
@@ -1487,8 +1749,8 @@ fn installation_page(
                     name: e.name,
                     stretch: format!(
                         "{} to {}",
-                        expeditions::to_field(e.start).replace('T', " "),
-                        expeditions::to_field(e.end).replace('T', " ")
+                        expeditions::to_field(e.start),
+                        expeditions::to_field(e.end)
                     ),
                     start: expeditions::to_field(e.start),
                     end: expeditions::to_field(e.end),
@@ -1503,11 +1765,25 @@ fn installation_page(
         message: &shown.message,
         name,
         key: key.as_ref().map(pixelgischt::login::write_key),
+        key_name,
+        max_key_name: installations::MAX_KEY_NAME,
         sailors: format!("{origin}/api/crew/{name}"),
+        short: match installations::default(db) {
+            Ok(Some(default)) if default == id => {
+                Some(if origin == pixelgischt::login::DEFAULT_HARBOUR {
+                    String::new()
+                } else {
+                    format!(" --harbour {origin}")
+                })
+            }
+            Ok(_) => None,
+            Err(e) => return trouble(e),
+        },
         address,
         displays,
         fields: shown.fields,
         key_failed: shown.key_failed,
+        remove_failed: shown.remove_failed,
         display_failed: shown.display_failed,
         live,
         games,
@@ -1574,6 +1850,8 @@ struct DisplayPage<'a> {
     fields: Fields,
     /// Whether to tick a box before it is renamed.
     confirm: bool,
+    /// Whether it is hidden from harbour's front page.
+    hidden: bool,
 }
 
 /// The page to change display `old`, filled with `fields`; `confirm` asks
@@ -1592,6 +1870,10 @@ fn display_page(
         Ok(None) => return not_here("No such display."),
         Err(e) => return trouble(e),
     };
+    let hidden = match displays::get(&harbour.db, old) {
+        Ok(display) => display.is_some_and(|d| d.hidden),
+        Err(e) => return trouble(e),
+    };
     Reply::page(
         status,
         &DisplayPage {
@@ -1601,6 +1883,7 @@ fn display_page(
             installation,
             fields,
             confirm,
+            hidden,
         },
     )
 }

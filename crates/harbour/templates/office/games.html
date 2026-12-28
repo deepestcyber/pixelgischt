@@ -4,23 +4,17 @@
 <p><a href="/admin">Back</a></p>
 <p>Every installation offers these games, but the hidden ones. Each installation picks its figurehead on its page.</p>
 {%- for g in games %}
-<article class="card">
-<header>{{ g.name }}{% if g.hidden %} <small>(hidden)</small>{% endif %}</header>
-<div class="about">
+<article class="card game" id="game-{{ g.id }}">
+<details class="game"{% if editing(g.id) %} open{% endif %}>
+<summary class="about">
 {%- if g.icon.is_some() %}
-<img class="icon" src="/admin/games/{{ g.id }}/icon" alt="" width="{{ g.icon_shown() }}" height="{{ g.icon_shown() }}">
+<img class="icon" src="/admin/games/{{ g.id }}/icon" alt="" width="{{ g.icon_small() }}" height="{{ g.icon_small() }}">
 {%- else %}
-<span class="icon none"></span>
+<span class="icon none small"></span>
 {%- endif %}
-<div>
-{%- if !g.description.is_empty() %}
-<p>{{ g.description }}</p>
-{%- endif %}
-{%- if !g.authors.is_empty() %}
-<p><small>by {{ g.authors.join(", ") }}</small></p>
-{%- endif %}
-</div>
-</div>
+<span class="line"><b>{{ g.name }}</b>{% if g.hidden %} <small>(hidden)</small>{% endif %} <small>by {{ g.by() }}</small>
+{%- if !g.description.is_empty() %}<br><small class="description">{{ g.description }}</small>{% endif %}</span>
+</summary>
 <dl class="facts">
 <dt>From</dt><dd><code>{{ g.reference }}</code></dd>
 <dt>Commit</dt><dd><code>{{ g.short_commit() }}</code></dd>
@@ -44,13 +38,36 @@
 <input type="hidden" name="hidden" value="{% if g.hidden %}no{% else %}yes{% endif %}">
 <button class="secondary">{% if g.hidden %}Show{% else %}Hide{% endif %}</button>
 </form>
+{%- if !loop.first %}
+<form method="post" action="/admin/games/{{ g.id }}/up">
+<button class="secondary">Up</button>
+</form>
+{%- endif %}
+{%- if !loop.last %}
+<form method="post" action="/admin/games/{{ g.id }}/down">
+<button class="secondary">Down</button>
+</form>
+{%- endif %}
 </nav>
+<details{% if editing(g.id) %} open{% endif %}>
+<summary>Change</summary>
+<form method="post" action="/admin/games/{{ g.id }}">
+<label>From GitHub <input name="reference" value="{{ edit_reference(g) }}" required autocomplete="off" autocapitalize="off" spellcheck="false">
+<small><code>owner/repo[/path][@branch, tag or commit]</code>; harbour loads it anew. A game in a lobby or running plays on as it was.</small></label>
+<fieldset>
+<label><input type="radio" name="mode" value="pin"{% if !edit_following(g) %} checked{% endif %}> Pinned</label>
+<label><input type="radio" name="mode" value="follow"{% if edit_following(g) %} checked{% endif %}> Follows its branch</label>
+</fieldset>
+<button>Change</button>
+</form>
+</details>
 <details>
 <summary>Remove</summary>
 <form method="post" action="/admin/games/{{ g.id }}/remove">
 <label><input type="checkbox" required> Remove {{ g.name }}; an installation that has it as its figurehead has none then</label>
 <button class="secondary">Remove</button>
 </form>
+</details>
 </details>
 </article>
 {%- else %}

@@ -293,6 +293,55 @@ article.card.row button {
   height: 64px;
   border: var(--pg-line) solid var(--pg-forest);
 }
+/* A game in the office's list: one row, its icon, name, maker and what
+   it is; the rest opens below it. */
+details.game {
+  border: none;
+  margin: 0;
+}
+details.game > summary.about {
+  margin: 0;
+  padding: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+  color: inherit;
+  align-items: center;
+}
+details.game[open] > summary.about {
+  background: none;
+  color: inherit;
+  margin-bottom: 0.75rem;
+}
+details.game > summary.about::after {
+  margin-left: auto;
+  flex: none;
+}
+details.game > summary .line {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+details.game > :not(summary) {
+  padding-inline: 0;
+}
+details.game > summary .line b {
+  font-size: 1.2rem;
+}
+details.game > summary .line small {
+  font-size: 0.9rem;
+}
+/* The boxes inside an open game: closed, they stay plain, as anywhere. */
+details.game[open] details:not([open]) > summary {
+  background: none;
+  color: var(--pg-primary);
+}
+details.game[open] details:not([open]) > summary::after {
+  filter: none;
+}
+.icon.none.small {
+  width: 32px;
+  height: 32px;
+}
 .instructions {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

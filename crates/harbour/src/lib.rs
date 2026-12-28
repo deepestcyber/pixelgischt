@@ -357,6 +357,21 @@ impl Harbour {
         Ok(())
     }
 
+    /// Installation `installation` was removed: its captain's sessions
+    /// end, and what harbour kept of it goes: its crew's address, its
+    /// gangway's offers and numbers, its phones' offers waiting. Its
+    /// displays go from the list.
+    fn installation_removed(&self, installation: Id) -> Result<(), displays::DisplayError> {
+        {
+            let mut state = self.lock();
+            state.login.end(installation);
+            state.crews.remove(&installation);
+            state.docks.remove(&installation);
+            state.waiting.retain(|_, i| *i != installation);
+        }
+        self.displays_changed()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Logbook> {
         self.state
             .lock()
@@ -379,7 +394,7 @@ fn routes() -> Router<Arc<Harbour>> {
         .route("/api/answer/{id}", post(answer))
         .route("/api/stats", get(stats_json).post(post_stats))
         .route("/api/telemetry", post(post_telemetry))
-        .route("/api/crew", post(announce))
+        .route("/api/crew", post(announce).get(default_crew))
         .route("/api/crew/{name}", get(crew))
         .route("/api/operator", post(operator))
         .route("/stats", get(stats_page))
@@ -396,7 +411,10 @@ async fn index(State(harbour): State<Arc<Harbour>>) -> Reply {
 
 fn index_page(harbour: &Harbour) -> Reply {
     match displays::all(&harbour.db) {
-        Ok(displays) => Reply::page(200, &pages::IndexPage { displays }),
+        Ok(mut displays) => {
+            displays.retain(|d| !d.hidden);
+            Reply::page(200, &pages::IndexPage { displays })
+        }
         Err(e) => database_trouble(&e),
     }
 }
@@ -863,22 +881,48 @@ async fn announce(
 /// key registered, which its certificate has.
 async fn crew(State(harbour): State<Arc<Harbour>>, Path(name): Path<String>) -> Reply {
     blocking(&harbour, move |harbour| {
-        let (installation, key) = match installations::by_name(&harbour.db, &name) {
-            Ok(Some((installation, Some(key)))) => (installation, key),
-            Ok(Some((_, None))) => return Reply::error(404, "no captain's key registered"),
-            Ok(None) => return Reply::error(404, "no such installation"),
-            Err(e) => return database_trouble(&e),
-        };
-        let address = harbour.lock().crews.get(&installation).cloned();
-        Reply::json(
-            200,
-            &serde_json::json!({
-                "address": address,
-                "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
-            }),
-        )
+        match installations::by_name(&harbour.db, &name) {
+            Ok(Some((installation, key))) => crew_of(harbour, installation, key),
+            Ok(None) => Reply::error(404, "no such installation"),
+            Err(e) => database_trouble(&e),
+        }
     })
     .await
+}
+
+/// The crew of the default installation, for sailors that name none
+/// (ADR 46).
+async fn default_crew(State(harbour): State<Arc<Harbour>>) -> Reply {
+    blocking(&harbour, move |harbour| {
+        let installation = match installations::default(&harbour.db) {
+            Ok(Some(installation)) => installation,
+            Ok(None) => {
+                return Reply::error(404, "no default installation: name one, as /api/crew/NAME");
+            }
+            Err(e) => return database_trouble(&e),
+        };
+        match installations::key_of(&harbour.db, installation) {
+            Ok(key) => crew_of(harbour, installation, key),
+            Err(e) => database_trouble(&e),
+        }
+    })
+    .await
+}
+
+/// Where the captain of `installation` takes sailors, and the pin of its
+/// key.
+fn crew_of(harbour: &Harbour, installation: Id, key: Option<Key>) -> Reply {
+    let Some(key) = key else {
+        return Reply::error(404, "no captain's key registered");
+    };
+    let address = harbour.lock().crews.get(&installation).cloned();
+    Reply::json(
+        200,
+        &serde_json::json!({
+            "address": address,
+            "pin": pixelgischt::login::write_pin(&pixelgischt::login::pin(&key)),
+        }),
+    )
 }
 
 /// The statistics as posted last, if any yet, with how many seconds ago
@@ -1034,6 +1078,14 @@ pub(crate) fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phones' page counts one seat as "1 player"; the script is not
+    /// run here, so this holds it to its source.
+    #[test]
+    fn the_phones_say_one_player_not_one_players() {
+        assert!(PAGE.contains(r#"g.players[0] + (g.players[0] === 1 ? " player" : " players")"#));
+        assert!(PAGE.contains(r#"g.players[0] + "–" + g.players[1] + " players""#));
+    }
 
     #[test]
     fn only_displays_entered_are_open_to_phones() {

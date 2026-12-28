@@ -300,11 +300,12 @@
 
             harbour = lib.mkOption {
               type = lib.types.str;
+              default = "https://pg.deepcyber.de";
               example = "https://harbour.example.org";
               description = ''
                 harbour's URL, over HTTPS (plain HTTP only to this host). The
-                captain logs in there with its key and gets its displays and
-                games from there.
+                captain logs in there with its key, which an admin entered for
+                its installation, and gets its displays and games from there.
               '';
             };
 
@@ -436,10 +437,13 @@
               options = {
                 harbour = lib.mkOption {
                   type = lib.types.str;
+                  default = "https://pg.deepcyber.de";
                   example = "https://harbour.example.org/api/crew/hall";
                   description = ''
                     The URL where harbour names the installation's captain:
-                    harbour's, then `/api/crew/` and the installation.
+                    harbour's, then `/api/crew/` and the installation. harbour's
+                    address alone follows the installation its admins chose as
+                    the default.
                   '';
                 };
                 name = lib.mkOption {

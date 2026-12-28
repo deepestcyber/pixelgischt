@@ -6,6 +6,9 @@
 /// The length of an Ed25519 public key, in bytes.
 pub const PUBLIC_KEY: usize = 32;
 
+/// The harbour captains and sailors use unless told otherwise (ADR 46).
+pub const DEFAULT_HARBOUR: &str = "https://pg.deepcyber.de";
+
 /// How a public key is written: this prefix, then its bytes in hex.
 pub const KEY_PREFIX: &str = "ed25519:";
 

@@ -8,8 +8,8 @@ Accepted
 
 ## Context
 
-The prototype in `prototypes/webrtc/` measured an iPhone in a WLAN talking
-to a wired host (results in its README):
+The [WebRTC prototype](../research/webrtc-prototype.md) measured an iPhone
+in a WLAN talking to a wired host:
 
 - A phone that sends only when something changes lets its radio doze. Round
   trips stall for 100–460 ms several times a minute, packets get lost, and a

@@ -7,7 +7,18 @@
 <header>Key</header>
 {%- match key %}
 {%- when Some(key) %}
+{%- if !key_name.is_empty() %}
+<p><b>{{ key_name }}</b></p>
+{%- endif %}
 <p><code>{{ key }}</code></p>
+<details>
+<summary>{% if key_name.is_empty() %}Give it a name{% else %}Rename{% endif %}</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/key/name">
+<label>Name <input name="name" value="{{ key_name }}" placeholder="laptop of the hall" maxlength="{{ max_key_name }}">
+<small>for admins, to tell the keys apart; may be empty</small></label>
+<button>Rename</button>
+</form>
+</details>
 {%- when None %}
 <p class="warn">None yet: no captain logs in for {{ name }}. On the captain's computer, <code>captain key</code> prints it.</p>
 {%- endmatch %}
@@ -15,6 +26,8 @@
 <summary>{% if key.is_some() %}Another key{% else %}Register the key{% endif %}</summary>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/key">
 <label>Key <input name="key" placeholder="ed25519:…" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<label>Name <input name="name" placeholder="laptop of the hall" maxlength="{{ max_key_name }}">
+<small>for admins, to tell the keys apart; may be empty</small></label>
 {%- if key.is_some() %}
 <small>The old key's captain is logged out.</small>
 {%- endif %}
@@ -26,6 +39,9 @@
 <header>Sailors</header>
 <p>Sailors follow the captain with</p>
 <p><code>sailor --harbour {{ sailors }}</code></p>
+{%- if let Some(short) = short %}
+<p>As the default installation, also with <code>sailor{{ short }}</code>.</p>
+{%- endif %}
 <p>{% match address %}{% when Some(address) %}It takes them at <code>{{ address }}</code>.{% when None %}The captain has not said where it takes them yet.{% endmatch %}</p>
 </article>
 <article class="card">
@@ -101,7 +117,7 @@
 {%- for d in displays %}
 <article class="card">
 <header><a href="/admin/displays/{{ d.name|urlencode }}">{{ d.title }}</a></header>
-<p><code>{{ d.name }}</code> at <code>{{ d.address }}</code></p>
+<p><code>{{ d.name }}</code> at <code>{{ d.address }}</code>{% if d.hidden %}; hidden from the front page{% endif %}</p>
 <p><a href="/d/{{ d.name|urlencode }}">The players' page</a> · <a href="/admin/displays/{{ d.name|urlencode }}">Change</a></p>
 </article>
 {%- else %}
@@ -127,8 +143,8 @@
 <summary>Change</summary>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}">
 <label>Name <input name="name" value="{{ e.name }}" required maxlength="40"></label>
-<label>Start <input name="start" type="datetime-local" value="{{ e.start }}" required></label>
-<label>End <input name="end" type="datetime-local" value="{{ e.end }}" required></label>
+<label>Start <input name="start" value="{{ e.start }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
+<label>End <input name="end" value="{{ e.end }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
 <button>Change</button>
 </form>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions/{{ e.id }}/remove">
@@ -144,8 +160,8 @@
 <p><small>An expedition keeps a highscore of its own, for its stretch of time.</small></p>
 <form method="post" action="/admin/installations/{{ name|urlencode }}/expeditions">
 <label>Name <input name="name" value="{{ expedition.0 }}" required maxlength="40"></label>
-<label>Start <input name="start" type="datetime-local" value="{{ expedition.1 }}" required></label>
-<label>End <input name="end" type="datetime-local" value="{{ expedition.2 }}" required></label>
+<label>Start <input name="start" value="{{ expedition.1 }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
+<label>End <input name="end" value="{{ expedition.2 }}" placeholder="YYYY-MM-DD HH:MM" pattern="\s*\d{4}-\d{2}-\d{2}[ T]\s*\d{1,2}:\d{2}(:\d{2})?\s*" title="YYYY-MM-DD HH:MM, 24 hours, UTC" inputmode="numeric" required></label>
 <button>Add</button>
 </form>
 </details>
@@ -170,4 +186,13 @@
 </form>
 <p><small>A struck sailor name has no place in any gang; a struck gang has none, nor have its sailors. Their numbers stay.</small></p>
 </article>
+<h2>Remove</h2>
+<details{% if remove_failed %} open{% endif %}>
+<summary>Remove {{ name }}</summary>
+<form method="post" action="/admin/installations/{{ name|urlencode }}/remove">
+<p>Removes the installation with its displays, whose QR codes stop working, its captain's key, whose captain is logged out and turned away, and all its statistics: what its sailors sent, its soundings, the games played, its expeditions. Nothing of it can be brought back.</p>
+<label>Type <code>{{ name }}</code> to remove it <input name="confirm" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<button class="secondary">Remove for good</button>
+</form>
+</details>
 {% endblock %}

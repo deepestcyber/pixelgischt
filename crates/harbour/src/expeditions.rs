@@ -246,23 +246,24 @@ fn int(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-/// `at`, in seconds since the Unix epoch, as a `datetime-local` field
-/// shows it, in UTC: `2026-12-27T10:00`.
+/// `at`, in seconds since the Unix epoch, as harbour shows a time, ISO
+/// date and 24 hours, in UTC: `2026-12-27 10:00`.
 pub fn to_field(at: u64) -> String {
     let (days, seconds) = (at / 86_400, at % 86_400);
     let (year, month, day) = civil(i64::try_from(days).unwrap_or(0));
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}",
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
         seconds / 3600,
         seconds % 3600 / 60
     )
 }
 
-/// What a `datetime-local` field sent, `YYYY-MM-DDTHH:MM` with seconds or
-/// not, as UTC, in seconds since the Unix epoch; none for what is not a
-/// time from 1970 on.
+/// A time as entered, `YYYY-MM-DD HH:MM` with seconds or not, the
+/// space also a `T`, as UTC, in seconds since the Unix epoch; none for
+/// what is not a time from 1970 on.
 pub fn from_field(field: &str) -> Option<u64> {
-    let (date, time) = field.trim().split_once('T')?;
+    let (date, time) = field.trim().split_once([' ', 'T'])?;
+    let time = time.trim_start();
     let mut date = date.split('-');
     let year: i64 = date.next()?.parse().ok()?;
     let month: u32 = date.next()?.parse().ok()?;
@@ -439,16 +440,19 @@ mod tests {
 
     #[test]
     fn times_go_to_and_from_the_fields_in_utc() {
-        assert_eq!(to_field(0), "1970-01-01T00:00");
+        assert_eq!(to_field(0), "1970-01-01 00:00");
         // 2026-12-27 10:00 UTC.
         let at = 1_798_365_600;
-        assert_eq!(to_field(at), "2026-12-27T10:00");
+        assert_eq!(to_field(at), "2026-12-27 10:00");
+        assert_eq!(from_field("2026-12-27 10:00"), Some(at));
+        assert_eq!(from_field(" 2026-12-27  10:00 "), Some(at));
         assert_eq!(from_field("2026-12-27T10:00"), Some(at));
-        assert_eq!(from_field("2026-12-27T10:00:30"), Some(at + 30));
-        assert_eq!(from_field("2024-02-29T00:00"), Some(1_709_164_800));
+        assert_eq!(from_field("2026-12-27 10:00:30"), Some(at + 30));
+        assert_eq!(from_field("2026-12-27 9:05"), Some(at - 3300));
+        assert_eq!(from_field("2024-02-29 00:00"), Some(1_709_164_800));
         assert_eq!(
-            from_field("2000-03-01T00:00").map(to_field).as_deref(),
-            Some("2000-03-01T00:00")
+            from_field("2000-03-01 00:00").map(to_field).as_deref(),
+            Some("2000-03-01 00:00")
         );
         for bad in [
             "",
@@ -460,6 +464,10 @@ mod tests {
             "1969-12-31T23:59",
             "2026-12-27T10:00:00:00",
             "x-12-27T10:00",
+            "12/27/2026 10:00 AM",
+            "2026-12-27 10:00 PM",
+            "27.12.2026 10:00",
+            "2026-12-27 10",
         ] {
             assert_eq!(from_field(bad), None, "{bad}");
         }

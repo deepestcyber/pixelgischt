@@ -87,6 +87,19 @@ forwarded = true
 database = "/var/lib/pixelgischt-harbour/harbour.sqlite"
 ```
 
+## Installations
+
+Admins keep the installations in the office. Each has a captain's key,
+which an admin enters with a name to tell the captains apart, and its
+displays; a display may be hidden from the front page, and its page and
+join code still work. One installation may be the default
+([ADR 46](adr/0046-pg-deepcyber-de-by-default-and-a-default-installation-for-sailors.md)):
+`GET /api/crew` names its captain, so a sailor given harbour's address
+alone, or nothing on `pg.deepcyber.de`, follows it; without a default it
+answers 404. Removing an installation takes its displays, its key and
+all its statistics with it and logs its captain out; the office asks for
+its name to be typed.
+
 ## Join codes
 
 While nothing is played, each display shows its join code, the QR code

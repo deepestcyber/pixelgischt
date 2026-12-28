@@ -192,6 +192,13 @@ fn an_admin_logs_in_with_a_strict_cookie_and_out_again() {
     let page = get(&format!("{base}/admin"), None);
     assert_eq!(page.status, 200);
     assert!(page.body.contains("action=\"/admin/login\""));
+    // The name is where typing starts.
+    assert!(
+        page.body
+            .contains(r#"<input name="name" autocomplete="username" autofocus required>"#),
+        "{}",
+        page.body
+    );
     let wrong = post(
         &format!("{base}/admin/login"),
         None,
@@ -230,10 +237,14 @@ fn nothing_is_done_without_a_session() {
     for path in [
         "installations",
         "installations/hall/key",
+        "installations/hall/key/name",
+        "installations/hall/remove",
+        "default",
         "installations/hall/displays",
         "installations/hall/join",
         "displays/foyer",
         "displays/foyer/remove",
+        "displays/foyer/hidden",
         "admins",
         "admins/anna/remove",
         "password",
@@ -379,6 +390,257 @@ fn an_admin_makes_installations_and_registers_their_captains_keys() {
     assert!(!bad.body.contains("\"<b>\""));
     // What was entered stays in the form, open.
     assert!(bad.body.contains("<details open>"), "{}", bad.body);
+}
+
+#[test]
+fn sailors_naming_no_installation_follow_the_default() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let crew = || get(&format!("{base}/api/crew"), None);
+    // No installation, then none chosen.
+    let none = crew();
+    assert_eq!(none.status, 404);
+    assert!(
+        none.body.contains("no default installation"),
+        "{}",
+        none.body
+    );
+    assert!(
+        !get(&format!("{base}/admin"), Some(&session))
+            .body
+            .contains("Default for sailors")
+    );
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations"),
+            Some(&session),
+            "name=foyer"
+        )
+        .status,
+        303
+    );
+    assert_eq!(crew().status, 404);
+    let home = || get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(home().contains("Default for sailors"), "{}", home());
+    assert!(!home().contains("(default)"), "{}", home());
+    let choose = |name: &str| {
+        post(
+            &format!("{base}/admin/default"),
+            Some(&session),
+            &format!("installation={name}"),
+        )
+    };
+    // Foyer has no captain's key yet: said so.
+    assert_eq!(choose("foyer").status, 303);
+    assert!(
+        home().contains("foyer</a> <small>(default)</small>"),
+        "{}",
+        home()
+    );
+    let keyless = crew();
+    assert_eq!(keyless.status, 404);
+    assert!(
+        keyless.body.contains("no captain's key registered"),
+        "{}",
+        keyless.body
+    );
+    // Hall: as /api/crew/hall.
+    assert_eq!(choose("hall").status, 303);
+    let token = hall.log_in(&base);
+    let told = agent()
+        .post(format!("{base}/api/crew"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .send(r#"{"address":"10.0.0.9:1339"}"#)
+        .expect("harbour answers");
+    assert_eq!(told.status().as_u16(), 200);
+    let default = crew();
+    assert_eq!(default.status, 200);
+    assert!(default.body.contains("10.0.0.9:1339"), "{}", default.body);
+    assert_eq!(
+        default.body,
+        get(&format!("{base}/api/crew/hall"), None).body
+    );
+    assert!(
+        home().contains("hall</a> <small>(default)</small>"),
+        "{}",
+        home()
+    );
+    assert!(
+        home().contains(r#"<option value="hall" selected>"#),
+        "{}",
+        home()
+    );
+    // Its page says the short way; the other's does not.
+    let page = |name: &str| {
+        get(
+            &format!("{base}/admin/installations/{name}"),
+            Some(&session),
+        )
+        .body
+    };
+    assert!(
+        page("hall").contains(&format!("also with <code>sailor --harbour {base}</code>")),
+        "{}",
+        page("hall")
+    );
+    assert!(!page("foyer").contains("As the default installation"));
+    // Unknown: nothing changes.
+    assert_eq!(choose("attic").status, 400);
+    assert_eq!(crew().status, 200);
+    // None again.
+    assert_eq!(choose("").status, 303);
+    assert_eq!(crew().status, 404);
+}
+
+#[test]
+fn an_admin_removes_an_installation_and_its_captain_goes() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let (hall, foyer) = (Captain::new(), Captain::new());
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(install(&base, &session, "foyer", &foyer), 303);
+    assert_eq!(add_display(&base, &session, "hall", "wall"), 303);
+    assert_eq!(add_display(&base, &session, "foyer", "door"), 303);
+    assert_eq!(
+        post(
+            &format!("{base}/admin/default"),
+            Some(&session),
+            "installation=hall"
+        )
+        .status,
+        303
+    );
+    let token = hall.log_in(&base);
+    assert_eq!(docks(&base, &token), 204);
+    let other = foyer.log_in(&base);
+    let remove = |confirm: &str| {
+        post(
+            &format!("{base}/admin/installations/hall/remove"),
+            Some(&session),
+            &format!("confirm={confirm}"),
+        )
+    };
+    let page = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(page.contains("Remove hall"), "{page}");
+    // Not without its name typed.
+    for wrong in ["", "foyer", "Hall"] {
+        let refused = remove(wrong);
+        assert_eq!(refused.status, 400, "{wrong}");
+        assert!(
+            refused.body.contains("Type hall to remove it."),
+            "{}",
+            refused.body
+        );
+        assert!(refused.body.contains("<details open>"), "{}", refused.body);
+    }
+    assert_eq!(docks(&base, &token), 204);
+    // Not without a session.
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/hall/remove"),
+            None,
+            "confirm=hall"
+        )
+        .status,
+        403
+    );
+    let removed = remove("hall");
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    assert_eq!(removed.location.as_deref(), Some("/admin"));
+    // Gone: from the office, its display, its crew, the default.
+    let home = get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(!home.contains("/admin/installations/hall\""), "{home}");
+    assert!(home.contains("/admin/installations/foyer\""), "{home}");
+    assert_eq!(
+        get(&format!("{base}/admin/installations/hall"), Some(&session)).status,
+        404
+    );
+    assert_eq!(get(&format!("{base}/d/wall"), None).status, 404);
+    assert!(!get(&format!("{base}/"), None).body.contains("/d/wall"));
+    assert_eq!(get(&format!("{base}/api/crew/hall"), None).status, 404);
+    assert_eq!(get(&format!("{base}/api/crew"), None).status, 404);
+    // Its captain is logged out and turned away; the other stays.
+    assert_eq!(docks(&base, &token), 403);
+    assert_eq!(hall.try_log_in_as(&base, &base[7..]).0, 403);
+    assert_eq!(docks(&base, &other), 204);
+    assert_eq!(get(&format!("{base}/d/door"), None).status, 200);
+    assert_eq!(remove("hall").status, 404);
+}
+
+#[test]
+fn an_admin_names_the_captains_key_and_renames_it() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    assert_eq!(install(&base, &session, "hall", &Captain::new()), 303);
+    let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    let home = || get(&format!("{base}/admin"), Some(&session)).body;
+    assert!(home().contains("Captain's key registered"), "{}", home());
+    assert!(page().contains("Give it a name"), "{}", page());
+    // With a new key.
+    let key = Captain::new().written().replace(':', "%3A");
+    let keyed = post(
+        &format!("{base}/admin/installations/hall/key"),
+        Some(&session),
+        &format!("key={key}&name=laptop+%3Cb%3Eof%3C%2Fb%3E+the+hall"),
+    );
+    assert_eq!(keyed.status, 303, "{}", keyed.body);
+    // Escaped, on the installation's page and the front page.
+    let named = "laptop &#60;b&#62;of&#60;/b&#62; the hall";
+    assert!(
+        page().contains(&format!("<p><b>{named}</b></p>")),
+        "{}",
+        page()
+    );
+    assert!(
+        home().contains(&format!("Captain's key <b>{named}</b>")),
+        "{}",
+        home()
+    );
+    // Renamed, the key kept.
+    let rename = |name: &str| {
+        post(
+            &format!("{base}/admin/installations/hall/key/name"),
+            Some(&session),
+            &format!("name={name}"),
+        )
+    };
+    assert_eq!(rename("old+laptop").status, 303);
+    assert!(page().contains("<p><b>old laptop</b></p>"), "{}", page());
+    assert!(page().contains(&key.replace("%3A", ":")), "{}", page());
+    // Too long, here and with a key; the name stays.
+    let long = "x".repeat(harbour::installations::MAX_KEY_NAME + 1);
+    let refused = rename(&long);
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused.body.contains("the key&#39;s name"),
+        "{}",
+        refused.body
+    );
+    let refused = post(
+        &format!("{base}/admin/installations/hall/key"),
+        Some(&session),
+        &format!(
+            "key={}&name={long}",
+            Captain::new().written().replace(':', "%3A")
+        ),
+    );
+    assert_eq!(refused.status, 400);
+    assert!(page().contains("<p><b>old laptop</b></p>"), "{}", page());
+    assert!(page().contains(&key.replace("%3A", ":")), "{}", page());
+    // Emptied: no name shown.
+    assert_eq!(rename("").status, 303);
+    assert!(home().contains("Captain's key registered"), "{}", home());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/installations/attic/key/name"),
+            Some(&session),
+            "name=x"
+        )
+        .status,
+        404
+    );
 }
 
 #[test]
@@ -1029,12 +1291,14 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
     assert_eq!(enter("anna/games/idle", "follow").status, 303);
     let page = get(&games_url, Some(&session)).body;
     for shown in [
-        "<header>Race</header>",
+        "<b>Race</b>",
         "anna/games/race@main",
         "0123456",
         "2 to 4 players",
         "pinned",
-        "<header>Idle</header>",
+        "<b>Idle</b>",
+        // Without authors, the owner of its repository.
+        "<small>by anna</small>",
         "follows its branch",
         "1 player",
         // What the games say of themselves (ADR 35).
@@ -1043,8 +1307,9 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
         "<summary>How to play</summary>",
         "Steer.\nFire.",
         "<dt>Version</dt><dd>1.1</dd>",
-        "width=\"64\" height=\"64\"",
-        "<span class=\"icon none\">",
+        // In the row, small.
+        "width=\"32\" height=\"32\"",
+        "<span class=\"icon none small\">",
     ] {
         assert!(page.contains(shown), "{shown} in {page}");
     }
@@ -1236,6 +1501,141 @@ fn admins_enter_games_from_github_and_pick_a_figurehead() {
 }
 
 #[test]
+fn admins_change_games_in_place_and_order_them() {
+    let (site, archives) = github();
+    for path in ["main", "dev"] {
+        archives.lock().unwrap().insert(
+            format!("/anna/games/archive/{path}.tar.gz"),
+            race(OLD, "Race"),
+        );
+    }
+    let base = start_at(false, &site);
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    let games_url = format!("{base}/admin/games");
+    let form = |reference: &str, mode: &str| {
+        format!(
+            "reference={}&mode={mode}",
+            reference.replace('/', "%2F").replace('@', "%40")
+        )
+    };
+    for reference in ["anna/games/race@main", "anna/games/idle@main"] {
+        assert_eq!(
+            post(&games_url, Some(&session), &form(reference, "pin")).status,
+            303
+        );
+    }
+    let token = hall.log_in(&base);
+    let names = || {
+        listed(&base, &token)["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), ["Race", "Idle"]);
+    let page = get(&games_url, Some(&session)).body;
+    let id_of = |page: &str, name: &str| -> String {
+        let at = page.find(&format!("<b>{name}</b>")).unwrap();
+        let before = &page[..at];
+        let from = before.rfind("id=\"game-").unwrap() + 9;
+        before[from..].split('"').next().unwrap().to_string()
+    };
+    let (race, idle) = (id_of(&page, "Race"), id_of(&page, "Idle"));
+    // The first has no Up, the last no Down.
+    assert!(!page.contains(&format!("/admin/games/{race}/up")), "{page}");
+    assert!(
+        page.contains(&format!("/admin/games/{race}/down")),
+        "{page}"
+    );
+    assert!(page.contains(&format!("/admin/games/{idle}/up")), "{page}");
+    assert!(
+        !page.contains(&format!("/admin/games/{idle}/down")),
+        "{page}"
+    );
+    // Idle up: the captain gets it first.
+    let version = listed(&base, &token)["version"].clone();
+    let up = post(&format!("{games_url}/{idle}/up"), Some(&session), "");
+    assert_eq!(up.status, 303);
+    assert_eq!(
+        up.location.as_deref(),
+        Some(format!("/admin/games#game-{idle}").as_str())
+    );
+    assert_eq!(names(), ["Idle", "Race"]);
+    assert_ne!(listed(&base, &token)["version"], version);
+    assert_eq!(
+        post(&format!("{games_url}/{race}/up"), Some(&session), "").status,
+        303
+    );
+    assert_eq!(names(), ["Race", "Idle"]);
+    assert_eq!(
+        post(&format!("{games_url}/99/up"), Some(&session), "").status,
+        404
+    );
+    // Changed in place: to another branch, following.
+    let changed = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/games/race@dev", "follow"),
+    );
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    let list = listed(&base, &token);
+    assert_eq!(list["games"][0]["reference"], "anna/games/race@dev");
+    assert_eq!(names(), ["Race", "Idle"]);
+    let page = get(&games_url, Some(&session)).body;
+    assert!(page.contains("follows its branch"), "{page}");
+    // What does not load leaves it as it was, the form open with what
+    // was entered.
+    let refused = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/nothing@main", "pin"),
+    );
+    assert_eq!(refused.status, 400);
+    assert!(refused.body.contains("does not load"), "{}", refused.body);
+    assert!(
+        refused.body.contains(r#"value="anna/nothing@main""#)
+            || refused.body.contains(r#"value="anna&#47;nothing@main""#),
+        "{}",
+        refused.body
+    );
+    assert!(
+        refused.body.contains("<details class=\"game\" open>"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        listed(&base, &token)["games"][0]["reference"],
+        "anna/games/race@dev"
+    );
+    // Nor another entry's reference.
+    let taken = post(
+        &format!("{games_url}/{race}"),
+        Some(&session),
+        &form("anna/games/idle@main", "pin"),
+    );
+    assert_eq!(taken.status, 400);
+    assert!(taken.body.contains("already"), "{}", taken.body);
+    assert_eq!(
+        post(
+            &format!("{games_url}/99"),
+            Some(&session),
+            &form("anna/games/race@main", "pin")
+        )
+        .status,
+        404
+    );
+    // Not without a session.
+    assert_eq!(
+        post(&format!("{games_url}/{race}/down"), None, "").status,
+        403
+    );
+    assert_eq!(post(&format!("{games_url}/{race}"), None, "").status, 403);
+}
+
+#[test]
 fn admins_allow_own_games_and_block_sources() {
     let base = start();
     let session = login(&base, "anna", PASSWORD);
@@ -1408,7 +1808,7 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
     let page = || get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
     assert!(page().contains("No expedition yet."), "{}", page());
     let expeditions = format!("{base}/admin/installations/hall/expeditions");
-    let day = "name=Day+1&start=2026-12-01T10:00&end=2026-12-02T10:00";
+    let day = "name=Day+1&start=2026-12-01+10%3A00&end=2026-12-02+10%3A00";
     let added = post(&expeditions, Some(&session), day);
     assert_eq!(added.status, 303, "{}", added.body);
     assert_eq!(added.location.as_deref(), Some("/admin/installations/hall"));
@@ -1418,7 +1818,13 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
         shown.contains("2026-12-01 10:00 to 2026-12-02 10:00"),
         "{shown}"
     );
-    assert!(shown.contains(r#"value="2026-12-01T10:00""#), "{shown}");
+    assert!(shown.contains(r#"value="2026-12-01 10:00""#), "{shown}");
+    // Plain text fields, so that no browser shows AM and PM.
+    assert!(!shown.contains("datetime-local"), "{shown}");
+    assert!(
+        shown.contains(r#"placeholder="YYYY-MM-DD HH:MM""#),
+        "{shown}"
+    );
     let id = expedition_in(&shown);
     // What does not fit comes back with what was entered.
     let again = post(&expeditions, Some(&session), day);
@@ -1452,13 +1858,28 @@ fn admins_keep_expeditions_and_strike_names_from_the_highscore() {
         "name=Night&start=tomorrow&end=x",
     );
     assert_eq!(garbled.status, 400);
-    assert!(garbled.body.contains("YYYY-MM-DDTHH:MM"));
+    assert!(
+        garbled.body.contains("YYYY-MM-DD HH:MM"),
+        "{}",
+        garbled.body
+    );
+    let american = post(
+        &expeditions,
+        Some(&session),
+        "name=Night&start=12%2F02%2F2026+10%3A00+PM&end=2026-12-03+10%3A00",
+    );
+    assert_eq!(american.status, 400);
+    assert!(
+        american.body.contains("YYYY-MM-DD HH:MM"),
+        "{}",
+        american.body
+    );
     // Changed, then removed.
     let one = format!("{expeditions}/{id}");
     let changed = post(
         &one,
         Some(&session),
-        "name=Opening&start=2026-12-01T09:00&end=2026-12-02T10:00",
+        "name=Opening&start=2026-12-01T09:00&end=2026-12-02+10%3A00",
     );
     assert_eq!(changed.status, 303, "{}", changed.body);
     assert!(page().contains("<header>Opening</header>"));
@@ -1545,6 +1966,58 @@ fn displays_listed(base: &str, token: &str) -> serde_json::Value {
     assert_eq!(response.status().as_u16(), 200);
     serde_json::from_str(&response.body_mut().read_to_string().expect("in the test"))
         .expect("in the test")
+}
+
+#[test]
+fn a_hidden_display_is_not_on_the_front_page_but_works() {
+    let base = start();
+    let session = login(&base, "anna", PASSWORD);
+    let hall = Captain::new();
+    assert_eq!(install(&base, &session, "hall", &hall), 303);
+    assert_eq!(add_display(&base, &session, "hall", "foyer"), 303);
+    assert_eq!(add_display(&base, &session, "hall", "attic"), 303);
+    let token = hall.log_in(&base);
+    let listed = displays_listed(&base, &token);
+    let index = || get(&format!("{base}/"), None).body;
+    assert!(index().contains("href=\"/d/attic\""), "{}", index());
+    let page = || get(&format!("{base}/admin/displays/attic"), Some(&session)).body;
+    assert!(page().contains("Hide from the front page"), "{}", page());
+    let hide = |hidden: &str| {
+        post(
+            &format!("{base}/admin/displays/attic/hidden"),
+            Some(&session),
+            &format!("hidden={hidden}"),
+        )
+    };
+    let hidden = hide("yes");
+    assert_eq!(hidden.status, 303, "{}", hidden.body);
+    assert_eq!(hidden.location.as_deref(), Some("/admin/displays/attic"));
+    // Gone from the front page, the other one still there.
+    assert!(!index().contains("/d/attic"), "{}", index());
+    assert!(index().contains("href=\"/d/foyer\""), "{}", index());
+    // Its page, its players' info and the captain's list stay.
+    assert_eq!(get(&format!("{base}/d/attic"), None).status, 200);
+    assert_eq!(get(&format!("{base}/api/display/attic"), None).status, 200);
+    assert_eq!(displays_listed(&base, &token), listed);
+    // The office says so.
+    assert!(page().contains("Show on the front page"), "{}", page());
+    let installation = get(&format!("{base}/admin/installations/hall"), Some(&session)).body;
+    assert!(
+        installation.contains("hidden from the front page"),
+        "{installation}"
+    );
+    // Shown again.
+    assert_eq!(hide("no").status, 303);
+    assert!(index().contains("href=\"/d/attic\""), "{}", index());
+    assert_eq!(
+        post(
+            &format!("{base}/admin/displays/cellar/hidden"),
+            Some(&session),
+            "hidden=yes"
+        )
+        .status,
+        404
+    );
 }
 
 #[test]

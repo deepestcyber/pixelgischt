@@ -21,15 +21,28 @@ in.
 - sailors: draw their share of the sprites on the display over a wired
   LAN, find their captain through harbour and log in over TLS, pinning
   its key.
+- Captains and sailors use `https://pg.deepcyber.de` unless told
+  otherwise: `sailor --name NAME` follows the installation its admins
+  chose as the default, `--harbour URL` without a path that harbour's
+  default; `captain --no-harbour`, or `--display`, `--game` or
+  `--figurehead`, runs a captain without harbour.
 - helm: runs one game, written in Luau, in a sandbox with limits on time
   and memory; each game says in its manifest what it is, how many it
   seats, its settings, its controller and its tick rate.
 - Phones as controllers over WebRTC, through harbour and the captain's
   gangway: lobbies, settings chosen in the lobby, waiting for a seat,
-  the state of play and the crew's numbers.
+  the state of play and the crew's numbers. A game its last player
+  leaves ends at once, and the next game may be opened right away.
 - harbour: serves the phones' web app, the installations' public pages
   and statistics, and the office where admins keep installations,
-  displays and the games on offer, which the captain loads from GitHub.
+  displays and the games on offer, which the captain loads from GitHub;
+  admins give each captain's key a name, to tell them apart, and hide
+  displays from the front page, which still work as any other. The
+  office lists the games in compact rows that open for the rest; admins
+  change a game's reference in place and set the order the phones list
+  the games in. Admins choose a default installation, which sailors
+  that name none follow, and remove an installation, with its displays,
+  its captain's key and its statistics, by typing its name.
 - Games: Tracer, Pixel Pirates and Irrpixel. Pixel Pirates comes in
   three sizes, with edges that wrap around or walls, ramming and crates
   with power-ups, all chosen in the lobby.
@@ -95,7 +108,9 @@ in.
   `/api/stats/minutes.csv`.
 - In the office, admins set an installation's expeditions, stretches of
   time with a highscore of their own, and strike sailor names or gangs
-  from the highscore, and lift them again.
+  from the highscore, and lift them again. harbour shows and takes
+  times as ISO dates and 24 hours, in UTC, whatever the browser's
+  language.
 - drydock, a simulated contested display for development, and spyglass,
   which shows what sailors and captain say to each other.
 - A Nix flake with a package of each binary and harbour's NixOS module, whose Caddy host reads
